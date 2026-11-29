@@ -4,6 +4,8 @@ using Funcky;
 using Funcky.Monads;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
@@ -603,58 +605,67 @@ public partial class AdvertIntegrationTestsDelivery : IAsyncLifetime
     }
 
     [GeographyFact]
-    public async Task Canceled_content_attempt_rolls_back_node_and_claim_then_can_resume()
+    public async Task Host_shutdown_rolls_back_in_flight_content_and_claim_then_can_resume()
     {
         using var key = AdvertSigningKey.Generate();
         await using var scenario = new ReportScenario(1, key);
         var observer = scenario.Observer;
-        var broker = scenario.Broker;
-        var id = scenario.Receptions[0];
         var at = DateTimeOffset.UtcNow;
+        await scenario.ReceiveAsync(
+            settings,
+            ObserverReports.Packet(observer, ObserverReports.CreateAdvert(key, 1, at), at),
+            at
+        );
+        Assert.True(await Process(ReportQueues.Ingestion));
+
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var builder = Host.CreateEmptyApplicationBuilder(new HostApplicationBuilderSettings());
+        builder.Services.AddSingleton(Options.Create(settings with { ContentConcurrency = 1 }));
+        builder.Services.AddScoped(_ => new DeliveryDatabaseFactory().CreateDbContext());
+        builder.Services.AddScoped<IReportQueueProcessor>(provider =>
+        {
+            var database = provider.GetRequiredService<TrackingDbContext>();
+            return Processor(
+                database,
+                new BlockingAfterWrite(
+                    new AdvertNodeManager(database, SystemClock.Instance),
+                    entered,
+                    release.Task
+                )
+            );
+        });
+        builder.Services.AddHostedService<ReportQueueConsumer>();
+        using var host = builder.Build();
+        var consumer = Assert.IsType<ReportQueueConsumer>(
+            Assert.Single(host.Services.GetServices<IHostedService>())
+        );
+        await host.StartAsync(CancellationToken.None);
         try
         {
-            await scenario.ReceiveAsync(
-                settings,
-                ObserverReports.Packet(observer, ObserverReports.CreateAdvert(key, 1, at), at),
-                at
-            );
-            Assert.True(await Process(ReportQueues.Ingestion));
-            await using (var database = new DeliveryDatabaseFactory().CreateDbContext())
-            {
-                using var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(20));
-                var handling = Processor(
-                        database,
-                        new BlockingAfterWrite(
-                            new AdvertNodeManager(database, SystemClock.Instance),
-                            entered,
-                            release.Task
-                        )
-                    )
-                    .ProcessNextAsync(settings.ContentQueue, cancellation.Token);
-                await entered.Task.WaitAsync(cancellation.Token);
-                cancellation.Cancel();
-                await Assert.ThrowsAnyAsync<OperationCanceledException>(() => handling);
-            }
-            await using (var check = new DeliveryDatabaseFactory().CreateDbContext())
-            {
-                Assert.False(
-                    await check.MeshNodes.AnyAsync(node =>
-                        node.PublicKey == key.PublicKey.ToArray()
-                    )
-                );
-                await check.Database.OpenConnectionAsync();
-                await using var command = check.Database.GetDbConnection().CreateCommand();
-                command.CommandText = $"SELECT read_ct FROM pgmq.q_{settings.ContentQueue}";
-                Assert.Equal(0, Convert.ToInt32(await command.ExecuteScalarAsync()));
-            }
-            Assert.True(await Process(ReportQueues.Content));
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(20));
         }
         finally
         {
-            release.TrySetResult();
+            using var shutdown = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            await host.StopAsync(shutdown.Token);
         }
+        Assert.True(consumer.ExecuteTask!.IsCompletedSuccessfully);
+
+        await using var check = new DeliveryDatabaseFactory().CreateDbContext();
+        Assert.False(
+            await check.MeshNodes.AnyAsync(node => node.PublicKey == key.PublicKey.ToArray())
+        );
+        await check.Database.OpenConnectionAsync();
+        await using var command = check.Database.GetDbConnection().CreateCommand();
+        command.CommandText = $"SELECT read_ct FROM pgmq.q_{settings.ContentQueue}";
+        Assert.Equal(0, Assert.IsType<int>(await command.ExecuteScalarAsync()));
+        var queue = new NpgmqClient((NpgsqlConnection)check.Database.GetDbConnection());
+        Assert.Empty(await queue.ReadBatchAsync<QuarantinedReport>(settings.QuarantineQueue));
+        Assert.True(await Process(ReportQueues.Content));
+        Assert.True(
+            await check.MeshNodes.AnyAsync(node => node.PublicKey == key.PublicKey.ToArray())
+        );
     }
 
     private class FailingIngestionAfterWrite(IReportIngestionManager inner)

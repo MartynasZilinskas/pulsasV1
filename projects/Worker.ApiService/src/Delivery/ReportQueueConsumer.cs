@@ -30,7 +30,7 @@ public class ReportQueueConsumer(
                         .ServiceProvider.GetRequiredService<IReportQueueProcessor>()
                         .ProcessNextAsync(queueName, cancellationToken);
                 }
-                catch (OperationCanceledException)
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
                 {
                     throw;
                 }

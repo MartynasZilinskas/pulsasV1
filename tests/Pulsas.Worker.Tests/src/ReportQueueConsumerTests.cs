@@ -1,10 +1,12 @@
 using System.Collections.Concurrent;
 using System.Threading.Channels;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using Pulsas.Worker.ApiService.Delivery;
 using Xunit;
+using Xunit.Sdk;
 
 namespace Pulsas.Worker.Tests;
 
@@ -63,7 +65,94 @@ public class ReportQueueConsumerTests
         Assert.Equal(concurrency + 2, probe.Disposed.Count);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Independent_processor_cancellation_restarts_the_affected_lane(
+        bool cancelIngestion
+    )
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var probe = new Probe();
+        var logger = new CaptureLogger();
+        var options = new ReportDeliveryOptions { ContentConcurrency = 1 };
+        await using var services = new ServiceCollection()
+            .AddSingleton(probe)
+            .AddScoped<IReportQueueProcessor, BlockingProcessor>()
+            .BuildServiceProvider(new ServiceProviderOptions { ValidateScopes = true });
+        using var consumer = new ReportQueueConsumer(
+            services.GetRequiredService<IServiceScopeFactory>(),
+            Options.Create(options),
+            logger
+        );
+
+        await consumer.StartAsync(CancellationToken.None);
+        try
+        {
+            var first = await probe.Calls.Reader.ReadAsync(timeout.Token);
+            var second = await probe.Calls.Reader.ReadAsync(timeout.Token);
+            var targetQueue = cancelIngestion ? options.IngestionQueue : options.ContentQueue;
+            var (affected, sibling) =
+                first.Queue == targetQueue ? (first, second) : (second, first);
+            affected.Release.SetException(new OperationCanceledException("Synthetic detail"));
+
+            Call next;
+            try
+            {
+                next = await probe.Calls.Reader.ReadAsync(timeout.Token);
+            }
+            catch (OperationCanceledException) when (timeout.IsCancellationRequested)
+            {
+                throw new XunitException(
+                    $"{targetQueue} did not resume: canceled scope disposed={probe.Disposed.Contains(affected.Scope)}, "
+                        + $"sibling active={probe.Active.ContainsKey(sibling.Scope)}, "
+                        + $"worker status={consumer.ExecuteTask!.Status}, warnings={logger.Warnings.Count}."
+                );
+            }
+            Assert.Equal(targetQueue, next.Queue);
+            Assert.NotEqual(affected.Scope, next.Scope);
+            Assert.Contains(affected.Scope, probe.Disposed);
+            Assert.Contains(sibling.Scope, probe.Active.Keys);
+            Assert.False(consumer.ExecuteTask!.IsCompleted);
+        }
+        finally
+        {
+            await consumer.StopAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(5));
+        }
+
+        Assert.True(consumer.ExecuteTask!.IsCompletedSuccessfully);
+        Assert.Empty(probe.Active);
+        var warning = Assert.Single(logger.Warnings);
+        Assert.Contains(nameof(OperationCanceledException), warning.Message);
+        Assert.DoesNotContain("Synthetic detail", warning.Message);
+        Assert.Null(warning.Exception);
+    }
+
     private record Call(Guid Scope, string Queue, TaskCompletionSource Release);
+
+    private class CaptureLogger : ILogger<ReportQueueConsumer>
+    {
+        public ConcurrentQueue<(string Message, Exception? Exception)> Warnings { get; } = new();
+
+        public IDisposable? BeginScope<TState>(TState state)
+            where TState : notnull => null;
+
+        public bool IsEnabled(LogLevel logLevel) => logLevel == LogLevel.Warning;
+
+        public void Log<TState>(
+            LogLevel logLevel,
+            EventId eventId,
+            TState state,
+            Exception? exception,
+            Func<TState, Exception?, string> formatter
+        )
+        {
+            if (IsEnabled(logLevel))
+            {
+                Warnings.Enqueue((formatter(state, exception), exception));
+            }
+        }
+    }
 
     private class Probe
     {
