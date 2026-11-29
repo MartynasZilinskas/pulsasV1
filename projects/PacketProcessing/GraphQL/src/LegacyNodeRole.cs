@@ -1,6 +1,6 @@
 namespace Pulsas.PacketProcessing.GraphQL;
 
-[GraphQLName("NodeRole")]
+[GraphQLName("MeshNodeRole")]
 public enum LegacyNodeRole : byte
 {
     None = 0,

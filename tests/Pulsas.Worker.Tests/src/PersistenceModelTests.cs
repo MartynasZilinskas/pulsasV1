@@ -2,6 +2,7 @@ using System.Runtime.CompilerServices;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Metadata;
+using NetTopologySuite.Geometries;
 using NodaTime;
 using Pulsas.MeshCore.Nodes;
 using Pulsas.MeshCore.Packets;
@@ -370,6 +371,17 @@ public class PersistenceModelTests
                 );
             }
         }
+    }
+
+    [Fact]
+    public void Transport_scope_coverage_is_an_optional_wgs84_multipolygon()
+    {
+        using var db = CreateContext();
+        var scope = db.Model.FindEntityType(typeof(TransportScope))!;
+        var shape = scope.FindProperty(nameof(TransportScope.Shape))!;
+        Assert.Equal(typeof(MultiPolygon), shape.ClrType);
+        Assert.Equal("geometry(MultiPolygon,4326)", shape.GetColumnType());
+        Assert.True(shape.IsNullable);
     }
 
     [Fact]

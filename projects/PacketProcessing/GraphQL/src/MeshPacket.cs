@@ -5,9 +5,10 @@ using Pulsas.PacketProcessing.Contracts.Paths;
 
 namespace Pulsas.PacketProcessing.GraphQL;
 
-[UnionType(Name = "PacketResult")]
+[UnionType(Name = "MeshPacketResult")]
 public interface IPacketResult;
 
+[GraphQLName("MeshPacketDecodeError")]
 public record PacketDecodeError(string Message) : IPacketResult;
 
 public record MeshPacket(
@@ -70,8 +71,10 @@ public record MeshPacket(
     }
 }
 
+[GraphQLName("MeshPacketPathHop")]
 public record PacketPathHop(string Prefix);
 
+[GraphQLName("MeshPacketPathPrefixWidth")]
 public enum PathPrefixWidth
 {
     OneByte = 1,

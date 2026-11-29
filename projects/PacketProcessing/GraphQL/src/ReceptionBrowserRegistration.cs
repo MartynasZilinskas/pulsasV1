@@ -1,5 +1,6 @@
 using HotChocolate.Execution.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Pulsas.PacketProcessing.Contracts.Chat;
 
 namespace Pulsas.PacketProcessing.GraphQL;
 
@@ -13,6 +14,11 @@ public static class ReceptionBrowserRegistration
             .AddType<MeshPacket>()
             .AddType<MeshPacketPayload>()
             .AddType<MeshPacketReception>()
+            .AddType<MeshChannel>()
+            .AddType<MeshChannelMessage>()
+            .AddType<MeshChannelNotFoundError>()
+            .AddType<MeshChannelMessageNotFoundError>()
+            .AddType(new EnumType<ChannelKind>(descriptor => descriptor.Name("MeshChannelKind")))
             .AddType<ObserverActivitySummary>()
             .AddType<ObserverFloodOverlap>()
             .AddType<MeshPacketNotFoundError>()

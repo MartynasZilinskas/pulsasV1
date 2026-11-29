@@ -26,7 +26,7 @@ internal static class PacketPayloadProjection
             DecodedGroupTextPayload text => new GroupTextPayload(
                 text.Type,
                 text.ChannelHash,
-                row.PublicChatMessageId is { } id ? new(id) : null
+                row.PublicChatMessageId
             ),
             IPacketPayload payload => payload,
             _ => null,

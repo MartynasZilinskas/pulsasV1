@@ -1,4 +1,4 @@
 namespace Pulsas.PacketProcessing.GraphQL;
 
-[UnionType(Name = "ObserverActivitySummaryResult")]
+[UnionType(Name = "MeshObserverActivitySummaryResult")]
 public interface IObserverActivitySummaryResult;

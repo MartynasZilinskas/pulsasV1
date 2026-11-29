@@ -1,4 +1,4 @@
 namespace Pulsas.PacketProcessing.GraphQL;
 
-[UnionType(Name = "ObserverFloodOverlapResult")]
+[UnionType(Name = "MeshObserverFloodOverlapResult")]
 public interface IObserverFloodOverlapResult;

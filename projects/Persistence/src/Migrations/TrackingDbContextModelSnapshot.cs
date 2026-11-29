@@ -870,6 +870,8 @@ namespace Pulsas.Persistence.Migrations
 
                 b.Property<string>("Name").IsRequired().HasColumnType("text").UseCollation("C");
 
+                b.Property<MultiPolygon>("Shape").HasColumnType("geometry(MultiPolygon,4326)");
+
                 b.HasKey("Id");
 
                 b.HasIndex("Name").IsUnique();

@@ -12,14 +12,14 @@ namespace Pulsas.Worker.Tests;
 public partial class PathAssessmentIntegrationTests
 {
     private const string FloodOverlapQuery = """
-        query ($a: ID!, $b: ID!, $from: Instant!, $to: Instant!, $filter: ObserverActivityFilterInput) {
+        query ($a: ID!, $b: ID!, $from: Instant!, $to: Instant!, $filter: MeshObserverActivityFilterInput) {
           observerFloodOverlap(observerAId: $a, observerBId: $b, from: $from, to: $to, filter: $filter) {
             __typename
-            ... on ObserverFloodOverlap {
+            ... on MeshObserverFloodOverlap {
               observerAId observerBId from to historyCoverage
               onlyACount onlyBCount bothCount unionCount
             }
-            ... on OverlapObserversNotFoundError { message missingObserverIds }
+            ... on MeshObserverFloodOverlapNotFoundError { message missingObserverIds }
           }
         }
         """;
@@ -206,7 +206,7 @@ public partial class PathAssessmentIntegrationTests
               b: observerFloodOverlap(observerAId: $a, observerBId: $b, from: $from, to: $to) { ...Missing }
               c: observerFloodOverlap(observerAId: $a, observerBId: $b, from: $from, to: $to) { ...Missing }
             }
-            fragment Missing on ObserverFloodOverlapResult { ... on OverlapObserversNotFoundError { message } }
+            fragment Missing on MeshObserverFloodOverlapResult { ... on MeshObserverFloodOverlapNotFoundError { message } }
             """;
         var two = errorOnly.Replace(
             "c: observerFloodOverlap(observerAId: $a, observerBId: $b, from: $from, to: $to) { ...Missing }",
@@ -315,7 +315,7 @@ public partial class PathAssessmentIntegrationTests
 
     private static void AssertFloodOverlap(JsonElement overlap, long onlyA, long onlyB, long both)
     {
-        Assert.Equal("ObserverFloodOverlap", overlap.GetProperty("__typename").GetString());
+        Assert.Equal("MeshObserverFloodOverlap", overlap.GetProperty("__typename").GetString());
         Assert.Equal("UNKNOWN", overlap.GetProperty("historyCoverage").GetString());
         Assert.Equal(onlyA, overlap.GetProperty("onlyACount").GetInt64());
         Assert.Equal(onlyB, overlap.GetProperty("onlyBCount").GetInt64());
@@ -326,7 +326,7 @@ public partial class PathAssessmentIntegrationTests
     private static void AssertMissingObservers(JsonElement overlap, Guid[] missing)
     {
         Assert.Equal(
-            "OverlapObserversNotFoundError",
+            "MeshObserverFloodOverlapNotFoundError",
             overlap.GetProperty("__typename").GetString()
         );
         Assert.Equal(

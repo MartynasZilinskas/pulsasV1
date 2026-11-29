@@ -2,6 +2,15 @@
 
 ## Broker-free path assessment
 
+`Mesh_channels_read_real_projected_messages_and_direct_receptions` also covers
+public (including inactive) channel reads, private/empty lookups, encrypted
+GroupText ingestion and projection, required first-packet evidence, and direct
+reception counts/paging. It uses the same disposable database setup below.
+Add `PULSAS_CHANNEL_WEB_SMOKE=1` to run its opt-in real browser → Vite → Gateway
+smoke path on loopback port 5182; this requires the existing Web dependencies and
+Chromium. The test starts/stops those task-owned listeners and drops its UUID-named
+database. This is separate from the intercepted Web browser suites.
+
 `PathAssessmentIntegrationTests` submits synthetic reports to the real durable
 receiver, processes both queues, and inspects persisted reception assessments.
 It exercises the Core assessment manager using `TrackingDbContext` directly,

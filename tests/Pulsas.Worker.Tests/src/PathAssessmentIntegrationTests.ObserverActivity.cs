@@ -11,16 +11,16 @@ namespace Pulsas.Worker.Tests;
 public partial class PathAssessmentIntegrationTests
 {
     private const string ObserverActivityQuery = """
-        query ($observer: ID!, $from: Instant!, $to: Instant!, $filter: ObserverActivityFilterInput) {
+        query ($observer: ID!, $from: Instant!, $to: Instant!, $filter: MeshObserverActivityFilterInput) {
           observerActivitySummary(observerId: $observer, from: $from, to: $to, filter: $filter) {
             __typename
-            ... on ObserverActivitySummary {
+            ... on MeshObserverActivitySummary {
               from to intervalSeconds historyCoverage receptionCount firstArrivedAt lastArrivedAt
               packetTypeCounts { packetType count }
               snr { sampleCount average } rssi { sampleCount average }
               buckets { from to receptionCount }
             }
-            ... on ObserverNotFoundError { message }
+            ... on MeshObserverNotFoundError { message }
           }
         }
         """;
@@ -136,7 +136,7 @@ public partial class PathAssessmentIntegrationTests
             Assert.Equal(0, bucket.GetProperty("receptionCount").GetInt64())
         );
         Assert.Equal(
-            "ObserverNotFoundError",
+            "MeshObserverNotFoundError",
             ObserverActivityResult(await ReadAsync(Guid.NewGuid().ToString(), null))
                 .GetProperty("__typename")
                 .GetString()
@@ -145,9 +145,9 @@ public partial class PathAssessmentIntegrationTests
         AssertTrendError(await ReadAsync("not-a-uuid", null), "INVALID_INPUT");
 
         const string expensive = """
-            query ($observer: ID!, $from: Instant!, $to: Instant!, $filter: ObserverActivityFilterInput) {
+            query ($observer: ID!, $from: Instant!, $to: Instant!, $filter: MeshObserverActivityFilterInput) {
               observerActivitySummary(observerId: $observer, from: $from, to: $to, filter: $filter) {
-                ... on ObserverNotFoundError { message }
+                ... on MeshObserverNotFoundError { message }
               }
               meshTrafficTrend(from: $from, to: $to) { from }
               ...More

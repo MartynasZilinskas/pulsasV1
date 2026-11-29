@@ -1,52 +1,65 @@
 using System.Collections.Immutable;
+using HotChocolate.CostAnalysis.Types;
 using NodaTime;
 using Pulsas.PacketProcessing.Contracts.Paths;
 using static Pulsas.PacketProcessing.GraphQL.ReceptionBrowserCursor;
 
 namespace Pulsas.PacketProcessing.GraphQL;
 
-internal static class ReceptionHistogram
+public partial class ReceptionQuery
 {
-    private const string Collection = "reception-histogram-v1";
-    private static readonly int[] Intervals = [900, 1800, 3600, 7200, 14400, 28800, 43200, 86400];
+    private static readonly int[] HistogramIntervals =
+    [
+        900,
+        1800,
+        3600,
+        7200,
+        14400,
+        28800,
+        43200,
+        86400,
+    ];
 
-    internal static async Task<MeshPacketReceptionHistogram> ReadAsync(
-        MeshPacketReceptionFilterInput? input,
-        string? refreshCursor,
-        Instant now,
-        ReceptionBrowserCursor cursors,
-        IReceptionBrowserManager reads,
+    [Cost(10)]
+    public async Task<MeshPacketReceptionHistogram> GetMeshPacketReceptionHistogramAsync(
+        MeshPacketReceptionFilterInput? filter,
+        [GraphQLType(typeof(CursorType))] string? refreshCursor,
+        [Service] IReceptionBrowserManager reads,
+        [Service] ReceptionBrowserCursor cursors,
+        [Service] IClock clock,
         CancellationToken cancellationToken
     )
     {
-        var requested = ReceptionBrowserFilter.FromInput(input);
+        const string collection = "reception-histogram-v1";
+        var now = clock.GetCurrentInstant();
+        var requested = ReceptionBrowserFilter.FromInput(filter);
         var cursor = refreshCursor is null
             ? null
             : cursors.Decode(
                 refreshCursor,
-                Collection,
-                input is null ? null : Fingerprint(requested.EncodeScope())
+                collection,
+                filter is null ? null : Fingerprint(requested.EncodeScope())
             );
         var effective = cursor is null ? requested : cursor.Filter ?? throw InvalidCursor();
-        var filter = effective.ToFilter();
-        var to = filter.ArrivedTo is { } upper && upper < now ? upper : now;
+        var normalized = effective.ToFilter();
+        var to = normalized.ArrivedTo is { } upper && upper < now ? upper : now;
         var cutoff = now - Duration.FromDays(30);
         // An upper bound older than the histogram's lookback cannot contribute any rows.
         if (to <= cutoff)
         {
-            return new(to, to, Intervals[0], true, null, []);
+            return new(to, to, HistogramIntervals[0], true, null, []);
         }
-        var from = filter.ArrivedFrom ?? to - Duration.FromDays(1);
-        var align = filter.ArrivedFrom is null || from < cutoff;
+        var from = normalized.ArrivedFrom ?? to - Duration.FromDays(1);
+        var align = normalized.ArrivedFrom is null || from < cutoff;
         if (from < cutoff)
         {
             from = cutoff;
         }
         if (from >= to)
         {
-            return new(to, to, Intervals[0], true, null, []);
+            return new(to, to, HistogramIntervals[0], true, null, []);
         }
-        var interval = Intervals.First(seconds =>
+        var interval = HistogramIntervals.First(seconds =>
             BucketCount(align ? Ceil(from, seconds) : from, to, seconds) <= 120
         );
         from = align ? Ceil(from, interval) : from;
@@ -59,7 +72,7 @@ internal static class ReceptionHistogram
         var isSnapshot = tail is null || tail < from || tail >= to || cursor?.Interval != interval;
         var queryFrom = isSnapshot ? from : tail!.Value;
         var countRows = await reads.ReadHistogramAsync(
-            filter,
+            normalized,
             queryFrom,
             to,
             interval,
@@ -93,7 +106,7 @@ internal static class ReceptionHistogram
                 ? null
                 : cursors.Encode(
                     new(
-                        Collection,
+                        collection,
                         cursor?.Scope ?? Fingerprint(effective.EncodeScope()),
                         Guid.Empty,
                         Time: Format(nextTail),

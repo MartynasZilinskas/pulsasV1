@@ -8,6 +8,10 @@ Includes signature assessment, configured chat identities and routing-scope
 matches. Keys are not stored. `Active`/`Public` are persistence policy fields;
 future public read paths must filter them before exposing data.
 
+`transport_scopes.Shape` is an optional SRID 4326 MultiPolygon describing a
+scope's intended coverage. It does not control routing or indicate where a
+packet was received. Scope configuration and map rendering do not use it yet.
+
 ## Local database
 
 `./aspire.sh` starts the one retained `pulsas_dev` database on the

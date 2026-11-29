@@ -1,0 +1,599 @@
+using System.Diagnostics;
+using System.Text.Json;
+using Funcky.Monads;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
+using NodaTime;
+using Pulsas.MeshCore.Cryptography;
+using Pulsas.MeshCore.Packets;
+using Pulsas.MeshCore.Payloads.GroupText;
+using Pulsas.PacketProcessing.Contracts.Chat;
+using Pulsas.PacketProcessing.Core.Chat;
+using Pulsas.Persistence;
+using Pulsas.Persistence.Chat;
+using Pulsas.Worker.ApiService.Configuration;
+using Xunit;
+
+namespace Pulsas.Worker.Tests;
+
+public partial class PathAssessmentIntegrationTests
+{
+    [PgmqFact]
+    public async Task Mesh_channels_read_real_projected_messages_and_direct_receptions()
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(90));
+        var token = timeout.Token;
+        await using var database = await TestDatabase.CreateAsync(token);
+        await SeedRegionAsync(database, token);
+        var configuration = PacketConfiguration.Read(
+            new ConfigurationBuilder()
+                .AddInMemoryCollection(
+                    new Dictionary<string, string?> { ["chat:hashtags:0"] = "#channels-test" }
+                )
+                .Build()
+        );
+        var configured = Assert.Single(configuration.Channels);
+        var channelId = Guid.CreateVersion7();
+        var privateId = Guid.CreateVersion7();
+        var emptyId = Guid.CreateVersion7();
+        var orphanId = Guid.CreateVersion7();
+        await using (var setup = database.CreateDbContext())
+        {
+            setup.Channels.AddRange(
+                new Channel
+                {
+                    Id = channelId,
+                    Name = configured.Name,
+                    Kind = configured.Kind,
+                    Active = true,
+                    Public = true,
+                },
+                new Channel
+                {
+                    Id = privateId,
+                    Name = "private",
+                    Kind = ChannelKind.ExplicitKey,
+                    ConfigurationId = "private-test",
+                    Active = true,
+                    Public = false,
+                },
+                new Channel
+                {
+                    Id = emptyId,
+                    Name = "#empty",
+                    Kind = ChannelKind.Hashtag,
+                    Active = false,
+                    Public = true,
+                }
+            );
+            setup.ChatMessages.Add(
+                new ChatMessage
+                {
+                    Id = orphanId,
+                    ChannelId = channelId,
+                    Text = "orphan excluded from reads",
+                    PayloadHash = new byte[32],
+                    SentAt = Instant.FromUnixTimeSeconds(300),
+                }
+            );
+            await setup.SaveChangesAsync(token);
+        }
+        using var observer = AdvertSigningKey.Generate();
+        using var key = configured.CreateKey();
+        var payload = GroupTextCodec
+            .Encode(new(100, "real channel test", 0), key)
+            .Match(
+                left: error => throw new InvalidOperationException(error.ToString()),
+                right: value => value
+            );
+        var firstRaw = PacketCodec.Encode(
+            PacketCodec.Create(RouteType.Flood, PacketType.GroupText, payload, path: [0x11])
+        );
+        var otherRaw = PacketCodec.Encode(
+            PacketCodec.Create(RouteType.Flood, PacketType.GroupText, payload, path: [0x11, 0x22])
+        );
+        var at = DateTimeOffset.UtcNow;
+        at = at.AddTicks(-(at.Ticks % 10));
+        var firstReception = await ReceiveAndProcessAsync(database, observer, firstRaw, at, token);
+        var secondReception = await ReceiveAndProcessAsync(
+            database,
+            observer,
+            firstRaw,
+            at.AddSeconds(1),
+            token
+        );
+        var thirdReception = await ReceiveAndProcessAsync(
+            database,
+            observer,
+            otherRaw,
+            at.AddSeconds(2),
+            token
+        );
+        var olderPayload = GroupTextCodec
+            .Encode(new(200, "earlier-arriving message", 0), key)
+            .Match(
+                left: error => throw new InvalidOperationException(error.ToString()),
+                right: value => value
+            );
+        var olderReception = await ReceiveAndProcessAsync(
+            database,
+            observer,
+            PacketCodec.Encode(
+                PacketCodec.Create(RouteType.Flood, PacketType.GroupText, olderPayload)
+            ),
+            at.AddSeconds(-1),
+            token
+        );
+        Guid firstPacket;
+        await using (var project = database.CreateDbContext())
+        {
+            var packetIds = await project
+                .MeshPacketReceptions.Where(row =>
+                    new[]
+                    {
+                        firstReception,
+                        secondReception,
+                        thirdReception,
+                        olderReception,
+                    }.Contains(row.Id)
+                )
+                .Select(row => row.PacketId!.Value)
+                .Distinct()
+                .ToArrayAsync(token);
+            firstPacket = await project
+                .MeshPacketReceptions.Where(row => row.Id == firstReception)
+                .Select(row => row.PacketId!.Value)
+                .SingleAsync(token);
+            await using var transaction = await project.Database.BeginTransactionAsync(token);
+            foreach (var packetId in packetIds)
+            {
+                var result = await new GroupTextManager(
+                    project,
+                    configuration.Channels,
+                    SystemClock.Instance
+                ).ProcessGroupTextAsync(new(packetId), token);
+                result.Switch(
+                    left: error => Assert.Fail($"Expected successful projection, got {error}."),
+                    right: _ => { }
+                );
+            }
+            await transaction.CommitAsync(token);
+            // Public visibility is independent of ingestion's Active flag.
+            await project
+                .Channels.Where(row => row.Id == channelId)
+                .ExecuteUpdateAsync(
+                    setters => setters.SetProperty(row => row.Active, false),
+                    token
+                );
+        }
+
+        // A later unlinked wire sibling shares this encrypted payload, not message evidence.
+        var siblingReception = await ReceiveAndProcessAsync(
+            database,
+            observer,
+            PacketCodec.Encode(
+                PacketCodec.Create(RouteType.Flood, PacketType.GroupText, payload, path: [0x33])
+            ),
+            at.AddSeconds(10),
+            token
+        );
+        await using (var evidence = database.CreateDbContext())
+        {
+            var sibling = await evidence
+                .MeshPacketReceptions.Where(row => row.Id == siblingReception)
+                .Select(row => row.Packet!)
+                .SingleAsync(token);
+            var original = await evidence.MeshPackets.SingleAsync(
+                row => row.Id == firstPacket,
+                token
+            );
+            Assert.Equal(original.ContentId, sibling.ContentId);
+            Assert.Null(sibling.ChatMessageId);
+        }
+
+        var commands = new TrafficReadInterceptor();
+        var queryReads = new MeshChannelReadManager(
+            new ChannelReadTestFactory(() => database.CreateDbContext(commands))
+        );
+        var directHistory = await queryReads.ReadMessagesAsync(
+            [new(channelId, 21, null, null), new(emptyId, 21, null, null)],
+            token
+        );
+        Assert.Equal(2, directHistory.Length);
+        Assert.Equal(1, commands.Count);
+        var newestRow = directHistory[0].Message;
+        var beforePaging = commands.Count;
+        var batchedHistory = await queryReads.ReadMessagesAsync(
+            [
+                new(channelId, 1, null, null),
+                new(channelId, 2, newestRow.FirstArrivedAt, newestRow.Id),
+                new(emptyId, 1, null, null),
+            ],
+            token
+        );
+        Assert.Equal(1, commands.Count - beforePaging);
+        Assert.Equal(
+            newestRow.Id,
+            Assert.Single(batchedHistory.Where(row => row.PageIndex == 0)).Message.Id
+        );
+        Assert.Equal(
+            "earlier-arriving message",
+            Assert.Single(batchedHistory.Where(row => row.PageIndex == 1)).Message.Text
+        );
+        Assert.DoesNotContain(batchedHistory, row => row.PageIndex == 2);
+        var beforeReceptions = commands.Count;
+        var batchReceptions = await queryReads.ReadReceptionsAsync(
+            [
+                new(newestRow.Id, 1, null, null),
+                new(newestRow.Id, 2, Instant.FromDateTimeOffset(at.AddSeconds(2)), thirdReception),
+                new(directHistory[1].Message.Id, 2, null, null),
+            ],
+            token
+        );
+        Assert.Equal(1, commands.Count - beforeReceptions);
+        Assert.Equal(
+            thirdReception,
+            Assert.Single(batchReceptions.Where(row => row.PageIndex == 0)).Id
+        );
+        Assert.Equal(
+            new[] { secondReception, firstReception },
+            batchReceptions.Where(row => row.PageIndex == 1).Select(row => row.Id)
+        );
+        Assert.Equal(
+            olderReception,
+            Assert.Single(batchReceptions.Where(row => row.PageIndex == 2)).Id
+        );
+        var beforeCounts = commands.Count;
+        var counts = await queryReads.ReadReceptionCountsAsync(
+            [newestRow.Id, directHistory[1].Message.Id],
+            token
+        );
+        Assert.Equal(1, commands.Count - beforeCounts);
+        Assert.Equal(3, counts.Single(row => row.MessageId == newestRow.Id).Count);
+        await using var gateway = BuildTrafficGateway(database, new TrafficReadInterceptor());
+        gateway.Urls.Add("http://127.0.0.1:0");
+        await gateway.StartAsync(token);
+        using var client = new HttpClient(new HttpClientHandler { UseProxy = false })
+        {
+            BaseAddress = new Uri(gateway.Urls.Single()),
+        };
+        const string query = """
+            query($id: ID!, $private: ID!, $empty: ID!) {
+              meshChannels(first: 20) { edges { node { id name kind latestMessage { id } } } pageInfo { hasNextPage } }
+              meshChannelById(id: $id) { ... on MeshChannel {
+                id messages(first: 20) { edges { node {
+                  id text claimedSenderName sentAt firstArrivedAt lastArrivedAt
+                  firstPacket { id routeType pathHops { prefix } }
+                  receptions(first: 1) { totalCount edges { cursor node { id arrivedAt observer { id publicKey } packet { __typename ... on MeshPacket { id } } } } pageInfo { hasNextPage endCursor } }
+                } } }
+              } }
+              hidden: meshChannelById(id: $private) { __typename }
+              empty: meshChannelById(id: $empty) { ... on MeshChannel { latestMessage { id } messages { edges { node { id } } } } }
+            }
+            """;
+        var data = await PostChannelQueryAsync(
+            client,
+            query,
+            new
+            {
+                id = channelId,
+                @private = privateId,
+                empty = emptyId,
+            },
+            token
+        );
+        Assert.Equal(2, data.GetProperty("meshChannels").GetProperty("edges").GetArrayLength());
+        Assert.Equal(
+            "MeshChannelNotFoundError",
+            data.GetProperty("hidden").GetProperty("__typename").GetString()
+        );
+        Assert.Equal(
+            JsonValueKind.Null,
+            data.GetProperty("empty").GetProperty("latestMessage").ValueKind
+        );
+        var message = data.GetProperty("meshChannelById")
+            .GetProperty("messages")
+            .GetProperty("edges")[0]
+            .GetProperty("node");
+        Assert.Equal(
+            2,
+            data.GetProperty("meshChannelById")
+                .GetProperty("messages")
+                .GetProperty("edges")
+                .GetArrayLength()
+        );
+        Assert.Equal(
+            "earlier-arriving message",
+            data.GetProperty("meshChannelById")
+                .GetProperty("messages")
+                .GetProperty("edges")[1]
+                .GetProperty("node")
+                .GetProperty("text")
+                .GetString()
+        );
+        Assert.Equal("real channel test", message.GetProperty("text").GetString());
+        Assert.Equal(firstPacket, message.GetProperty("firstPacket").GetProperty("id").GetGuid());
+        Assert.Equal(
+            Instant.FromDateTimeOffset(at).ToString(),
+            Instant
+                .FromDateTimeOffset(
+                    DateTimeOffset.Parse(message.GetProperty("firstArrivedAt").GetString()!)
+                )
+                .ToString()
+        );
+        Assert.Equal(3, message.GetProperty("receptions").GetProperty("totalCount").GetInt64());
+        Assert.Equal(
+            Instant.FromDateTimeOffset(at.AddSeconds(2)),
+            Instant.FromDateTimeOffset(
+                DateTimeOffset.Parse(message.GetProperty("lastArrivedAt").GetString()!)
+            )
+        );
+        Assert.Equal(
+            Instant.FromUnixTimeSeconds(100),
+            Instant.FromDateTimeOffset(
+                DateTimeOffset.Parse(message.GetProperty("sentAt").GetString()!)
+            )
+        );
+        Assert.True(
+            message
+                .GetProperty("receptions")
+                .GetProperty("pageInfo")
+                .GetProperty("hasNextPage")
+                .GetBoolean()
+        );
+        var messageId = message.GetProperty("id").GetGuid();
+        Assert.Empty(
+            await new MeshChannelReadManager(database).ReadPublicMessagesByIdAsync(
+                [orphanId],
+                token
+            )
+        );
+        await using (var retained = database.CreateDbContext())
+        {
+            Assert.True(
+                await retained.ChatMessages.AnyAsync(row => row.Id == orphanId, token),
+                "Read filtering must not claim deferred lifecycle deletion."
+            );
+        }
+        const string historyPageQuery = """
+            query($id: ID!, $after: Cursor) { meshChannelById(id: $id) { ... on MeshChannel {
+              messages(first: 1, after: $after) { edges { cursor node { id text } } pageInfo { hasNextPage endCursor } }
+            } } }
+            """;
+        var newestHistory = await PostChannelQueryAsync(
+            client,
+            historyPageQuery,
+            new { id = channelId, after = (string?)null },
+            token
+        );
+        var newestPage = newestHistory.GetProperty("meshChannelById").GetProperty("messages");
+        Assert.True(newestPage.GetProperty("pageInfo").GetProperty("hasNextPage").GetBoolean());
+        var wrongParent = await PostGraphqlQueryAsync(
+            client,
+            historyPageQuery,
+            new
+            {
+                id = emptyId,
+                after = newestPage.GetProperty("pageInfo").GetProperty("endCursor").GetString(),
+            },
+            token
+        );
+        Assert.True(wrongParent.TryGetProperty("errors", out _));
+        var olderHistory = await PostChannelQueryAsync(
+            client,
+            historyPageQuery,
+            new
+            {
+                id = channelId,
+                after = newestPage.GetProperty("pageInfo").GetProperty("endCursor").GetString(),
+            },
+            token
+        );
+        Assert.Equal(
+            "earlier-arriving message",
+            olderHistory
+                .GetProperty("meshChannelById")
+                .GetProperty("messages")
+                .GetProperty("edges")[0]
+                .GetProperty("node")
+                .GetProperty("text")
+                .GetString()
+        );
+        const string receptionQuery = """
+            query($id: ID!, $after: Cursor) { meshChannelMessageById(id: $id) { ... on MeshChannelMessage {
+              receptions(first: 2, after: $after) { totalCount edges { cursor node { id } } pageInfo { hasNextPage endCursor } }
+            } } }
+            """;
+        var older = await PostChannelQueryAsync(
+            client,
+            receptionQuery,
+            new
+            {
+                id = messageId,
+                after = message
+                    .GetProperty("receptions")
+                    .GetProperty("pageInfo")
+                    .GetProperty("endCursor")
+                    .GetString(),
+            },
+            token
+        );
+        var receptions = older.GetProperty("meshChannelMessageById").GetProperty("receptions");
+        Assert.Equal(3, receptions.GetProperty("totalCount").GetInt64());
+        Assert.Equal(2, receptions.GetProperty("edges").GetArrayLength());
+        Assert.False(receptions.GetProperty("pageInfo").GetProperty("hasNextPage").GetBoolean());
+        var exhausted = await PostChannelQueryAsync(
+            client,
+            receptionQuery,
+            new
+            {
+                id = messageId,
+                after = receptions.GetProperty("pageInfo").GetProperty("endCursor").GetString(),
+            },
+            token
+        );
+        var exhaustedReceptions = exhausted
+            .GetProperty("meshChannelMessageById")
+            .GetProperty("receptions");
+        Assert.Equal(3, exhaustedReceptions.GetProperty("totalCount").GetInt64());
+        Assert.Equal(0, exhaustedReceptions.GetProperty("edges").GetArrayLength());
+
+        // Exercise the exact directory/history query shapes used by the Web hooks.
+        var webData = await PostChannelQueryAsync(
+            client,
+            """
+            query ChannelMessages($id: ID!, $after: Cursor) { meshChannelById(id: $id) { __typename ... on MeshChannel {
+              id name kind latestMessage { firstArrivedAt }
+              messages(first: 20, after: $after) { edges { node { id text claimedSenderName sentAt firstArrivedAt lastArrivedAt
+                firstPacket { id shortHash routeType pathPrefixWidth pathHops { prefix } payload { type } }
+              } } pageInfo { hasNextPage endCursor } }
+            } } }
+            """,
+            new { id = channelId, after = (string?)null },
+            token
+        );
+        Assert.Equal(
+            "MeshChannel",
+            webData.GetProperty("meshChannelById").GetProperty("__typename").GetString()
+        );
+        const string backlinkQuery = """
+            query($id: ID!) { meshPacketById(id: $id) { ... on MeshPacket {
+              payload { ... on GroupTextPayload { chatMessage { id } } }
+            } } }
+            """;
+        var inactiveBacklink = await PostChannelQueryAsync(
+            client,
+            backlinkQuery,
+            new { id = firstPacket },
+            token
+        );
+        Assert.Equal(
+            JsonValueKind.Null,
+            inactiveBacklink
+                .GetProperty("meshPacketById")
+                .GetProperty("payload")
+                .GetProperty("chatMessage")
+                .ValueKind
+        );
+        await using (var visibility = database.CreateDbContext())
+        {
+            await visibility
+                .ChatMessages.Where(row => row.Id == messageId)
+                .ExecuteUpdateAsync(
+                    setters => setters.SetProperty(row => row.ChannelId, privateId),
+                    token
+                );
+        }
+        var hiddenMessage = await PostChannelQueryAsync(
+            client,
+            """
+            query($channel: ID!, $message: ID!) {
+              meshChannelById(id: $channel) { __typename }
+              meshChannelMessageById(id: $message) { __typename }
+            }
+            """,
+            new { channel = privateId, message = messageId },
+            token
+        );
+        Assert.Equal(
+            "MeshChannelNotFoundError",
+            hiddenMessage.GetProperty("meshChannelById").GetProperty("__typename").GetString()
+        );
+        Assert.Equal(
+            "MeshChannelMessageNotFoundError",
+            hiddenMessage
+                .GetProperty("meshChannelMessageById")
+                .GetProperty("__typename")
+                .GetString()
+        );
+        var privateBacklink = await PostChannelQueryAsync(
+            client,
+            backlinkQuery,
+            new { id = firstPacket },
+            token
+        );
+        Assert.Equal(
+            JsonValueKind.Null,
+            privateBacklink
+                .GetProperty("meshPacketById")
+                .GetProperty("payload")
+                .GetProperty("chatMessage")
+                .ValueKind
+        );
+        var reads = new MeshChannelReadManager(database);
+        Assert.Empty(await reads.ReadPublicMessagesByIdAsync([messageId], token));
+        Assert.Empty(await reads.ReadLatestMessagesAsync([privateId], token));
+        Assert.Empty(await reads.ReadMessagesAsync([new(privateId, 20, null, null)], token));
+        Assert.Empty(await reads.ReadReceptionsAsync([new(messageId, 20, null, null)], token));
+        Assert.Empty(await reads.ReadReceptionCountsAsync([messageId, Guid.NewGuid()], token));
+        await using (var visibility = database.CreateDbContext())
+        {
+            await visibility
+                .ChatMessages.Where(row => row.Id == messageId)
+                .ExecuteUpdateAsync(
+                    setters => setters.SetProperty(row => row.ChannelId, channelId),
+                    token
+                );
+        }
+        if (Environment.GetEnvironmentVariable("PULSAS_CHANNEL_WEB_SMOKE") == "1")
+        {
+            var root = new DirectoryInfo(AppContext.BaseDirectory);
+            while (root is not null && !File.Exists(Path.Combine(root.FullName, "Pulsas.slnx")))
+            {
+                root = root.Parent;
+            }
+            Assert.NotNull(root);
+            using var browser = new Process
+            {
+                StartInfo = new ProcessStartInfo("node")
+                {
+                    WorkingDirectory = Path.Combine(root.FullName, "projects/Web"),
+                    UseShellExecute = false,
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true,
+                    ArgumentList =
+                    {
+                        "tests/channels-live-smoke.mjs",
+                        gateway.Urls.Single().TrimEnd('/'),
+                        channelId.ToString(),
+                    },
+                },
+            };
+            browser.Start();
+            var output = browser.StandardOutput.ReadToEndAsync(token);
+            var errors = browser.StandardError.ReadToEndAsync(token);
+            try
+            {
+                await browser.WaitForExitAsync(token);
+            }
+            finally
+            {
+                if (!browser.HasExited)
+                {
+                    browser.Kill(entireProcessTree: true);
+                    await browser.WaitForExitAsync(CancellationToken.None);
+                }
+            }
+            Assert.True(browser.ExitCode == 0, await output + await errors);
+        }
+        await gateway.StopAsync(token);
+    }
+
+    private static async Task<JsonElement> PostChannelQueryAsync(
+        HttpClient client,
+        string query,
+        object variables,
+        CancellationToken cancellationToken
+    )
+    {
+        var result = await PostGraphqlQueryAsync(client, query, variables, cancellationToken);
+        Assert.False(result.TryGetProperty("errors", out _), result.ToString());
+        return result.GetProperty("data");
+    }
+
+    private class ChannelReadTestFactory(Func<TrackingDbContext> create)
+        : IDbContextFactory<TrackingDbContext>
+    {
+        public TrackingDbContext CreateDbContext() => create();
+    }
+}

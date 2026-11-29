@@ -6,7 +6,9 @@ using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Net.Http.Headers;
 using NodaTime;
 using Npgsql;
+using Pulsas.PacketProcessing.Contracts.Chat;
 using Pulsas.PacketProcessing.Contracts.Paths;
+using Pulsas.PacketProcessing.Core.Chat;
 using Pulsas.PacketProcessing.Core.Paths;
 using Pulsas.PacketProcessing.GraphQL;
 using Pulsas.Persistence;
@@ -62,6 +64,7 @@ public static class GatewayApplication
                 MeshPacketPayloadReadManager
             >();
             builder.Services.AddSingleton<ReceptionBrowserCursor>();
+            builder.Services.TryAddSingleton<IMeshChannelReadManager, MeshChannelReadManager>();
             builder
                 .Services.AddGraphQLServer()
                 .AddReceptionBrowser()

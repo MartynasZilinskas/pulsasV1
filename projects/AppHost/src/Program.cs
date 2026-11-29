@@ -1,10 +1,11 @@
 using Microsoft.Extensions.Configuration;
 
 var builder = DistributedApplication.CreateBuilder(args);
+IResourceBuilder<ExecutableResource>? web = null;
 
 if (builder.ExecutionContext.IsRunMode)
 {
-    builder
+    web = builder
         .AddExecutable("web", "mise", "../Web", "exec", "--", "npm", "run", "dev")
         .WithHttpEndpoint(port: 5173, targetPort: 5173, env: "PORT", isProxied: false)
         .WithEndpoint("http", endpoint => endpoint.TargetHost = "127.0.0.1")
@@ -78,6 +79,7 @@ if (
         .WithReference(database)
         .WaitForCompletion(databaseSetup)
         .WithEnvironment("Gateway__EnableReceptionReads", "true");
+    web?.WithEnvironment("PULSAS_GATEWAY_URL", gateway.GetEndpoint("http"));
 }
 
 if (builder.ExecutionContext.IsRunMode)

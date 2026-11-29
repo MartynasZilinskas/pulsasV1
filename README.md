@@ -480,6 +480,13 @@ automatically replay archived content or reassign existing message links.
 No channels are enabled by default: select a channel configuration through
 `PULSAS_SECRETS_PATH` as described in [configuration](configuration/README.md).
 
+The read-only [Channels workspace](projects/Web/src/routes/channels/README.md)
+uses `MeshChannel` and `MeshChannelMessage` GraphQL reads for public channels,
+including inactive public channels. History follows server arrival, with separate
+sender timestamps; evidence exposes direct receptions and their exact total.
+The existing payload-browser backlink still requires Public and Active.
+Stored-message lifecycle cleanup remains deferred.
+
 ## MQTT and MeshCore
 
 Mosquitto **2.0.22** is anonymous, unencrypted, loopback-only, and in-memory.

@@ -6,6 +6,7 @@ using static Pulsas.PacketProcessing.Contracts.Paths.IMeshTrafficReadManager;
 
 namespace Pulsas.PacketProcessing.GraphQL;
 
+[GraphQLName("MeshObserverActivitySummary")]
 public class ObserverActivitySummary(
     Instant from,
     Instant to,

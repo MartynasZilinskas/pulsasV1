@@ -602,6 +602,7 @@ public class TrackingDbContext(DbContextOptions<TrackingDbContext> options) : Db
         scope.HasKey(x => x.Id);
         scope.Property(x => x.Id).ValueGeneratedNever();
         scope.Property(x => x.Name).UseCollation("C");
+        scope.Property(x => x.Shape).HasColumnType("geometry(MultiPolygon,4326)");
         scope.HasIndex(x => x.Name).IsUnique();
         var scopeCandidate = model.Entity<PacketScopeCandidate>();
         scopeCandidate.ToTable("packet_scope_candidates");

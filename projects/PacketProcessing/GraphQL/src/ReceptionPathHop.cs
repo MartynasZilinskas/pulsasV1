@@ -1,5 +1,6 @@
 using HotChocolate.CostAnalysis.Types;
 using Pulsas.PacketProcessing.Contracts.Paths;
+using static Pulsas.PacketProcessing.GraphQL.ReceptionBrowserCursor;
 
 namespace Pulsas.PacketProcessing.GraphQL;
 
@@ -29,14 +30,9 @@ public class ReceptionPathHop(PathHopAssessment hop)
     {
         if (first is < 1 or > MaximumPageSize || offset < 0)
         {
-            throw new GraphQLException(
-                ErrorBuilder
-                    .New()
-                    .SetMessage(
-                        $"Expected first between 1 and {MaximumPageSize}, and a nonnegative offset."
-                    )
-                    .SetCode("INVALID_INPUT")
-                    .Build()
+            throw Error(
+                "INVALID_INPUT",
+                $"Expected first between 1 and {MaximumPageSize}, and a nonnegative offset."
             );
         }
 

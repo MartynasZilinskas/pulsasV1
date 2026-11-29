@@ -50,11 +50,7 @@ public partial class ReceptionQuery
         CancellationToken cancellationToken
     )
     {
-        if (!Guid.TryParse(id, out var payloadId))
-        {
-            throw Error("INVALID_INPUT", "Expected a mesh packet payload UUID.");
-        }
-
+        var payloadId = LookupId(id, "Expected a mesh packet payload UUID.");
         var payload = await payloads.LoadAsync(payloadId, cancellationToken);
         return payload is null ? new MeshPacketPayloadNotFoundError() : payload;
     }
@@ -69,11 +65,7 @@ public partial class ReceptionQuery
         CancellationToken cancellationToken
     )
     {
-        if (!Guid.TryParse(id, out var packetId))
-        {
-            throw Error("INVALID_INPUT", "Expected a mesh packet UUID.");
-        }
-
+        var packetId = LookupId(id, "Expected a mesh packet UUID.");
         var packet = await packets.LoadAsync(packetId, cancellationToken);
         return packet is null ? new MeshPacketNotFoundError() : packet;
     }

@@ -3,6 +3,7 @@ using HotChocolate.CostAnalysis.Types;
 
 namespace Pulsas.PacketProcessing.GraphQL;
 
+[GraphQLName("MeshObserverFloodOverlapNotFoundError")]
 public record OverlapObserversNotFoundError(
     [property: GraphQLType(typeof(NonNullType<ListType<NonNullType<IdType>>>))]
     [property: ListSize(AssumedSize = 2)]

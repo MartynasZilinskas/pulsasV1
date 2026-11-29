@@ -1,38 +1,58 @@
-# Channels fixture workspace
+# Read-only Channels workspace
 
-The channel directory, message history, and packet relationships are synthetic
-examples in `channel-fixtures.ts`. They are not a GraphQL response model. The page
-is read-only: there is no send action, subscription, or Gateway connection.
+Normal `/channels` uses `channel-data.ts` queries against same-origin `/graphql`.
+Synthetic `channel-fixtures.ts` examples are confined to Kitchen Sink specimens;
+request failures never fall back to them. There are no sending mutations or
+subscriptions.
 
-Each fixture message represents one transmission: its path variants retain the
-same payload type and transport. This fixture convention is not a constraint on
-the backend's broader chat-message grouping by channel and canonical text/time.
+## GraphQL boundary
 
-## Current V1 GraphQL boundary
+- `meshChannels`, `meshChannelById`, and `meshChannelMessageById` expose
+  `MeshChannel` and `MeshChannelMessage`. Channel visibility requires `Public`,
+  independently of `Active`. Private channel names and keys are not exposed.
+- History is newest-first by first retained server arrival, with ID tie-breakers;
+  the view presents it chronologically and automatically loads older pages while
+  preserving the reading position. `sentAt` remains a separate sender clock.
+- Evidence follows message → directly linked receptions → packet. The reception
+  connection supplies exact `totalCount`; loaded pages never imply packet-variant
+  or distinct-observer totals. Packet groups describe loaded receptions only.
+- `firstPacket` is required and is the directly linked packet with the earliest
+  retained reception. Shared-payload siblings do not expand message evidence.
+- Connections default to 20 items, cap at 100, and use opaque parent-scoped
+  cursors. Empty public channels remain distinguishable from missing/private ones.
 
-`PacketProcessing/GraphQL/src/PacketPayloadTypes.cs` exposes
-`GroupTextPayload.channelHash` and nullable `chatMessage { id }`. The linked
-message is included only for an active, public channel. The current registered
-query surface has no channel directory or channel-message history operation.
+The existing payload-browser `GroupTextPayload.chatMessage` backlink retains its
+Public **and Active** visibility join, intentionally unchanged. Its target is now
+`MeshChannelMessage`; this exception does not constrain the new channel queries.
 
-Packet/reception queries expose packet identifiers and hashes, route type,
-path-prefix width, nullable path hops, arrival times, and observer identities.
-An empty path differs from an unavailable path. Path prefixes are not resolved
-node identities. A sender name, when eventually exposed, remains a claimed name,
-not a verified node identity.
+An empty packet path differs from an unavailable path. Path prefixes and claimed
+sender names are not verified node identities. Stored-message lifecycle cleanup
+is deferred: reads exclude messages without retained direct reception evidence,
+but do not delete orphaned stored messages.
 
-The following fixture fields need additional GraphQL reads before live wiring:
+## Local integration
 
-- Channel name, kind, directory ordering, and latest-message metadata.
-- Message text, claimed sender name, sender-clock timestamp, and first arrival.
-- Paginated channel history and message-to-exact-packet relationships.
-- Message-wide packet-variant and distinct-observer aggregates. Counts must not
-  be derived from a partially loaded page of packets or receptions.
+The Vite development server proxies exactly `/graphql` to
+`PULSAS_GATEWAY_URL` (default `http://127.0.0.1:5100`). The target must be an HTTP
+loopback origin. Requests must use the configured Vite port and a loopback Host;
+an Origin, when supplied, must match that authority. Gateway's development-only,
+opt-in read guards remain enabled. Gateway also needs its migrated database and
+`Gateway__EnableReceptionReads=true`; do not point checks at retained data without
+approval. This proxy is not production deployment routing.
+When reception reads are enabled in Aspire, AppHost supplies the Gateway endpoint
+as `PULSAS_GATEWAY_URL`; showcase-only mode does not start a backend.
 
-`Persistence/src/Chat/Channel.cs` and `ChatMessage.cs` store some of these fields,
-but storage does not make them part of the API. The older `pulsas` application
-has richer chat queries; those are not registered in this V1 Gateway.
+Focused checks from `projects/Web`:
 
-Keep fixture-only gaps at this boundary. Future API integration should preserve
-public/active visibility rules, nullable lookups, cursor pagination, distinct
-sender/arrival clocks, and exact-packet versus reception identity.
+```sh
+mise exec -- node --test tests/channel-proxy.test.mjs
+PULSAS_WEB_TEST_PORT=5179 mise exec -- node --test tests/channels-api.browser.mjs tests/channels-page.browser.mjs
+```
+
+The browser suites above intercept GraphQL and do not establish live integration.
+The provider-backed channel test in `Pulsas.Worker.Tests` exercises ingestion,
+projection, Gateway reads, visibility, direct evidence, and paging against the
+approved disposable test database.
+With that separately provisioned database's port, `PULSAS_CHANNEL_WEB_SMOKE=1`
+also exercises the actual browser/proxy/Gateway/database chain on port 5182; see
+the [test setup](../../../../../tests/Pulsas.Worker.Tests/README.md).

@@ -3,6 +3,7 @@ using HotChocolate.CostAnalysis.Types;
 using NodaTime;
 using Pulsas.PacketProcessing.Contracts.Paths;
 using static Pulsas.PacketProcessing.Contracts.Paths.IReceptionReadManager;
+using static Pulsas.PacketProcessing.GraphQL.ReceptionBrowserCursor;
 
 namespace Pulsas.PacketProcessing.GraphQL;
 
@@ -39,12 +40,9 @@ public class MeshPacketReception(ReadReceptionResult row) : IMeshPacketReception
         var assessment = await reads.ReadPathAssessmentAsync(Id, cancellationToken);
         return assessment.Match(
             left: _ =>
-                throw new GraphQLException(
-                    ErrorBuilder
-                        .New()
-                        .SetMessage("The stored path assessment exceeds the Gateway read limit.")
-                        .SetCode("PATH_ASSESSMENT_TOO_LARGE")
-                        .Build()
+                throw Error(
+                    "PATH_ASSESSMENT_TOO_LARGE",
+                    "The stored path assessment exceeds the Gateway read limit."
                 ),
             right: result => result.Select(value => new ReceptionPathAssessment(value)).ToNullable()
         );

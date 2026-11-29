@@ -46,24 +46,6 @@ public partial class ReceptionQuery
         return new(edges, Page(rows.Length, size, edges.Select(edge => edge.Cursor)));
     }
 
-    [Cost(10)]
-    public Task<MeshPacketReceptionHistogram> GetMeshPacketReceptionHistogramAsync(
-        MeshPacketReceptionFilterInput? filter,
-        [GraphQLType(typeof(CursorType))] string? refreshCursor,
-        [Service] IReceptionBrowserManager reads,
-        [Service] ReceptionBrowserCursor cursors,
-        [Service] IClock clock,
-        CancellationToken cancellationToken
-    ) =>
-        ReceptionHistogram.ReadAsync(
-            filter,
-            refreshCursor,
-            clock.GetCurrentInstant(),
-            cursors,
-            reads,
-            cancellationToken
-        );
-
     [ListSize(
         AssumedSize = 100,
         SlicingArguments = ["first"],
@@ -157,14 +139,13 @@ public partial class ReceptionQuery
         CancellationToken cancellationToken
     )
     {
-        if (!Guid.TryParse(id, out var receptionId))
-        {
-            throw Error("INVALID_INPUT", "Expected a reception UUID.");
-        }
-
+        var receptionId = LookupId(id, "Expected a reception UUID.");
         var reception = await receptions.LoadAsync(receptionId, cancellationToken);
         return reception is null ? new MeshPacketReceptionNotFoundError() : reception;
     }
+
+    private static Guid LookupId(string value, string errorMessage) =>
+        Guid.TryParse(value, out var id) ? id : throw Error("INVALID_INPUT", errorMessage);
 
     internal static int PageSize(int? first) =>
         (first ?? 20) is >= 1 and <= 100 and var size

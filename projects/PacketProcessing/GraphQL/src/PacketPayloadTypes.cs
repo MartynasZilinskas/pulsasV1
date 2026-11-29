@@ -53,8 +53,11 @@ public class AdvertSignatureStatusType : EnumType<PacketSignatureStatus>
         descriptor.Name("AdvertSignatureStatus");
 }
 
-public record GroupTextPayload(int Type, string? ChannelHash, ChatMessage? ChatMessage)
-    : IPacketPayload;
+public record GroupTextPayload(
+    int Type,
+    string? ChannelHash,
+    [property: GraphQLIgnore] Guid? ChatMessageId
+) : IPacketPayload;
 
 public record DecodedGroupTextPayload(int Type, string? ChannelHash) : IDecodedPayload;
 
@@ -88,8 +91,6 @@ public record Reserved13Payload(int Type) : IPacketPayload, IDecodedPayload;
 public record Reserved14Payload(int Type) : IPacketPayload, IDecodedPayload;
 
 public record RawCustomPayload(int Type) : IPacketPayload, IDecodedPayload;
-
-public record ChatMessage([property: GraphQLType(typeof(NonNullType<IdType>))] Guid Id);
 
 public enum ControlSubtype
 {

@@ -22,8 +22,10 @@ public record MeshPacketReceptionEdge(
     MeshPacketReception Node
 );
 
+[GraphQLName("MeshObserverConnection")]
 public record ObserverConnection(ImmutableArray<ObserverEdge> Edges, PageInfo PageInfo);
 
+[GraphQLName("MeshObserverEdge")]
 public record ObserverEdge(
     [property: GraphQLType(typeof(NonNullType<CursorType>))] string Cursor,
     Observer Node
@@ -36,6 +38,7 @@ public record RegionEdge(
     Region Node
 );
 
+[GraphQLName("MeshObserver")]
 public record Observer(
     [property: GraphQLType(typeof(NonNullType<IdType>))] Guid Id,
     string PublicKey,
@@ -89,7 +92,7 @@ public record MeshPacketReceptionHistogramBucket(
 
 public record MeshPacketReceptionTypeCount(LegacyPacketType? PacketType, long Count);
 
-[GraphQLName("PacketType")]
+[GraphQLName("MeshPacketType")]
 public enum LegacyPacketType
 {
     Request,

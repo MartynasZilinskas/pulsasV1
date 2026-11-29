@@ -3,6 +3,7 @@ using static Pulsas.PacketProcessing.Contracts.Paths.IMeshTrafficReadManager;
 
 namespace Pulsas.PacketProcessing.GraphQL;
 
+[GraphQLName("MeshObserverFloodOverlap")]
 public class ObserverFloodOverlap(ObserverFloodOverlapInput input, FloodOverlapCounts counts)
     : IObserverFloodOverlapResult
 {

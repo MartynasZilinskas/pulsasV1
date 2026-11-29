@@ -16,6 +16,7 @@ public record MeshPacketReceptionFilterInput(
     Instant? ArrivedTo
 );
 
+[GraphQLName("MeshObserverFilterInput")]
 public record ObserverFilterInput(string? Name, bool? Online);
 
 internal record ReceptionBrowserFilter(

@@ -89,6 +89,42 @@ public class ReceptionGraphQLTests
         Assert.DoesNotContain("IATA", schema);
         Assert.DoesNotContain("sourceReceptionId", schema);
         Assert.DoesNotContain("fromKey", schema);
+        foreach (
+            var name in new[]
+            {
+                "MeshPacketResult",
+                "MeshPacketDecodeError",
+                "MeshPacketType",
+                "MeshPacketPathHop",
+                "MeshPacketPathPrefixWidth",
+                "MeshNodeRole",
+                "MeshObserver",
+                "MeshObserverConnection",
+                "MeshObserverEdge",
+                "MeshObserverFilterInput",
+            }
+        )
+        {
+            Assert.Contains(executor.Schema.Types, type => type.Name == name);
+        }
+        foreach (
+            var name in new[]
+            {
+                "PacketResult",
+                "PacketDecodeError",
+                "PacketType",
+                "PacketPathHop",
+                "PathPrefixWidth",
+                "NodeRole",
+                "Observer",
+                "ObserverConnection",
+                "ObserverEdge",
+                "ObserverFilterInput",
+            }
+        )
+        {
+            Assert.DoesNotContain(executor.Schema.Types, type => type.Name == name);
+        }
 
         using var present = await ExecuteAsync(
             executor,
@@ -157,9 +193,9 @@ public class ReceptionGraphQLTests
     [InlineData(
         "observerActivitySummary",
         "observerId",
-        "ObserverActivitySummaryResult",
-        "ObserverActivitySummary",
-        "ObserverNotFoundError",
+        "MeshObserverActivitySummaryResult",
+        "MeshObserverActivitySummary",
+        "MeshObserverNotFoundError",
         12001
     )]
     public async Task Lookup_schema_requires_an_id_and_preserves_nullable_result_and_cost(
@@ -201,14 +237,16 @@ public class ReceptionGraphQLTests
         Assert.Equal("Instant!", field.Arguments["from"].Type.ToString());
         Assert.Equal("Instant!", field.Arguments["to"].Type.ToString());
         var filter = Assert.IsAssignableFrom<InputObjectType>(field.Arguments["filter"].Type);
-        Assert.Equal("ObserverActivityFilterInput", filter.Name);
+        Assert.Equal("MeshObserverActivityFilterInput", filter.Name);
         var union = Assert.IsAssignableFrom<UnionType>(field.Type);
-        Assert.Equal("ObserverFloodOverlapResult", union.Name);
+        Assert.Equal("MeshObserverFloodOverlapResult", union.Name);
         Assert.Equal(
-            new[] { "ObserverFloodOverlap", "OverlapObserversNotFoundError" },
+            new[] { "MeshObserverFloodOverlap", "MeshObserverFloodOverlapNotFoundError" },
             union.Types.Select(type => type.Name).Order()
         );
-        var miss = executor.Schema.Types.GetType<ObjectType>("OverlapObserversNotFoundError");
+        var miss = executor.Schema.Types.GetType<ObjectType>(
+            "MeshObserverFloodOverlapNotFoundError"
+        );
         Assert.Equal("[ID!]!", miss.Fields["missingObserverIds"].Type.ToString());
         var cost = field.Directives.FirstOrDefault<CostDirective>();
         Assert.NotNull(cost);
@@ -644,6 +682,79 @@ public class ReceptionGraphQLTests
     }
 
     [Fact]
+    public async Task Payload_packets_and_receptions_keep_their_distinct_page_keys()
+    {
+        var payloadId = Guid.NewGuid();
+        var packet = new PacketRow(
+            Guid.NewGuid(),
+            "short",
+            new byte[32],
+            PacketCodec.Encode(
+                PacketCodec.Create(RouteType.Direct, PacketType.GroupText, [0x3a, 2, 3])
+            ),
+            PacketSignatureStatus.NotChecked,
+            null
+        );
+        var groups = new PayloadReads
+        {
+            Payload = new(
+                payloadId,
+                (short)PacketType.GroupText,
+                0,
+                [0x3a, 2, 3],
+                1,
+                1,
+                At,
+                At,
+                packet
+            ),
+        };
+        await using var app = Build(Environments.Development, true, groups: groups);
+        var executor = await GetExecutorAsync(app, CancellationToken.None);
+        const string query = """
+            query($id: ID!, $after: Cursor) {
+              meshPacketPayloadById(id: $id) { ... on MeshPacketPayload {
+                packets(first: 1, after: $after) { edges { cursor node { id } } }
+                receptions(first: 1) { edges { node { id } } }
+              } }
+            }
+            """;
+        using var result = await ExecuteAsync(
+            executor,
+            query,
+            payloadId.ToString(),
+            CancellationToken.None
+        );
+        Assert.False(
+            result.RootElement.TryGetProperty("errors", out _),
+            result.RootElement.ToString()
+        );
+        var payload = result.RootElement.GetProperty("data").GetProperty("meshPacketPayloadById");
+        var edge = Assert.Single(
+            payload.GetProperty("packets").GetProperty("edges").EnumerateArray()
+        );
+        Assert.Equal(packet.Id, edge.GetProperty("node").GetProperty("id").GetGuid());
+        Assert.Empty(payload.GetProperty("receptions").GetProperty("edges").EnumerateArray());
+        Assert.Equal(new PacketPage(payloadId, 2, null), Assert.Single(groups.PacketPages));
+        Assert.Equal(
+            new ReceptionPage(payloadId, false, 2, null),
+            Assert.Single(groups.ReceptionPages)
+        );
+
+        using var tail = await ExecuteAsync(
+            executor,
+            query,
+            null,
+            CancellationToken.None,
+            JsonSerializer.Serialize(
+                new { id = payloadId, after = edge.GetProperty("cursor").GetString() }
+            )
+        );
+        Assert.False(tail.RootElement.TryGetProperty("errors", out _), tail.RootElement.ToString());
+        Assert.Equal(new PacketPage(payloadId, 2, packet.Id), Assert.Single(groups.PacketPages));
+    }
+
+    [Fact]
     public async Task Traversing_shared_payload_cycle_is_bounded_before_database_access()
     {
         var groups = new PayloadReads();
@@ -710,6 +821,9 @@ public class ReceptionGraphQLTests
         private int calls;
         public int Calls => calls;
         public ImmutableArray<Guid> LookupIds { get; private set; } = [];
+        public PayloadRow? Payload { get; init; }
+        public ImmutableArray<PacketPage> PacketPages { get; private set; } = [];
+        public ImmutableArray<ReceptionPage> ReceptionPages { get; private set; } = [];
 
         public Task<ImmutableArray<PayloadRow>> ReadPayloadsAsync(
             int limit,
@@ -728,13 +842,23 @@ public class ReceptionGraphQLTests
         {
             Interlocked.Increment(ref calls);
             LookupIds = [.. ids];
-            return Task.FromResult(ImmutableArray<PayloadRow>.Empty);
+            return Task.FromResult<ImmutableArray<PayloadRow>>(
+                Payload is { } row && ids.Contains(row.Id) ? [row] : []
+            );
         }
 
         public Task<ImmutableArray<PacketPageRow>> ReadPacketsAsync(
             IReadOnlyList<PacketPage> pages,
             CancellationToken cancellationToken
-        ) => throw new NotSupportedException();
+        )
+        {
+            PacketPages = [.. pages];
+            return Task.FromResult<ImmutableArray<PacketPageRow>>(
+                Payload is { } row && Assert.Single(pages).After is null
+                    ? [new(0, row.FirstPacket)]
+                    : []
+            );
+        }
 
         public Task<ImmutableArray<PacketRow>> ReadPacketsByIdAsync(
             IReadOnlyList<Guid> ids,
@@ -749,7 +873,11 @@ public class ReceptionGraphQLTests
         public Task<ImmutableArray<ReceptionPageRow>> ReadHistoryAsync(
             IReadOnlyList<ReceptionPage> pages,
             CancellationToken cancellationToken
-        ) => throw new NotSupportedException();
+        )
+        {
+            ReceptionPages = [.. pages];
+            return Task.FromResult(ImmutableArray<ReceptionPageRow>.Empty);
+        }
 
         public Task<ImmutableArray<PacketStatsRow>> ReadPacketStatsAsync(
             IReadOnlyList<Guid> ids,

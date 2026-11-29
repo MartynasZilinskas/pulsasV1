@@ -1,8 +1,6 @@
-using System.Collections.Immutable;
 using NodaTime;
 using Pulsas.MeshCore.Packets;
 using static Pulsas.PacketProcessing.Contracts.Paths.IMeshPacketPayloadReadManager;
-using static Pulsas.PacketProcessing.GraphQL.ReceptionQuery;
 
 namespace Pulsas.PacketProcessing.GraphQL;
 
@@ -31,49 +29,4 @@ public class MeshPacketPayload(PayloadRow row) : IMeshPacketPayloadByIdResult
         "The exact wire packet from the earliest retained reception, by server arrival time. This is not an inference about the original transmission."
     )]
     public MeshPacket FirstPacket => MeshPacket.FromStored(row.FirstPacket);
-
-    internal async Task<MeshPacketConnection> ReadPacketsAsync(
-        int? first,
-        [GraphQLType(typeof(CursorType))] string? after,
-        PacketsByPageDataLoader pages,
-        ReceptionBrowserCursor cursors,
-        CancellationToken cancellationToken
-    )
-    {
-        const string collection = "meshPacketsByPayload";
-        var scope = Id.ToString("D");
-        var size = PageSize(first);
-        var rows = await pages.LoadRequiredAsync(
-            new PacketPage(
-                Id,
-                size + 1,
-                after is null ? null : cursors.Decode(after, collection, scope).Id
-            ),
-            cancellationToken
-        );
-        var edges = rows.Take(size)
-            .Select(packet => new MeshPacketEdge(
-                cursors.Encode(new(collection, scope, packet.Id)),
-                MeshPacket.FromStored(packet)
-            ))
-            .ToImmutableArray();
-        return new(edges, Page(rows.Length, size, edges.Select(edge => edge.Cursor)));
-    }
-
-    internal Task<MeshPacketReceptionConnection> ReadReceptionsAsync(
-        int? first,
-        [GraphQLType(typeof(CursorType))] string? after,
-        ReceptionsByPageDataLoader pages,
-        ReceptionBrowserCursor cursors,
-        CancellationToken cancellationToken
-    ) =>
-        PacketReceptionHistory.ReadAsync(
-            Id,
-            false,
-            first,
-            after,
-            pages,
-            cursors,
-            cancellationToken
-        );
 }
