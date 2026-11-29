@@ -3,6 +3,7 @@ using Microsoft.EntityFrameworkCore;
 using NodaTime.Text;
 using Pulsas.MeshCore.Cryptography;
 using Pulsas.MeshCore.Packets;
+using Pulsas.PacketProcessing.Core.Paths;
 using Xunit;
 
 namespace Pulsas.Worker.Tests;
@@ -433,7 +434,41 @@ public partial class PathAssessmentIntegrationTests
         );
         // Packet connection ordering is PostgreSQL UUID order, also used to break arrival ties.
         Assert.Equal(v.GetProperty("node").GetProperty("id").GetGuid(), RepresentativeId(tied));
+        var pageReads = new TrafficReadInterceptor();
+        var manager = new MeshPacketPayloadReadManager(
+            new ChannelReadTestFactory(() => database.CreateDbContext(pageReads))
+        );
+        var newestReception = recent[0].GetProperty("id").GetGuid();
+        var olderReception = newestReception == second ? third : second;
+        var tiedArrival = InstantPattern
+            .ExtendedIso.Parse(recent[0].GetProperty("arrivedAt").GetString()!)
+            .Value;
+        var history = await manager.ReadHistoryAsync(
+            [
+                new(groupId, false, 1, null),
+                new(groupId, false, 2, new(tiedArrival, newestReception)),
+                new(commonId, true, 2, null),
+            ],
+            token
+        );
+        Assert.Equal(1, pageReads.Count);
+        Assert.Equal(
+            new[] { (0, newestReception), (1, olderReception), (2, second) },
+            history.Select(row => (row.PageIndex, row.Reception.Id))
+        );
         await RemoveFixtureReceptionsAsync([third]);
+        // The unobserved sibling still contributes to the packet count, not the reception count.
+        var retained = SingleNode(
+            (await ReadAsync(groups, new { })).GetProperty("meshPacketPayloads")
+        );
+        Assert.Equal(groupId, retained.GetProperty("id").GetGuid());
+        Assert.Equal(2, retained.GetProperty("packetCount").GetInt64());
+        Assert.Equal(1, retained.GetProperty("receptionCount").GetInt64());
+        Assert.Equal(commonId, RepresentativeId(retained));
+        Assert.Equal(
+            retained.GetProperty("firstArrivedAt").GetString(),
+            retained.GetProperty("lastArrivedAt").GetString()
+        );
         var withoutReceptions = (
             await ReadAsync(selectedPacket, new { id = otherId, first = 1 })
         ).GetProperty("meshPacketById");
@@ -444,6 +479,26 @@ public partial class PathAssessmentIntegrationTests
         Assert.Empty(
             withoutReceptions.GetProperty("receptions").GetProperty("edges").EnumerateArray()
         );
+        var firstPacketId = v.GetProperty("node").GetProperty("id").GetGuid();
+        var lastPacketId = firstPacketId == commonId ? otherId : commonId;
+        var pages = await manager.ReadPacketsAsync(
+            [new(groupId, 1, null), new(groupId, 2, firstPacketId), new(groupId, 1, lastPacketId)],
+            token
+        );
+        Assert.Equal(2, pageReads.Count);
+        Assert.Equal(
+            new[] { (0, firstPacketId), (1, lastPacketId) },
+            pages.Select(row => (row.PageIndex, row.Packet.Id))
+        );
+        var unobserved = Assert.Single(pages, row => row.Packet.Id == otherId).Packet.Stats;
+        Assert.NotNull(unobserved);
+        Assert.Equal(0, unobserved.Count);
+        Assert.Null(unobserved.FirstArrivedAt);
+        Assert.Null(unobserved.LastArrivedAt);
+        var observed = Assert.Single(pages, row => row.Packet.Id == commonId).Packet.Stats;
+        Assert.NotNull(observed);
+        Assert.Equal(1, observed.Count);
+        Assert.Equal(observed.FirstArrivedAt, observed.LastArrivedAt);
         await RemoveFixtureReceptionsAsync([second]);
         Assert.Equal(
             "MeshPacketNotFoundError",

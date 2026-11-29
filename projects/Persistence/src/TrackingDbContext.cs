@@ -46,6 +46,11 @@ public class TrackingDbContext(DbContextOptions<TrackingDbContext> options) : Db
     {
         base.OnModelCreating(model);
         model.HasDbFunction(() => ArrivalBuckets.Bin(default, default, NodaConstants.UnixEpoch));
+        model
+            .HasDbFunction(() => AssessmentSnapshotText.FromJsonb(string.Empty))
+            .HasParameter("jsonb")
+            .HasStoreType("jsonb");
+        model.HasDbFunction(() => AssessmentSnapshotText.ByteLength(string.Empty));
         var assessment = model.Entity<ReceptionPathAssessment>();
         assessment.ToTable("reception_path_assessments");
         assessment.HasKey(row => row.ReceptionId);

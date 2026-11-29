@@ -1,10 +1,11 @@
 using System.Collections.Immutable;
+using System.Linq.Expressions;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Query;
 using NodaTime;
-using Npgsql;
-using NpgsqlTypes;
 using Pulsas.PacketProcessing.Contracts.Paths;
 using Pulsas.Persistence;
+using Pulsas.Persistence.Receptions;
 using static Pulsas.PacketProcessing.Contracts.Paths.IMeshPacketPayloadReadManager;
 using static Pulsas.PacketProcessing.Contracts.Paths.IReceptionBrowserManager;
 
@@ -13,26 +14,6 @@ namespace Pulsas.PacketProcessing.Core.Paths;
 public class MeshPacketPayloadReadManager(IDbContextFactory<TrackingDbContext> dbFactory)
     : IMeshPacketPayloadReadManager
 {
-    private const string PacketColumns = """
-        p."Id" AS "PacketId", p."ContentId", p."ShortHash", p."PacketHash", p."RawPacket",
-        p."SignatureStatus"::text AS "SignatureStatus",
-        CASE WHEN cl."Id" IS NOT NULL THEN m."Id" END AS "PublicChatMessageId",
-        stats.n AS "PacketReceptionCount", stats.first_at AS "PacketFirstArrivedAt",
-        stats.last_at AS "PacketLastArrivedAt"
-        """;
-
-    private const string PacketChatJoins = """
-        LEFT JOIN chat_messages m ON m."Id" = p."ChatMessageId"
-        LEFT JOIN channels cl ON cl."Id" = m."ChannelId" AND cl."Public" AND cl."Active"
-        """;
-
-    private const string PacketStatsJoin = """
-        CROSS JOIN LATERAL (
-            SELECT count(*) AS n, min(r."ArrivedAt") AS first_at, max(r."ArrivedAt") AS last_at
-            FROM packet_receptions r WHERE r."PacketId" = p."Id"
-        ) stats
-        """;
-
     public Task<ImmutableArray<PayloadRow>> ReadPayloadsAsync(
         int limit,
         Position? after,
@@ -52,67 +33,93 @@ public class MeshPacketPayloadReadManager(IDbContextFactory<TrackingDbContext> d
     )
     {
         await using var db = await dbFactory.CreateDbContextAsync(cancellationToken);
-        // Seek on per-payload minima; enrich only the page. The representative, its
-        // metadata and eligibility all come from the same PostgreSQL statement snapshot.
-        var rows = await db
-            .Database.SqlQueryRaw<PayloadProjection>(
-                $$"""
-                WITH page AS MATERIALIZED (
-                    SELECT p."ContentId" AS "Id", min(first."ArrivedAt") AS "FirstArrivedAt"
-                    FROM packets p
-                    JOIN LATERAL (
-                        SELECT r."ArrivedAt" FROM packet_receptions r WHERE r."PacketId" = p."Id"
-                        ORDER BY r."ArrivedAt" LIMIT 1
-                    ) first ON true
-                    WHERE (NOT @by_id OR p."ContentId" = ANY(@ids))
-                    GROUP BY p."ContentId"
-                    HAVING (NOT @seek OR (min(first."ArrivedAt"), p."ContentId") < (@time, @after))
-                    ORDER BY "FirstArrivedAt" DESC, p."ContentId" DESC
-                    LIMIT @limit
+        var packets = db.MeshPackets.AsNoTracking();
+        var receptions = db.MeshPacketReceptions.AsNoTracking();
+        if (ids is not null)
+        {
+            var keys = ids.ToArray();
+            packets = packets.Where(packet => keys.Contains(packet.ContentId));
+        }
+
+        // Find the first retained reception through the per-packet arrival index.
+        var arrivals =
+            from packet in packets
+            from arrival in receptions
+                .Where(row => row.PacketId == packet.Id)
+                .OrderBy(row => row.ArrivedAt)
+                .Take(1)
+                .Select(row => new { packet.ContentId, row.ArrivedAt })
+            select arrival;
+        var payloads = arrivals
+            .GroupBy(row => row.ContentId)
+            .Select(rows => new { Id = rows.Key, First = rows.Min(row => row.ArrivedAt) });
+        if (after is not null)
+        {
+            payloads = payloads.Where(payload =>
+                EF.Functions.LessThan(
+                    ValueTuple.Create(payload.First, payload.Id),
+                    ValueTuple.Create(after.Time, after.Id)
                 )
-                SELECT c."Id", c."Type", c."PayloadVersion", c."Payload", stats."PacketCount",
-                       stats."ReceptionCount", page."FirstArrivedAt", stats."LastArrivedAt",
-                       {{PacketColumns}}
-                FROM page JOIN packet_contents c ON c."Id" = page."Id"
-                CROSS JOIN LATERAL (
-                    SELECT f."Id", counts.*, count(*) OVER () AS "PacketCount",
-                           sum(counts.n) OVER ()::bigint AS "ReceptionCount",
-                           max(counts.last_at) OVER () AS "LastArrivedAt"
-                    FROM packets f CROSS JOIN LATERAL (
-                        SELECT count(*) AS n, min(r."ArrivedAt") AS first_at, max(r."ArrivedAt") AS last_at
-                        FROM packet_receptions r WHERE r."PacketId" = f."Id"
-                    ) counts WHERE f."ContentId" = page."Id"
-                    ORDER BY counts.first_at NULLS LAST, f."Id" LIMIT 1
-                ) stats
-                JOIN packets p ON p."Id" = stats."Id"
-                {{PacketChatJoins}}
-                ORDER BY page."FirstArrivedAt" DESC, page."Id" DESC
-                """,
-                new NpgsqlParameter("by_id", ids is not null),
-                new NpgsqlParameter("ids", ids?.ToArray() ?? []),
-                new NpgsqlParameter("seek", after is not null),
-                new NpgsqlParameter<Instant?>("time", NpgsqlDbType.TimestampTz)
+            );
+        }
+
+        // Limit before enriching and use one statement snapshot for all read data.
+        var page = payloads
+            .OrderByDescending(payload => payload.First)
+            .ThenByDescending(payload => payload.Id)
+            .Take(limit);
+        var query =
+            from payload in page
+            join content in db.PacketContents on payload.Id equals content.Id
+            // Every representative must have a reception at the payload minimum.
+            from packet in db
+                .MeshPackets.Where(packet => packet.ContentId == payload.Id)
+                .Where(packet =>
+                    receptions.Any(row =>
+                        row.PacketId == packet.Id && row.ArrivedAt == payload.First
+                    )
+                )
+                .OrderBy(packet => packet.Id)
+                .Take(1)
+            from stats in db
+                .MeshPackets.Where(packet => packet.ContentId == payload.Id)
+                .Join(receptions, packet => packet.Id, row => row.PacketId, (packet, row) => row)
+                .GroupBy(_ => 1)
+                .Select(rows => new
                 {
-                    TypedValue = after?.Time,
-                },
-                new NpgsqlParameter<Guid?>("after", NpgsqlDbType.Uuid) { TypedValue = after?.Id },
-                new NpgsqlParameter("limit", limit)
-            )
-            .ToArrayAsync(cancellationToken);
-        return
-        [
-            .. rows.Select(row => new PayloadRow(
-                row.Id,
-                row.Type,
-                row.PayloadVersion,
-                row.Payload,
-                row.PacketCount,
-                row.ReceptionCount,
-                row.FirstArrivedAt,
-                row.LastArrivedAt,
-                row.ToPacket()
-            )),
-        ];
+                    Count = rows.LongCount(),
+                    Last = rows.Max(row => row.ArrivedAt),
+                    FirstPacketCount = rows.LongCount(row => row.PacketId == packet.Id),
+                    FirstPacketLast = rows.Max(row =>
+                        row.PacketId == packet.Id ? (Instant?)row.ArrivedAt : null
+                    ),
+                })
+            orderby payload.First descending, payload.Id descending
+            select new PayloadRow(
+                content.Id,
+                (short)content.Type,
+                content.PayloadVersion,
+                content.Payload,
+                db.MeshPackets.LongCount(sibling => sibling.ContentId == payload.Id),
+                stats.Count,
+                payload.First,
+                stats.Last,
+                new PacketRow(
+                    packet.Id,
+                    packet.ShortHash,
+                    packet.PacketHash,
+                    packet.RawPacket,
+                    ReceptionReadManager.ReadSignature(packet.SignatureVerification.Status),
+                    packet.ChatMessage != null
+                    && packet.ChatMessage.Channel.Public
+                    && packet.ChatMessage.Channel.Active
+                        ? packet.ChatMessageId
+                        : null,
+                    packet.ContentId,
+                    new(stats.FirstPacketCount, payload.First, stats.FirstPacketLast)
+                )
+            );
+        return [.. await query.ToArrayAsync(cancellationToken)];
     }
 
     public async Task<ImmutableArray<PacketPageRow>> ReadPacketsAsync(
@@ -120,27 +127,62 @@ public class MeshPacketPayloadReadManager(IDbContextFactory<TrackingDbContext> d
         CancellationToken cancellationToken
     )
     {
+        if (pages.Count == 0)
+        {
+            return [];
+        }
         await using var db = await dbFactory.CreateDbContextAsync(cancellationToken);
-        var rows = await db
-            .Database.SqlQueryRaw<PacketPageProjection>(
-                $$"""
-                SELECT (requests.ordinality - 1)::int AS "PageIndex", {{PacketColumns}}
-                FROM unnest(@ids, @limits, @afters) WITH ORDINALITY AS requests(id, page_limit, after_id, ordinality)
-                CROSS JOIN LATERAL (
-                    SELECT f.* FROM packets f
-                    WHERE f."ContentId" = requests.id AND (requests.after_id IS NULL OR f."Id" > requests.after_id)
-                    ORDER BY f."Id" LIMIT requests.page_limit
-                ) p
-                {{PacketChatJoins}}
-                {{PacketStatsJoin}}
-                ORDER BY requests.ordinality, p."Id"
-                """,
-                new NpgsqlParameter("ids", pages.Select(page => page.PayloadId).ToArray()),
-                new NpgsqlParameter("limits", pages.Select(page => page.Limit).ToArray()),
-                new NpgsqlParameter("afters", pages.Select(page => page.After).ToArray())
+        // Slice each request before joining its keys back for details and statistics.
+        var keys = pages
+            .Select(
+                (page, pageIndex) =>
+                {
+                    var packets = db.MeshPackets.Where(packet =>
+                        packet.ContentId == page.PayloadId
+                    );
+                    if (page.After is { } after)
+                    {
+                        packets = packets.Where(packet => packet.Id.CompareTo(after) > 0);
+                    }
+                    return packets
+                        .OrderBy(packet => packet.Id)
+                        .Take(page.Limit)
+                        .Select(packet => new { PageIndex = pageIndex, packet.Id });
+                }
             )
-            .ToArrayAsync(cancellationToken);
-        return [.. rows.Select(row => new PacketPageRow(row.PageIndex, row.ToPacket()))];
+            .Aggregate((batch, page) => batch.Concat(page));
+        var query =
+            from key in keys
+            join packet in db.MeshPackets on key.Id equals packet.Id
+            from stats in db
+                .MeshPacketReceptions.Where(row => row.PacketId == packet.Id)
+                .GroupBy(_ => 1)
+                .Select(rows => new
+                {
+                    Count = (long?)rows.LongCount(),
+                    First = (Instant?)rows.Min(row => row.ArrivedAt),
+                    Last = (Instant?)rows.Max(row => row.ArrivedAt),
+                })
+                .DefaultIfEmpty()
+            orderby key.PageIndex, packet.Id
+            select new PacketPageRow(
+                key.PageIndex,
+                new PacketRow(
+                    packet.Id,
+                    packet.ShortHash,
+                    packet.PacketHash,
+                    packet.RawPacket,
+                    ReceptionReadManager.ReadSignature(packet.SignatureVerification.Status),
+                    packet.ChatMessage != null
+                    && packet.ChatMessage.Channel.Public
+                    && packet.ChatMessage.Channel.Active
+                        ? packet.ChatMessageId
+                        : null,
+                    packet.ContentId,
+                    new(stats!.Count ?? 0, stats.First, stats.Last)
+                )
+            );
+        return [.. await query.ToArrayAsync(cancellationToken)];
     }
 
     public async Task<ImmutableArray<PacketRow>> ReadPacketsByIdAsync(
@@ -187,45 +229,80 @@ public class MeshPacketPayloadReadManager(IDbContextFactory<TrackingDbContext> d
         CancellationToken cancellationToken
     )
     {
+        if (pages.Count == 0)
+        {
+            return [];
+        }
         await using var db = await dbFactory.CreateDbContextAsync(cancellationToken);
-        var keys = db.Database.SqlQuery<ReceptionPageKey>(
-            $"""
-            SELECT (requests.ordinality - 1)::int AS "PageIndex", history."Id", history."ArrivedAt"
-            FROM unnest({pages.Select(page => page.ParentId).ToArray()},
-                        {pages.Select(page => page.ForPacket).ToArray()},
-                        {pages.Select(page => page.Limit).ToArray()},
-                        {pages.Select(page => page.After?.Time).ToArray()},
-                        {pages.Select(page => page.After?.Id).ToArray()}) WITH ORDINALITY
-                AS requests(id, for_packet, page_limit, after_at, after_id, ordinality)
-            CROSS JOIN LATERAL (
-                SELECT matches."Id", matches."ArrivedAt" FROM (
-                    SELECT r."Id", r."ArrivedAt" FROM packet_receptions r
-                    WHERE requests.for_packet AND r."PacketId" = requests.id
-                    UNION ALL
-                    SELECT r."Id", r."ArrivedAt" FROM packets p
-                    JOIN packet_receptions r ON r."PacketId" = p."Id"
-                    WHERE NOT requests.for_packet AND p."ContentId" = requests.id
-                ) matches
-                WHERE requests.after_at IS NULL OR (matches."ArrivedAt", matches."Id") < (requests.after_at, requests.after_id)
-                ORDER BY matches."ArrivedAt" DESC, matches."Id" DESC LIMIT requests.page_limit
-            ) history
-            """
-        );
+        var keys = pages
+            .Select(
+                (page, pageIndex) =>
+                {
+                    var receptions = page.ForPacket
+                        ? db.MeshPacketReceptions.Where(row => row.PacketId == page.ParentId)
+                        : db.MeshPacketReceptions.Where(row =>
+                            row.Packet!.ContentId == page.ParentId
+                        );
+                    if (page.After is { } after)
+                    {
+                        receptions = receptions.Where(row =>
+                            EF.Functions.LessThan(
+                                ValueTuple.Create(row.ArrivedAt, row.Id),
+                                ValueTuple.Create(after.Time, after.Id)
+                            )
+                        );
+                    }
+                    return receptions
+                        .OrderByDescending(row => row.ArrivedAt)
+                        .ThenByDescending(row => row.Id)
+                        .Take(page.Limit)
+                        .Select(row => new { PageIndex = pageIndex, row.Id });
+                }
+            )
+            .Aggregate((batch, page) => batch.Concat(page));
         return
         [
-            .. await keys.OrderBy(key => key.PageIndex)
-                .ThenByDescending(key => key.ArrivedAt)
-                .ThenByDescending(key => key.Id)
-                .SelectMany(key =>
-                    db.MeshPacketReceptions.Where(row => row.Id == key.Id)
-                        .Select(ReceptionReadManager.Reception)
-                        .Select(reception => new ReceptionPageRow(key.PageIndex, reception))
+            .. await keys.Join(
+                    db.MeshPacketReceptions,
+                    key => key.Id,
+                    reception => reception.Id,
+                    (key, reception) =>
+                        new ReceptionPageMatch { PageIndex = key.PageIndex, Reception = reception }
                 )
+                .OrderBy(match => match.PageIndex)
+                .ThenByDescending(match => match.Reception.ArrivedAt)
+                .ThenByDescending(match => match.Reception.Id)
+                .Select(ProjectReceptionPage())
                 .ToArrayAsync(cancellationToken),
         ];
     }
 
-    private record ReceptionPageKey(int PageIndex, Guid Id, Instant ArrivedAt);
+    private static Expression<Func<ReceptionPageMatch, ReceptionPageRow>> ProjectReceptionPage()
+    {
+        // Keep the shared projection's client-side conversions in the final selector.
+        Expression<Func<ReceptionPageMatch, MeshPacketReception>> source = match => match.Reception;
+        var match = source.Parameters[0];
+        var projection = ReceptionReadManager.Reception;
+        var reception = ReplacingExpressionVisitor.Replace(
+            projection.Parameters[0],
+            source.Body,
+            projection.Body
+        );
+        Expression<Func<int, IReceptionReadManager.ReadReceptionResult, ReceptionPageRow>> result =
+            (index, row) => new(index, row);
+        var body = ReplacingExpressionVisitor.Replace(
+            result.Parameters,
+            [Expression.Property(match, nameof(ReceptionPageMatch.PageIndex)), reception],
+            result.Body
+        );
+        return Expression.Lambda<Func<ReceptionPageMatch, ReceptionPageRow>>(body, match);
+    }
+
+    private record ReceptionPageMatch
+    {
+        public required int PageIndex { get; init; }
+        public required MeshPacketReception Reception { get; init; }
+    }
 
     public async Task<ImmutableArray<PacketStatsRow>> ReadPacketStatsAsync(
         IReadOnlyList<Guid> ids,
@@ -249,55 +326,5 @@ public class MeshPacketPayloadReadManager(IDbContextFactory<TrackingDbContext> d
                 ))
                 .ToArrayAsync(cancellationToken),
         ];
-    }
-
-    private class PacketProjection
-    {
-        public Guid PacketId { get; init; }
-        public Guid ContentId { get; init; }
-        public string ShortHash { get; init; } = null!;
-        public byte[] PacketHash { get; init; } = null!;
-        public byte[] RawPacket { get; init; } = null!;
-        public string SignatureStatus { get; init; } = null!;
-        public Guid? PublicChatMessageId { get; init; }
-        public long PacketReceptionCount { get; init; }
-        public Instant? PacketFirstArrivedAt { get; init; }
-        public Instant? PacketLastArrivedAt { get; init; }
-
-        internal PacketRow ToPacket() =>
-            new(
-                PacketId,
-                ShortHash,
-                PacketHash,
-                RawPacket,
-                SignatureStatus switch
-                {
-                    "not_checked" => PacketSignatureStatus.NotChecked,
-                    "malformed" => PacketSignatureStatus.Malformed,
-                    "invalid_signature" => PacketSignatureStatus.InvalidSignature,
-                    "verified" => PacketSignatureStatus.Verified,
-                    _ => throw new InvalidOperationException("Unexpected stored signature status."),
-                },
-                PublicChatMessageId,
-                ContentId,
-                new(PacketReceptionCount, PacketFirstArrivedAt, PacketLastArrivedAt)
-            );
-    }
-
-    private class PacketPageProjection : PacketProjection
-    {
-        public int PageIndex { get; init; }
-    }
-
-    private class PayloadProjection : PacketProjection
-    {
-        public Guid Id { get; init; }
-        public short Type { get; init; }
-        public short PayloadVersion { get; init; }
-        public byte[] Payload { get; init; } = null!;
-        public long PacketCount { get; init; }
-        public long ReceptionCount { get; init; }
-        public Instant FirstArrivedAt { get; init; }
-        public Instant LastArrivedAt { get; init; }
     }
 }

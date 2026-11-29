@@ -1,5 +1,6 @@
 using System.Data.Common;
 using System.Net;
+using System.Text;
 using System.Text.Json;
 using Funcky;
 using Funcky.Monads;
@@ -1075,7 +1076,7 @@ public partial class PathAssessmentIntegrationTests
                 .GetProperty("__typename")
                 .GetString()
         );
-        await AssertOversizedSnapshotReadAsync(database, client, pendingId, token);
+        await AssertSnapshotReadBoundaryAsync(database, client, pendingId, earlierJson, token);
         await gateway.StopAsync(token);
     }
 
@@ -1643,27 +1644,46 @@ public partial class PathAssessmentIntegrationTests
         Assert.Equal(HttpStatusCode.MethodNotAllowed, get.StatusCode);
     }
 
-    private static async Task AssertOversizedSnapshotReadAsync(
+    private static async Task AssertSnapshotReadBoundaryAsync(
         TestDatabase database,
         HttpClient client,
         Guid id,
+        string snapshot,
         CancellationToken token
     )
     {
-        // Synthetic boundary row for the database byte limit, not a simulator assessment.
-        await using (var db = database.CreateDbContext())
-        {
-            db.ReceptionPathAssessments.Add(
-                new()
-                {
-                    ReceptionId = id,
-                    AssessedAt = SystemClock.Instance.GetCurrentInstant(),
-                    PolicyVersion = "test-size-limit",
-                    Result = "{\"padding\":\"" + new string('a', 4 * 1024 * 1024) + "\"}",
-                }
+        const int maximumBytes = 4 * 1024 * 1024;
+        // Start from PostgreSQL's canonical text. Multi-byte padding distinguishes bytes
+        // from character count; the new key adds the same separators after JSONB ordering.
+        var prefix = snapshot[..^1] + ", \"padding\": \"";
+        const string suffix = "\"}";
+        var paddingBytes = maximumBytes - Encoding.UTF8.GetByteCount(prefix + suffix);
+        var padding = new string('é', paddingBytes / 2) + new string('a', paddingBytes % 2);
+        await using var db = database.CreateDbContext();
+        db.ReceptionPathAssessments.Add(
+            new()
+            {
+                ReceptionId = id,
+                AssessedAt = SystemClock.Instance.GetCurrentInstant(),
+                PolicyVersion = "test-size-limit",
+                Result = prefix + padding + suffix,
+            }
+        );
+        await db.SaveChangesAsync(token);
+        var atLimit = await ReadReceptionGraphQLAsync(client, id, token);
+        Assert.Equal(
+            "test-size-limit",
+            atLimit.GetProperty("pathAssessment").GetProperty("policyVersion").GetString()
+        );
+
+        // Test-only mutation of the same fixture to check the first rejected byte size.
+        var oversized = prefix + padding + "a" + suffix;
+        await db
+            .ReceptionPathAssessments.Where(row => row.ReceptionId == id)
+            .ExecuteUpdateAsync(
+                setters => setters.SetProperty(row => row.Result, oversized),
+                token
             );
-            await db.SaveChangesAsync(token);
-        }
 
         using var response = await client.PostAsJsonAsync(
             "/graphql",

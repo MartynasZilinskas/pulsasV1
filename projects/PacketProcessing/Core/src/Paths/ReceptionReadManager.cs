@@ -9,6 +9,7 @@ using Pulsas.PacketProcessing.Contracts.Paths;
 using Pulsas.Persistence;
 using Pulsas.Persistence.Analytics;
 using Pulsas.Persistence.Packets;
+using Pulsas.Persistence.Paths;
 using Pulsas.Persistence.Receptions;
 using static Pulsas.PacketProcessing.Contracts.Paths.IReceptionBrowserManager;
 using static Pulsas.PacketProcessing.Contracts.Paths.IReceptionReadManager;
@@ -259,15 +260,20 @@ public class ReceptionReadManager(IDbContextFactory<TrackingDbContext> dbFactory
         await using var db = await dbFactory.CreateDbContextAsync(cancellationToken);
         // Bound the JSONB transfer without treating an oversized row as missing.
         var stored = await db
-            .Database.SqlQuery<StoredAssessment>(
-                $"""
-                SELECT "AssessedAt", "PolicyVersion",
-                       CASE WHEN octet_length("Result"::text) <= {MaximumAssessmentBytes}
-                            THEN "Result"::text END AS "Result"
-                FROM reception_path_assessments
-                WHERE "ReceptionId" = {receptionId}
-                """
-            )
+            .ReceptionPathAssessments.Where(row => row.ReceptionId == receptionId)
+            .Select(row => new
+            {
+                row.AssessedAt,
+                row.PolicyVersion,
+                Result = AssessmentSnapshotText.FromJsonb(row.Result),
+            })
+            .Select(row => new StoredAssessment(
+                row.AssessedAt,
+                row.PolicyVersion,
+                AssessmentSnapshotText.ByteLength(row.Result) <= MaximumAssessmentBytes
+                    ? row.Result
+                    : null
+            ))
             .SingleOrDefaultAsync(cancellationToken);
         return Option
             .FromNullable(stored)

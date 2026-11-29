@@ -75,6 +75,41 @@ connecting; simulated hearing time is a report claim, separate from local arriva
 Normal persistence still leaves `HeardAt` null. This qualifies analyzer behavior,
 not physical RF or firmware timing.
 
+### Application read qualification (PULSAS-76)
+
+On disposable PostgreSQL 18.6, the comparison used the migrated schema with
+15,002 synthetic payloads, 60,004 packet variants and 180,000 receptions, plus
+one ingested fixture for the snapshot. Three packet histories had 15,000 rows
+each; one variant per synthetic payload had no retained receptions. These are
+median server execution times over three `EXPLAIN (ANALYZE, BUFFERS, TIMING OFF)`
+runs, not production latency measurements:
+
+| Read | Existing SQL | EF candidate | Outcome |
+| --- | ---: | ---: | --- |
+| Payload list, first 30 | 49.6 ms | 52.6 ms | Replaced |
+| Payload list, cursor, up to 30 | 49.8 ms | 51.1 ms | Replaced |
+| Payload list, cursor reaching heavy histories | 51.1 ms | 54.7 ms | Replaced |
+| Payload by ID, two hits including a heavy history | 0.81 ms | 1.71 ms | Replaced |
+| Assessment snapshot by reception ID | 0.011 ms | 0.010 ms | Replaced |
+| Packet pages, 1,024 requests (direct stress test) | 6.7 ms | 41.4 ms | Replaced |
+| Reception history, 1,024 requests (direct stress test) | 143.4 ms | 29.5 ms | Replaced |
+
+The payload query retains indexed per-packet `LIMIT 1` lookups to find eligible
+payloads and limits the page before representative and aggregate lookups. The
+by-ID plan still uses the content and reception indexes (184 to 215 shared block
+accesses in the sample). An earlier `ROW_NUMBER` translation ranked across the
+packet catalogue and was rejected. The snapshot query retains the primary-key
+lookup and projects only the result of the database-side byte guard.
+
+Both batched reads use one LINQ `Concat` (`UNION ALL`) branch per request,
+with independent cursors and limits before hydration in the same statement.
+At 1,024 direct read-manager requests, the packet statement grew from 1 KB to
+285 KB and the history statement from 2.4 KB to 366 KB. First manager calls,
+including EF translation, planning and materialization, rose from 20 to
+1,059 ms and from 161 to 610 ms respectively. This was a stress test, not a
+batch size observed through the cost-limited GraphQL gateway. Keep the typed
+queries and revisit batching performance if real reads show a slowdown.
+
 ### Candidate matching cost (PULSAS-74)
 
 A .NET 11 Release comparison on disposable PostgreSQL 18.6 used the nine width
