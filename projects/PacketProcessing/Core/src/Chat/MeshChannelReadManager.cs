@@ -3,6 +3,7 @@ using Microsoft.EntityFrameworkCore;
 using NodaTime;
 using Pulsas.PacketProcessing.Contracts.Chat;
 using Pulsas.Persistence;
+using Pulsas.Persistence.Chat;
 using static Pulsas.PacketProcessing.Contracts.Chat.IMeshChannelReadManager;
 
 namespace Pulsas.PacketProcessing.Core.Chat;
@@ -56,63 +57,12 @@ public class MeshChannelReadManager(IDbContextFactory<TrackingDbContext> dbFacto
     {
         await using var db = await dbFactory.CreateDbContextAsync(cancellationToken);
         var keys = ids.ToArray();
-        var messages = await db
-            .ChatMessages.AsNoTracking()
-            .Where(row => keys.Contains(row.Id) && row.Channel.Public)
-            .Select(row => new
-            {
-                row.Id,
-                row.ChannelId,
-                row.Text,
-                row.ClaimedSenderName,
-                row.SentAt,
-                First = db
-                    .MeshPackets.Where(packet => packet.ChatMessageId == row.Id)
-                    .SelectMany(packet =>
-                        db.MeshPacketReceptions.Where(reception => reception.PacketId == packet.Id)
-                    )
-                    .OrderBy(reception => reception.ArrivedAt)
-                    .ThenBy(reception => reception.PacketId)
-                    .ThenBy(reception => reception.Id)
-                    .Select(reception => new
-                    {
-                        PacketId = reception.PacketId!.Value,
-                        reception.ArrivedAt,
-                    })
-                    .FirstOrDefault(),
-                FirstAt = db
-                    .MeshPackets.Where(packet => packet.ChatMessageId == row.Id)
-                    .SelectMany(packet =>
-                        db.MeshPacketReceptions.Where(reception => reception.PacketId == packet.Id)
-                    )
-                    .Min(reception => (Instant?)reception.ArrivedAt),
-                LastAt = db
-                    .MeshPackets.Where(packet => packet.ChatMessageId == row.Id)
-                    .SelectMany(packet =>
-                        db.MeshPacketReceptions.Where(reception => reception.PacketId == packet.Id)
-                    )
-                    .Max(reception => (Instant?)reception.ArrivedAt),
-            })
+        var messages = await ProjectPublicMessages(
+                db,
+                db.ChatMessages.Where(row => keys.Contains(row.Id))
+            )
             .ToArrayAsync(cancellationToken);
-        return
-        [
-            .. messages
-                .Where(message =>
-                    message.First is not null
-                    && message.FirstAt is not null
-                    && message.LastAt is not null
-                )
-                .Select(message => new MessageRow(
-                    message.Id,
-                    message.ChannelId,
-                    message.Text,
-                    message.ClaimedSenderName,
-                    message.SentAt,
-                    message.First!.PacketId,
-                    message.FirstAt!.Value,
-                    message.LastAt!.Value
-                )),
-        ];
+        return [.. messages.Select(row => row.ToMessageRow())];
     }
 
     public async Task<ImmutableArray<MessageRow>> ReadLatestMessagesAsync(
@@ -122,62 +72,22 @@ public class MeshChannelReadManager(IDbContextFactory<TrackingDbContext> dbFacto
     {
         await using var db = await dbFactory.CreateDbContextAsync(cancellationToken);
         var ids = channelIds.ToArray();
-        var channels = await db
-            .ChatMessages.AsNoTracking()
-            .Where(message => ids.Contains(message.ChannelId) && message.Channel.Public)
-            .Select(message => new
-            {
-                message.ChannelId,
-                message.Id,
-                message.Text,
-                message.ClaimedSenderName,
-                message.SentAt,
-                First = db
-                    .MeshPackets.Where(packet => packet.ChatMessageId == message.Id)
-                    .SelectMany(packet =>
-                        db.MeshPacketReceptions.Where(reception => reception.PacketId == packet.Id)
-                    )
-                    .OrderBy(reception => reception.ArrivedAt)
-                    .ThenBy(reception => reception.PacketId)
-                    .ThenBy(reception => reception.Id)
-                    .Select(reception => new
-                    {
-                        PacketId = reception.PacketId!.Value,
-                        reception.ArrivedAt,
-                    })
-                    .FirstOrDefault(),
-                FirstAt = db
-                    .MeshPackets.Where(packet => packet.ChatMessageId == message.Id)
-                    .SelectMany(packet =>
-                        db.MeshPacketReceptions.Where(reception => reception.PacketId == packet.Id)
-                    )
-                    .Min(reception => (Instant?)reception.ArrivedAt),
-                LastAt = db
-                    .MeshPackets.Where(packet => packet.ChatMessageId == message.Id)
-                    .SelectMany(packet =>
-                        db.MeshPacketReceptions.Where(reception => reception.PacketId == packet.Id)
-                    )
-                    .Max(reception => (Instant?)reception.ArrivedAt),
-            })
-            .Where(row => row.First != null && row.FirstAt != null && row.LastAt != null)
-            .GroupBy(row => row.ChannelId)
-            .Select(group =>
-                group.OrderByDescending(row => row.FirstAt).ThenByDescending(row => row.Id).First()
+        var messages = ProjectPublicMessages(
+            db,
+            db.ChatMessages.Where(row => ids.Contains(row.ChannelId))
+        );
+        var latest = await db
+            .Channels.AsNoTracking()
+            .Where(channel => ids.Contains(channel.Id))
+            .SelectMany(channel =>
+                messages
+                    .Where(row => row.ChannelId == channel.Id)
+                    .OrderByDescending(row => row.FirstArrivedAt)
+                    .ThenByDescending(row => row.Id)
+                    .Take(1)
             )
             .ToArrayAsync(cancellationToken);
-        return
-        [
-            .. channels.Select(row => new MessageRow(
-                row.Id,
-                row.ChannelId,
-                row.Text,
-                row.ClaimedSenderName,
-                row.SentAt,
-                row.First!.PacketId,
-                row.FirstAt!.Value,
-                row.LastAt!.Value
-            )),
-        ];
+        return [.. latest.Select(row => row.ToMessageRow())];
     }
 
     public async Task<ImmutableArray<MessagePageRow>> ReadMessagesAsync(
@@ -195,98 +105,104 @@ public class MeshChannelReadManager(IDbContextFactory<TrackingDbContext> dbFacto
             .Select(
                 (page, pageIndex) =>
                 {
-                    var query = db
-                        .ChatMessages.AsNoTracking()
-                        .Where(message =>
-                            message.ChannelId == page.ChannelId && message.Channel.Public
-                        )
-                        .Select(message => new
-                        {
-                            Message = message,
-                            First = db
-                                .MeshPackets.Where(packet => packet.ChatMessageId == message.Id)
-                                .SelectMany(packet =>
-                                    db.MeshPacketReceptions.Where(reception =>
-                                        reception.PacketId == packet.Id
-                                    )
-                                )
-                                .OrderBy(reception => reception.ArrivedAt)
-                                .ThenBy(reception => reception.PacketId)
-                                .ThenBy(reception => reception.Id)
-                                .Select(reception => new
-                                {
-                                    PacketId = reception.PacketId!.Value,
-                                    reception.ArrivedAt,
-                                })
-                                .FirstOrDefault(),
-                            FirstAt = db
-                                .MeshPackets.Where(packet => packet.ChatMessageId == message.Id)
-                                .SelectMany(packet =>
-                                    db.MeshPacketReceptions.Where(reception =>
-                                        reception.PacketId == packet.Id
-                                    )
-                                )
-                                .Min(reception => (Instant?)reception.ArrivedAt),
-                            LastAt = db
-                                .MeshPackets.Where(packet => packet.ChatMessageId == message.Id)
-                                .SelectMany(packet =>
-                                    db.MeshPacketReceptions.Where(reception =>
-                                        reception.PacketId == packet.Id
-                                    )
-                                )
-                                .Max(reception => (Instant?)reception.ArrivedAt),
-                        })
-                        .Where(row =>
-                            row.First != null && row.FirstAt != null && row.LastAt != null
-                        );
+                    var query = ProjectPublicMessages(
+                        db,
+                        db.ChatMessages.Where(message => message.ChannelId == page.ChannelId)
+                    );
                     if (page.AfterTime is { } time && page.AfterId is { } id)
                     {
                         query = query.Where(row =>
-                            row.FirstAt < time
-                            || (row.FirstAt == time && row.Message.Id.CompareTo(id) < 0)
+                            row.FirstArrivedAt < time
+                            || (row.FirstArrivedAt == time && row.Id.CompareTo(id) < 0)
                         );
                     }
                     return query
-                        .OrderByDescending(row => row.FirstAt)
-                        .ThenByDescending(row => row.Message.Id)
+                        .OrderByDescending(row => row.FirstArrivedAt)
+                        .ThenByDescending(row => row.Id)
                         .Take(page.Limit)
-                        .Select(row => new
-                        {
-                            PageIndex = pageIndex,
-                            row.Message.Id,
-                            row.Message.ChannelId,
-                            row.Message.Text,
-                            row.Message.ClaimedSenderName,
-                            row.Message.SentAt,
-                            FirstPacketId = row.First!.PacketId,
-                            FirstArrivedAt = row.FirstAt!.Value,
-                            LastArrivedAt = row.LastAt!.Value,
-                        });
+                        .Select(row => new { PageIndex = pageIndex, Message = row });
                 }
             )
             .ToArray();
         var rows = await branches
             .Aggregate((left, right) => left.Concat(right))
             .OrderBy(row => row.PageIndex)
-            .ThenByDescending(row => row.FirstArrivedAt)
-            .ThenByDescending(row => row.Id)
+            .ThenByDescending(row => row.Message.FirstArrivedAt)
+            .ThenByDescending(row => row.Message.Id)
             .ToArrayAsync(cancellationToken);
         return
         [
-            .. rows.Select(row => new MessagePageRow(
-                row.PageIndex,
-                new MessageRow(
-                    row.Id,
-                    row.ChannelId,
-                    row.Text,
-                    row.ClaimedSenderName,
-                    row.SentAt,
-                    row.FirstPacketId,
-                    row.FirstArrivedAt,
-                    row.LastArrivedAt
-                )
-            )),
+            .. rows.Select(row => new MessagePageRow(row.PageIndex, row.Message.ToMessageRow())),
         ];
+    }
+
+    private static IQueryable<MessageEvidence> ProjectPublicMessages(
+        TrackingDbContext db,
+        IQueryable<ChatMessage> messages
+    )
+    {
+        var receptions =
+            from packet in db.MeshPackets
+            join reception in db.MeshPacketReceptions on packet.Id equals reception.PacketId
+            select new
+            {
+                packet.ChatMessageId,
+                PacketId = packet.Id,
+                reception.Id,
+                reception.ArrivedAt,
+            };
+        return from message in messages.AsNoTracking()
+            where message.Channel.Public
+            // The inner top-one join excludes orphans and supplies both the packet and first arrival.
+            from first in receptions
+                .Where(row => row.ChatMessageId == message.Id)
+                .OrderBy(row => row.ArrivedAt)
+                .ThenBy(row => row.PacketId)
+                .ThenBy(row => row.Id)
+                .Select(row => new
+                {
+                    row.PacketId,
+                    row.ArrivedAt,
+                    LastArrivedAt = receptions
+                        .Where(other => other.ChatMessageId == message.Id)
+                        .Max(other => other.ArrivedAt),
+                })
+                .Take(1)
+            select new MessageEvidence
+            {
+                Id = message.Id,
+                ChannelId = message.ChannelId,
+                Text = message.Text,
+                ClaimedSenderName = message.ClaimedSenderName,
+                SentAt = message.SentAt,
+                FirstPacketId = first.PacketId,
+                FirstArrivedAt = first.ArrivedAt,
+                LastArrivedAt = first.LastArrivedAt,
+            };
+    }
+
+    private record MessageEvidence
+    {
+        public required Guid Id { get; init; }
+        public required Guid ChannelId { get; init; }
+        public required string Text { get; init; }
+        public string? ClaimedSenderName { get; init; }
+        public required Instant SentAt { get; init; }
+        public required Guid FirstPacketId { get; init; }
+        public required Instant FirstArrivedAt { get; init; }
+        public required Instant LastArrivedAt { get; init; }
+
+        public MessageRow ToMessageRow() =>
+            new(
+                Id,
+                ChannelId,
+                Text,
+                ClaimedSenderName,
+                SentAt,
+                FirstPacketId,
+                FirstArrivedAt,
+                LastArrivedAt
+            );
     }
 
     public async Task<ImmutableArray<ReceptionPageSliceRow>> ReadReceptionsAsync(

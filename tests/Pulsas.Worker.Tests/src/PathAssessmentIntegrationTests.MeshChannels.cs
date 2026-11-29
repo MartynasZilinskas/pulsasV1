@@ -577,6 +577,131 @@ public partial class PathAssessmentIntegrationTests
             Assert.True(browser.ExitCode == 0, await output + await errors);
         }
         await gateway.StopAsync(token);
+
+        await MeasureMessagePageBatchesAsync(database, channelId, emptyId, directHistory, token);
+
+        Guid tiedPacket;
+        await using (var ties = database.CreateDbContext())
+        {
+            tiedPacket = await ties
+                .MeshPacketReceptions.Where(row => row.Id == thirdReception)
+                .Select(row => row.PacketId!.Value)
+                .SingleAsync(token);
+            var firstArrival = newestRow.FirstArrivedAt;
+            await ties
+                .MeshPacketReceptions.Where(row =>
+                    row.Id == thirdReception || row.Id == olderReception
+                )
+                .ExecuteUpdateAsync(
+                    setters => setters.SetProperty(row => row.ArrivedAt, firstArrival),
+                    token
+                );
+        }
+
+        var sameArrival = new[]
+        {
+            newestRow with
+            {
+                FirstPacketId = firstPacket.CompareTo(tiedPacket) < 0 ? firstPacket : tiedPacket,
+                LastArrivedAt = Instant.FromDateTimeOffset(at.AddSeconds(1)),
+            },
+            directHistory[1].Message with
+            {
+                FirstArrivedAt = newestRow.FirstArrivedAt,
+                LastArrivedAt = newestRow.FirstArrivedAt,
+            },
+        }
+            .OrderByDescending(row => row.Id)
+            .ToArray();
+        Assert.Equal(
+            sameArrival,
+            (
+                await reads.ReadPublicMessagesByIdAsync(
+                    [sameArrival[0].Id, sameArrival[1].Id, orphanId],
+                    token
+                )
+            ).OrderByDescending(row => row.Id)
+        );
+        Assert.Equal(
+            sameArrival[0],
+            Assert.Single(await reads.ReadLatestMessagesAsync([channelId, emptyId], token))
+        );
+        var tiedPages = await reads.ReadMessagesAsync(
+            [
+                new(channelId, 1, null, null),
+                new(channelId, 2, sameArrival[0].FirstArrivedAt, sameArrival[0].Id),
+            ],
+            token
+        );
+        Assert.Equal(sameArrival, tiedPages.Select(row => row.Message));
+        Assert.Equal(new[] { 0, 1 }, tiedPages.Select(row => row.PageIndex));
+    }
+
+    private async Task MeasureMessagePageBatchesAsync(
+        TestDatabase database,
+        Guid channelId,
+        Guid emptyId,
+        IReadOnlyList<IMeshChannelReadManager.MessagePageRow> history,
+        CancellationToken cancellationToken
+    )
+    {
+        var sqlLength = 0;
+        var sqlDuration = TimeSpan.Zero;
+        var commands = new TrafficReadInterceptor(
+            command => sqlLength = command.CommandText.Length,
+            duration => sqlDuration = duration
+        );
+        var reads = new MeshChannelReadManager(
+            new ChannelReadTestFactory(() => database.CreateDbContext(commands))
+        );
+        var newest = history[0].Message;
+        var older = history[1].Message;
+        foreach (var size in new[] { 1, 8, 32 })
+        {
+            var requests = Enumerable
+                .Range(0, size)
+                .Select(index =>
+                    (index % 4) switch
+                    {
+                        0 => new IMeshChannelReadManager.MessagePage(
+                            channelId,
+                            index + 1,
+                            null,
+                            null
+                        ),
+                        1 => new(channelId, index + 1, newest.FirstArrivedAt, newest.Id),
+                        2 => new(emptyId, index + 1, null, null),
+                        _ => new(channelId, index + 1, older.FirstArrivedAt, older.Id),
+                    }
+                )
+                .ToArray();
+            foreach (var run in new[] { "first", "repeat" })
+            {
+                var previous = commands.Count;
+                var stopwatch = Stopwatch.StartNew();
+                var rows = await reads.ReadMessagesAsync(requests, cancellationToken);
+                stopwatch.Stop();
+                Assert.Equal(1, commands.Count - previous);
+                for (var index = 0; index < size; index++)
+                {
+                    var expected = (index % 4) switch
+                    {
+                        0 when index == 0 => new[] { newest },
+                        0 => [newest, older],
+                        1 => [older],
+                        _ => [],
+                    };
+                    Assert.Equal(
+                        expected,
+                        rows.Where(row => row.PageIndex == index).Select(row => row.Message)
+                    );
+                }
+                output.WriteLine(
+                    $"Message page batch {size} ({run}): 1 command, {sqlLength} SQL chars, "
+                        + $"{sqlDuration.TotalMilliseconds:F2} ms command, {stopwatch.Elapsed.TotalMilliseconds:F2} ms total."
+                );
+            }
+        }
     }
 
     private static async Task<JsonElement> PostChannelQueryAsync(
