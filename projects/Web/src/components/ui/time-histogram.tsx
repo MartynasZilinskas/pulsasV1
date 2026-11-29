@@ -1,5 +1,6 @@
 import { bindDrag, dragThreshold } from '@ui-sdk/core'
 import { Popover, PopoverClose, PopoverContent, PopoverDescription, PopoverTitle, createPopoverController } from '@ui-sdk/react/popover'
+import { Tooltip, TooltipContent } from '@ui-sdk/react/tooltip'
 import { useEffect, useId, useMemo, useRef, useState, type PointerEvent, type ReactNode } from 'react'
 import { createTimestampFormatter } from './timestamp-format'
 import './time-histogram.css'
@@ -12,7 +13,7 @@ type BucketSpan = [first: number, last: number]
 
 const countsFormat = new Intl.NumberFormat()
 
-export function TimeHistogram({ buckets, series, measure, unit, timeZone = 'UTC', timeZoneLabel = timeZone, draftRange, appliedRange, onRangeZoom, renderRangeSummary, rangeFocusFallback }: {
+export function TimeHistogram({ buckets, series, measure, unit, timeZone = 'UTC', timeZoneLabel = timeZone, draftRange, appliedRange, onRangeZoom, renderRangeSummary, rangeFocusFallback, floatingInspection = false }: {
   buckets: readonly HistogramBucket[]
   series: readonly HistogramSeries[]
   measure: string
@@ -24,8 +25,10 @@ export function TimeHistogram({ buckets, series, measure, unit, timeZone = 'UTC'
   onRangeZoom: (range: HistogramRange) => void
   renderRangeSummary: (range: HistogramRange) => ReactNode
   rangeFocusFallback: () => HTMLElement | null
+  floatingInspection?: boolean
 }) {
   const heading = useId()
+  const plotRef = useRef<HTMLDivElement>(null)
   const stopDrag = useRef<(() => void) | null>(null)
   const [hovered, setHovered] = useState<number | null>(null)
   const [brush, setBrush] = useState<BucketSpan | null>(null)
@@ -33,6 +36,7 @@ export function TimeHistogram({ buckets, series, measure, unit, timeZone = 'UTC'
   const [confirmation] = useState(() => createPopoverController())
   const returnFocus = useRef<HTMLElement | null>(null)
   const format = useMemo(() => histogramFormats(timeZone, buckets), [timeZone, buckets])
+  const inspectionAnchor = useBucketInspectionAnchor(hovered, buckets.length, plotRef)
 
   useEffect(() => () => { stopDrag.current?.() }, [])
 
@@ -98,7 +102,7 @@ export function TimeHistogram({ buckets, series, measure, unit, timeZone = 'UTC'
     <figure className="time-histogram" aria-labelledby={heading}>
       <figcaption id={heading}>{measure} <span>· {unit} · {timeZoneLabel}</span></figcaption>
       <div className="time-histogram-chart">
-        <div className="time-histogram-plot" data-histogram-plot aria-hidden="true" onPointerDown={beginBrush}
+        <div className="time-histogram-plot" ref={plotRef} data-histogram-plot aria-hidden="true" onPointerDown={beginBrush}
           onPointerMove={(event) => {
             if (event.pointerType !== 'mouse' || event.buttons !== 0 || stopDrag.current) return
             setHovered(pointerBucket(event.currentTarget, event.clientX, buckets.length))
@@ -121,11 +125,17 @@ export function TimeHistogram({ buckets, series, measure, unit, timeZone = 'UTC'
             </span>
           ))}
         </div>
-        {hover && hovered !== null && <div className="time-histogram-inspect" aria-hidden="true"
+        {!floatingInspection && hover && hovered !== null && <div className="time-histogram-inspect" aria-hidden="true"
           style={{ left: `${100 * (hovered + 0.5) / buckets.length}%` }} data-align={hovered < buckets.length / 2 ? 'after' : 'before'}>
           <BucketBreakdown bucket={hover} series={series} unit={unit} formatter={format.detail} />
         </div>}
       </div>
+      {floatingInspection && <Tooltip open={!!hover} onOpenChange={(open) => { if (!open) setHovered(null) }}>
+        <TooltipContent className="time-histogram-inspect time-histogram-inspect-floating" aria-hidden="true" anchor={inspectionAnchor}
+          side={(hovered ?? 0) < buckets.length / 2 ? 'right' : 'left'} align="end" sideOffset={8} collisionPadding={8}>
+          {hover && <BucketBreakdown bucket={hover} series={series} unit={unit} formatter={format.detail} />}
+        </TooltipContent>
+      </Tooltip>}
       <Popover controller={confirmation} modal={false} onOpenChange={(open) => {
         if (!open) setSelection(null)
       }}>
@@ -141,6 +151,16 @@ export function TimeHistogram({ buckets, series, measure, unit, timeZone = 'UTC'
       </Popover>
     </figure>
   )
+}
+
+function useBucketInspectionAnchor(index: number | null, length: number, plot: { current: HTMLDivElement | null }) {
+  return useMemo(() => index === null ? null : {
+    getBoundingClientRect() {
+      const frame = plot.current?.getBoundingClientRect()
+      if (!frame) return new DOMRect()
+      return new DOMRect(frame.left + frame.width * ((index + 0.5) / length), frame.bottom, 0, 0)
+    },
+  }, [index, length, plot])
 }
 
 function histogramFormats(timeZone: string, buckets: readonly HistogramBucket[]) {

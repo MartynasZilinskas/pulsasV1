@@ -24,7 +24,7 @@ export type PacketTableStatusRow = {
   occurredAt?: string
 }
 
-const statusPresentation = {
+export const packetFeedStatus = {
   live: { label: 'Live packets', icon: 'radio', tone: 'green' },
   resumed: { label: 'Resumed', icon: 'check', tone: 'green' },
   'lost-connection': { label: 'Lost connection', icon: 'circle-dashed', tone: 'amber' },
@@ -48,7 +48,7 @@ function rowTabStop(row: HTMLTableRowElement, position: 'first' | 'last') {
   return buttons[position === 'first' ? 0 : buttons.length - 1] ?? rowStop
 }
 
-function ageLabel(timestamp: string, referenceTime: string) {
+export function receptionAgeLabel(timestamp: string, referenceTime: string) {
   const seconds = Math.max(0, Math.floor((Date.parse(referenceTime) - Date.parse(timestamp)) / 1000))
   if (seconds < 60) return relative.format(-seconds, 'second')
   if (seconds < 3600) return relative.format(-Math.floor(seconds / 60), 'minute')
@@ -56,7 +56,7 @@ function ageLabel(timestamp: string, referenceTime: string) {
   return relative.format(-Math.floor(seconds / 86400), 'day')
 }
 
-export function PacketTable({ rows, referenceTime, timeZone = 'UTC', timeZoneLabel = timeZone, resetKey, hasMore, isLoadingMore, loadMore, selectedId, onActivate, onNavigate, selectionControls, isLoading = false, error, retry, compact = false, statusLabels }: {
+export function PacketTable({ rows, referenceTime, timeZone = 'UTC', timeZoneLabel = timeZone, resetKey, hasMore, isLoadingMore, loadMore, selectedId, onActivate, onNavigate, selectionControls, opensDialog = false, passiveCells = false, isLoading = false, error, retry, compact = false, statusLabels }: {
   rows: readonly (PacketTableRow | PacketTableStatusRow)[]
   referenceTime: string
   timeZone?: string
@@ -69,6 +69,8 @@ export function PacketTable({ rows, referenceTime, timeZone = 'UTC', timeZoneLab
   onActivate?: (row: PacketTableRow) => void
   onNavigate?: (row: PacketTableRow) => void
   selectionControls?: string
+  opensDialog?: boolean
+  passiveCells?: boolean
   isLoading?: boolean
   error?: string
   retry?: () => void
@@ -125,12 +127,12 @@ export function PacketTable({ rows, referenceTime, timeZone = 'UTC', timeZoneLab
     const previous = committedSelectedId.current
     committedSelectedId.current = selectedId
     const root = scroller.current
-    if (!root || previous === undefined || selectedId === undefined || previous === selectedId) return
+    if (opensDialog || !root || previous === undefined || selectedId === undefined || previous === selectedId) return
     const index = rows.findIndex((row) => !isStatusRow(row) && row.id === selectedId)
     if (index < 0) return
     scrollRowIntoView(root, index)
     readViewport()
-  }, [readViewport, rows, scrollRowIntoView, selectedId])
+  }, [opensDialog, readViewport, rows, scrollRowIntoView, selectedId])
 
   useEffect(() => {
     const root = scroller.current
@@ -265,7 +267,7 @@ export function PacketTable({ rows, referenceTime, timeZone = 'UTC', timeZoneLab
               clock={clock} timestamp={timestamp} timeZoneLabel={timeZoneLabel} columnCount={visibleColumns.length} label={statusLabels?.[row.status]} />
             return <PacketTableEntry key={`packet:${row.id}`} leading={spacer(gap)} row={row} index={index} referenceTime={referenceTime}
               arrivalLabel={`${timestamp.format(Date.parse(row.arrivedAt))} (${timeZoneLabel})`} selected={selectedId === row.id}
-              onActivate={onActivate} selectionControls={selectionControls} compact={compact} />
+              onActivate={onActivate} selectionControls={selectionControls} opensDialog={opensDialog} passiveCells={passiveCells} compact={compact} />
           })}
           {spacer(rows.length - cursor)}
           {!rows.length && !hasMore && !isLoading && !error && <tr className="packet-reception-table-message">
@@ -297,20 +299,31 @@ function PacketStatusEntry({ leading, row, index, clock, timestamp, timeZoneLabe
   columnCount: number
   label?: string
 }) {
-  const { label, icon, tone } = statusPresentation[row.status]
-  const instant = row.occurredAt ? Date.parse(row.occurredAt) : undefined
-  const absolute = instant === undefined ? undefined : `${timestamp.format(instant)} (${timeZoneLabel})`
+  const { tone } = packetFeedStatus[row.status]
   return <>{leading}<tr className="packet-feed-status" data-feed-status={row.status} data-tone={tone} data-row-index={index} aria-rowindex={index + 2}>
     <td colSpan={columnCount}>
-      <div className="packet-feed-status-content">
-        <LucideGlyph name={icon} />
-        <strong>{labelOverride ?? label}</strong>
-        {instant !== undefined && <time dateTime={row.occurredAt} title={absolute}>
-          <span aria-hidden="true">{clock.format(instant)}</span><span className="ks-visually-hidden">{absolute}</span>
-        </time>}
-      </div>
+      <PacketFeedStatusContent row={row} clock={clock} timestamp={timestamp} timeZoneLabel={timeZoneLabel} label={labelOverride} />
     </td>
   </tr></>
+}
+
+export function PacketFeedStatusContent({ row, clock, timestamp, timeZoneLabel, label: labelOverride }: {
+  row: PacketTableStatusRow
+  clock: Intl.DateTimeFormat
+  timestamp: Intl.DateTimeFormat
+  timeZoneLabel: string
+  label?: string
+}) {
+  const { label, icon } = packetFeedStatus[row.status]
+  const instant = row.occurredAt ? Date.parse(row.occurredAt) : undefined
+  const absolute = instant === undefined ? undefined : `${timestamp.format(instant)} (${timeZoneLabel})`
+  return <div className="packet-feed-status-content">
+    <LucideGlyph name={icon} />
+    <strong>{labelOverride ?? label}</strong>
+    {instant !== undefined && <time dateTime={row.occurredAt} title={absolute}>
+      <span aria-hidden="true">{clock.format(instant)}</span><span className="ks-visually-hidden">{absolute}</span>
+    </time>}
+  </div>
 }
 
 function isPrimaryUnmodifiedClick(event: MouseEvent) {
@@ -324,7 +337,7 @@ function passiveRowTarget(row: HTMLTableRowElement, target: EventTarget) {
   return cell?.parentElement === row ? cell : null
 }
 
-function PacketTableEntry({ leading, row, index, referenceTime, arrivalLabel, selected, onActivate, selectionControls, compact }: {
+function PacketTableEntry({ leading, row, index, referenceTime, arrivalLabel, selected, onActivate, selectionControls, opensDialog, passiveCells, compact }: {
   leading: ReactNode
   row: PacketTableRow
   index: number
@@ -333,17 +346,20 @@ function PacketTableEntry({ leading, row, index, referenceTime, arrivalLabel, se
   selected: boolean
   onActivate?: (row: PacketTableRow) => void
   selectionControls?: string
+  opensDialog: boolean
+  passiveCells: boolean
   compact: boolean
 }) {
   const press = useRef<{ target: HTMLTableRowElement | HTMLTableCellElement; pointerId: number; x: number; y: number } | null>(null)
   const cancelPress = () => { press.current = null }
   const age = <td><time dateTime={row.arrivedAt} title={arrivalLabel} className="packet-reception-age">
-    {ageLabel(row.arrivedAt, referenceTime)}<span className="ks-visually-hidden"> · {arrivalLabel}</span>
+    {receptionAgeLabel(row.arrivedAt, referenceTime)}<span className="ks-visually-hidden"> · {arrivalLabel}</span>
   </time></td>
 
   return <>{leading}<tr className="packet-reception-row" data-reception-id={row.id} data-row-index={index}
     data-selected={selected ? '' : undefined} data-activatable={onActivate ? '' : undefined} aria-rowindex={index + 2}
     tabIndex={onActivate ? 0 : undefined} aria-current={selected || undefined} aria-controls={selected ? selectionControls : undefined}
+    aria-haspopup={opensDialog && onActivate ? 'dialog' : undefined}
     aria-description={onActivate ? 'Press Enter or Space to view reception details.' : undefined}
     onKeyDown={onActivate && ((event) => {
       if (event.target !== event.currentTarget || event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
@@ -382,9 +398,9 @@ function PacketTableEntry({ leading, row, index, referenceTime, arrivalLabel, se
       onActivate(row)
     })}>
     {compact ? age : <td><code className="packet-reception-code" title={row.code}>{row.code}</code></td>}
-    <td className="packet-reception-type"><PacketTypeBadge code={row.packetType} /></td>
-    {!compact && <td><RouteBadge route={row.route} scope={row.scope} /></td>}
-    <td><span className={`packet-reception-summary${compact ? '' : ' packet-reception-copy'}`} title={row.summary}>{row.summary}</span></td>
+    <td className="packet-reception-type"><PacketTypeBadge code={row.packetType} passive={passiveCells} /></td>
+    {!compact && <td><RouteBadge route={row.route} scope={row.scope} passive={passiveCells} /></td>}
+    <td><span className={`packet-reception-summary${compact || passiveCells ? '' : ' packet-reception-copy'}`} title={row.summary}>{row.summary}</span></td>
     {!compact && <td><span className="packet-reception-summary" title={row.region}>{row.region}</span></td>}
     {!compact && age}
   </tr></>

@@ -1,0 +1,55 @@
+.packet-reception-cards-scroll {
+  flex: 1;
+  min-block-size: 0;
+  overflow: auto;
+  overflow-anchor: none;
+  overscroll-behavior: contain;
+  padding: 0.5rem 0.75rem;
+  background: var(--ks-paper);
+}
+.packet-reception-cards-scroll:focus-visible { outline: 2px solid var(--ks-focus); outline-offset: -2px; }
+.packet-reception-cards { display: grid; gap: 0.375rem; margin: 0; padding: 0; list-style: none; }
+.packet-reception-card {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 1rem;
+  align-items: center;
+  gap: 0.25rem 0.5rem;
+  inline-size: 100%;
+  min-block-size: 2.75rem;
+  padding: 0.5rem 0.625rem;
+  border: 1px solid var(--ks-rule);
+  border-radius: 0.375rem;
+  background: var(--ks-raised);
+  color: var(--ks-ink);
+  font: 0.8125rem/1.35 var(--ks-sans);
+  text-align: start;
+  cursor: pointer;
+}
+.packet-reception-card-top { display: flex; flex-wrap: wrap; align-items: center; gap: 0.25rem 0.5rem; }
+.packet-reception-card .packet-reception-code { font-size: 0.8125rem; }
+.packet-reception-card .ks-type-badge { padding: 0.125rem 0.3125rem; font-size: 0.75rem; }
+.packet-reception-card .ks-type-badge .ks-glyph { inline-size: 0.75rem; block-size: 0.75rem; }
+.packet-reception-card .packet-reception-age { margin-inline-start: auto; font-size: 0.75rem; }
+.packet-reception-card-summary { overflow-wrap: anywhere; }
+.packet-reception-card-metadata { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.25rem 0.625rem; color: var(--ks-muted); font-size: 0.75rem; }
+.packet-reception-card-metadata .ks-route-badge { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 0.25rem; max-inline-size: 100%; }
+.packet-reception-card-metadata .ks-glyph { inline-size: 0.75rem; block-size: 0.75rem; }
+.packet-reception-card-metadata code { overflow-wrap: anywhere; }
+.packet-reception-card-chevron { grid-area: 1 / 2 / 4; inline-size: 1rem; block-size: 1rem; color: var(--ks-muted); }
+.packet-reception-card:dir(rtl) .packet-reception-card-chevron { scale: -1 1; }
+.packet-reception-card[aria-current] { border-color: var(--ks-accent); background: var(--ks-accent-wash); }
+.packet-reception-card:focus-visible { outline: 2px solid var(--ks-focus); outline-offset: -2px; }
+.packet-reception-card:active { background: var(--ks-accent-wash); }
+@media (hover: hover) {
+  .packet-reception-card:hover { border-color: var(--ks-control-edge); background: var(--ks-ground); }
+}
+.packet-reception-card-status {
+  padding: 0.375rem 0.5rem;
+  border-inline-start: 2px solid var(--ks-tone-ink);
+  background: var(--ks-ground);
+  font: 0.75rem/1.35 var(--ks-sans);
+}
+.packet-reception-card-status[data-tone='amber'] { background: var(--ks-tone-fill); }
+.packet-reception-card-status .packet-feed-status-content { position: static; inline-size: auto; flex-wrap: wrap; white-space: normal; }
+.packet-reception-cards-message, .packet-reception-cards-tail { padding: 0.25rem 0.5rem; color: var(--ks-muted); font: 0.8125rem/1.4 var(--ks-sans); }
+.packet-reception-cards-tail .packet-reception-table-action { min-block-size: 2.75rem; }

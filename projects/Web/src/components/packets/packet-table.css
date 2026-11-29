@@ -101,6 +101,7 @@
 .packet-reception-table .ks-badge { max-block-size: 1.75rem; flex-wrap: nowrap; padding: 0.125rem 0.3125rem; font-size: 0.75rem; }
 .packet-reception-table .ks-badge .ks-glyph { inline-size: 0.75rem; block-size: 0.75rem; }
 .packet-reception-table .ks-route-badge { gap: 0.1875rem; border: 0; background: transparent; padding-inline: 0; }
+.packet-reception-table .ks-route-badge[data-passive] { display: inline-flex; align-items: center; max-inline-size: 100%; vertical-align: middle; }
 .packet-reception-table .ks-route-label { flex: none; gap: 0.1875rem; }
 .packet-reception-table .ks-route-badge code {
   display: block;

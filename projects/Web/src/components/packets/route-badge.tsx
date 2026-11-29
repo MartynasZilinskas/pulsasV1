@@ -24,20 +24,26 @@ const routes = {
 
 export type RouteKind = keyof typeof routes
 
-export function RouteBadge({ route, scope }: { route: RouteKind; scope?: string }) {
+export function RouteBadge({ route, scope, passive = false }: { route: RouteKind; scope?: string; passive?: boolean }) {
   const { label, icon, explanation } = routes[route]
+  const content = <>
+    <span className="ks-route-label">
+      <svg className="ks-glyph" aria-hidden="true" focusable="false" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+        {routeGlyphs[icon]}
+      </svg>{passive && route === 'unavailable' ? 'Unavailable' : label}
+    </span>
+    {scope && <> <code data-tone="green">{scope}</code></>}
+  </>
+
+  if (passive) return <span className="ks-route-badge" data-passive="">{content}</span>
+
   return (
     <ExplainedBadge
       className="ks-route-badge"
       aria-label={route === 'unavailable' ? '??? (unavailable)' : undefined}
       explanation={scope ? `${explanation} Scope: ${scope}` : explanation}
     >
-      <span className="ks-route-label">
-        <svg className="ks-glyph" aria-hidden="true" focusable="false" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-          {routeGlyphs[icon]}
-        </svg>{label}
-      </span>
-      {scope && <> <code data-tone="green">{scope}</code></>}
+      {content}
     </ExplainedBadge>
   )
 }

@@ -61,7 +61,8 @@ async function assertSection(page, name) {
     return
   }
   if (name === 'Packets' || name === 'Channels') {
-    assert.ok(await page.getByRole('contentinfo').isVisible())
+    const bottomNav = await page.getByRole('navigation', { name: 'Main navigation' }).evaluate(node => getComputedStyle(node).position === 'fixed')
+    assert.equal(await page.getByRole('contentinfo').isVisible(), !bottomNav)
     await page.getByRole('region', { name: `${name} workspace`, exact: true }).waitFor()
     if (name === 'Packets') assert.match(await page.getByRole('main').innerText(), /fixture/i)
     return
@@ -171,7 +172,7 @@ test('mobile touch navigation moves overflow destinations into More and marks th
   await withShell({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true }, async (page) => {
     const nav = page.getByRole('navigation', { name: 'Main navigation' })
     const more = nav.getByRole('button', { name: /^More/ })
-    assert.ok(await page.getByRole('contentinfo').isVisible())
+    assert.equal(await page.getByRole('contentinfo').count(), 0)
     assert.deepEqual(await nav.getByRole('link').allTextContents(), primarySections)
     for (const name of primarySections) {
       const link = nav.getByRole('link', { name, exact: true })
@@ -339,7 +340,7 @@ test('SDK agents discover and operate shell navigation at desktop and mobile wid
       console.log(JSON.stringify({ width, snapshot }, null, 2))
       for (const entry of snapshot) assert.ok(entry.label, `${entry.component} ${entry.ref} has no name`)
       const labels = snapshot.map((entry) => entry.label)
-      for (const label of ['Pulsas home', 'Skip to content', ...primarySections, 'More', 'Search by hash']) {
+      for (const label of ['Pulsas home', 'Skip to content', ...primarySections, 'More', 'Search by packet code']) {
         assert.ok(labels.includes(label), `${label} is missing from the SDK snapshot`)
       }
       if (width === 1440) {
@@ -372,8 +373,8 @@ test('SDK agents discover and operate shell navigation at desktop and mobile wid
       await page.getByRole('heading', { name: 'Kitchen Sink', level: 1 }).waitFor()
       await page.goto(`${origin}/packets`)
       await page.getByRole('heading', { name: 'Packets', level: 1 }).waitFor()
-      await act([{ ref: 'Search by hash', action: 'setValue', args: ['a41000'] }])
-      assert.equal(await page.getByRole('searchbox', { name: 'Search by hash', exact: true }).inputValue(), 'a41000')
+      await act([{ ref: 'Search by packet code', action: 'setValue', args: ['a41000'] }])
+      assert.equal(await page.getByRole('searchbox', { name: 'Search by packet code', exact: true }).inputValue(), 'a41000')
     }, true)
   }
 })

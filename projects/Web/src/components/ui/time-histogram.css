@@ -98,6 +98,7 @@
 }
 .time-histogram-inspect[data-align='after'] { translate: 0.375rem; }
 .time-histogram-inspect[data-align='before'] { translate: calc(-100% - 0.375rem); }
+.time-histogram-inspect-floating { position: fixed; inset: auto; max-inline-size: min(17rem, calc(100vw - 1rem)); }
 .time-histogram-breakdown { display: grid; gap: 0.25rem; }
 .time-histogram-breakdown dl, .time-histogram-breakdown dd { margin: 0; }
 .time-histogram-bounds { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 0 0.5rem; color: var(--ks-muted); }
