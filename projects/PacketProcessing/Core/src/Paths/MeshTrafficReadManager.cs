@@ -147,28 +147,13 @@ public partial class MeshTrafficReadManager(IDbContextFactory<TrackingDbContext>
     private static IQueryable<MeshPacketReception> FilterReceptions(
         IQueryable<MeshPacketReception> receptions,
         TrafficWindow input
-    )
-    {
-        var from = ReceptionReadManager.StoredBoundary(input.From);
-        var to = ReceptionReadManager.StoredBoundary(input.To);
-        receptions = receptions.Where(row => row.ArrivedAt >= from && row.ArrivedAt < to);
-        if (!input.ObserverIds.IsEmpty)
-        {
-            var observers = input.ObserverIds.ToArray();
-            receptions = receptions.Where(row => observers.Contains(row.ObserverId));
-        }
-        if (!input.RegionCodes.IsEmpty)
-        {
-            var regions = input.RegionCodes.ToArray();
-            receptions = receptions.Where(row => regions.Contains(row.RegionCode));
-        }
-        if (!input.PacketTypes.IsEmpty)
-        {
-            var types = input.PacketTypes.ToArray();
-            receptions = receptions.Where(row =>
-                row.Packet != null && types.Contains(row.Packet.Type)
-            );
-        }
-        return receptions;
-    }
+    ) =>
+        ReceptionPredicates.Apply(
+            receptions,
+            input.ObserverIds,
+            input.RegionCodes,
+            input.PacketTypes,
+            input.From,
+            input.To
+        );
 }
