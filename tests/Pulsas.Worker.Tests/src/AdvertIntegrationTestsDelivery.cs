@@ -21,9 +21,9 @@ using Pulsas.PacketProcessing.Core.Chat;
 using Pulsas.PacketProcessing.Core.Ingestion;
 using Pulsas.PacketProcessing.Core.Nodes;
 using Pulsas.PacketProcessing.Core.Paths;
-using Pulsas.PacketProcessing.Core.Processing;
 using Pulsas.Persistence;
 using Pulsas.Persistence.Nodes;
+using Pulsas.Persistence.Packets;
 using Pulsas.Persistence.Regions;
 using Pulsas.TrafficGenerator;
 using Pulsas.Worker.ApiService.Configuration;
@@ -195,7 +195,6 @@ public partial class AdvertIntegrationTestsDelivery : IAsyncLifetime
     ) =>
         new(
             database,
-            new PacketProcessingManager(),
             ingestion ?? new ReportIngestionManager(database, SystemClock.Instance),
             nodes ?? new AdvertNodeManager(database, SystemClock.Instance),
             groupText
@@ -896,9 +895,15 @@ public partial class AdvertIntegrationTestsDelivery : IAsyncLifetime
                 .MeshPacketReceptions.Include(row => row.Packet)
                     .ThenInclude(packet => packet!.Content)
                 .SingleAsync(row => row.Id == scenario.Receptions[0]);
+            Assert.Equal(
+                AdvertSignatureStatus.Verified,
+                reception.Packet!.SignatureVerification.Status
+            );
+            Assert.Null(reception.Packet.SignatureVerification.FailureReason);
+            Assert.NotNull(reception.Packet.SignatureVerification.CheckedAt);
             var payload = Assert.IsType<AdvertPayload>(
                 AdvertCodec
-                    .Decode(reception.Packet!.Content.Payload)
+                    .Decode(reception.Packet.Content.Payload)
                     .Match<object>(left: error => error, right: value => value)
             );
             Assert.Equal(advert.PublicKey.ToArray(), payload.PublicKey.ToArray());
@@ -915,6 +920,89 @@ public partial class AdvertIntegrationTestsDelivery : IAsyncLifetime
             appDataHex == "82" ? (long?)advert.Timestamp : null,
             node.AdvertMetadataTimestamp
         );
+    }
+
+    [GeographyTheory]
+    [InlineData("invalid", "InvalidSignature", AdvertSignatureStatus.InvalidSignature)]
+    [InlineData("malformed", "MalformedAdvert:", AdvertSignatureStatus.NotChecked)]
+    [InlineData("unsupported", null, AdvertSignatureStatus.NotChecked)]
+    public async Task Unverified_adverts_preserve_signature_fields_and_delivery(
+        string kind,
+        string? quarantineReason,
+        AdvertSignatureStatus expectedStatus
+    )
+    {
+        using var key = AdvertSigningKey.Generate();
+        await using var scenario = new ReportScenario(1, key);
+        var at = DateTimeOffset.UtcNow;
+        var raw = Convert.FromHexString(ObserverReports.CreateAdvert(key, 1, at));
+        switch (kind)
+        {
+            case "invalid":
+                raw[^1] ^= 1; // Alter signed app data without changing the wire structure.
+                break;
+            case "malformed":
+                raw = raw[..3]; // Keep the wire packet decodable, but truncate its ADVERT body.
+                break;
+            case "unsupported":
+                raw[0] |= 0x40;
+                break;
+        }
+        await scenario.ReceiveAsync(
+            settings,
+            ObserverReports.Packet(scenario.Observer, Convert.ToHexStringLower(raw), at),
+            at
+        );
+        Assert.True(await Process(ReportQueues.Ingestion));
+        Assert.True(await Process(ReportQueues.Content));
+        Assert.False(await Process(ReportQueues.Content));
+
+        await using var database = new DeliveryDatabaseFactory().CreateDbContext();
+        var receptionId = scenario.Receptions[0];
+        var reception = await database
+            .MeshPacketReceptions.Include(row => row.Packet)
+            .SingleAsync(row => row.Id == receptionId);
+        Assert.Null(reception.DecodeError);
+        Assert.Equal(raw, reception.Packet!.RawPacket);
+        var signature = reception.Packet.SignatureVerification;
+        Assert.Equal(expectedStatus, signature.Status);
+        if (expectedStatus == AdvertSignatureStatus.InvalidSignature)
+        {
+            Assert.Equal(AdvertSignatureErrorKind.SignatureMismatch, signature.FailureReason);
+            Assert.NotNull(signature.CheckedAt);
+        }
+        else
+        {
+            Assert.Null(signature.FailureReason);
+            Assert.Null(signature.CheckedAt);
+        }
+        Assert.False(
+            await database.MeshNodes.AnyAsync(row => row.PublicKey == key.PublicKey.ToArray())
+        );
+        Assert.False(
+            await database.NeighbourObservations.AnyAsync(row =>
+                row.SourceReceptionId == receptionId
+            )
+        );
+        var assessment = await database.ReceptionPathAssessments.SingleOrDefaultAsync(row =>
+            row.ReceptionId == receptionId
+        );
+        var queue = await QueueAsync(database);
+        var quarantined = await queue.ReadBatchAsync<QuarantinedReport>(settings.QuarantineQueue);
+        if (quarantineReason is null)
+        {
+            Assert.NotNull(assessment);
+            Assert.False(assessment.AdmitsNeighbourEvidence);
+            Assert.Empty(quarantined);
+        }
+        else
+        {
+            Assert.Null(assessment);
+            var failed = Assert.Single(quarantined).Message!;
+            Assert.Equal(settings.ContentQueue, failed.SourceQueue);
+            Assert.Equal(1, failed.Attempts);
+            Assert.StartsWith(quarantineReason, failed.Reason);
+        }
     }
 
     [GeographyFact]

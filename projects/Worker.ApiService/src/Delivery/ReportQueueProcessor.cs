@@ -1,5 +1,4 @@
 using System.Text.Json;
-using Funcky.Monads;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
 using Npgmq;
@@ -10,7 +9,6 @@ using Pulsas.PacketProcessing.Contracts.Chat;
 using Pulsas.PacketProcessing.Contracts.Ingestion;
 using Pulsas.PacketProcessing.Contracts.Nodes;
 using Pulsas.PacketProcessing.Contracts.Paths;
-using Pulsas.PacketProcessing.Contracts.Processing;
 using Pulsas.PacketProcessing.Contracts.Reports;
 using Pulsas.Persistence;
 using static Pulsas.PacketProcessing.Contracts.Chat.IGroupTextManager;
@@ -23,7 +21,6 @@ namespace Pulsas.Worker.ApiService.Delivery;
 // Delivery owns the transaction, retry state and terminal evidence; managers make one attempt.
 public class ReportQueueProcessor(
     TrackingDbContext database,
-    IPacketProcessingManager interpretation,
     IReportIngestionManager ingestion,
     IAdvertNodeManager nodes,
     IGroupTextManager groupText,
@@ -164,31 +161,39 @@ public class ReportQueueProcessor(
         {
             return new("InvalidTopic", false);
         }
-        var stored = await interpretation
-            .Process(
+        var stored = await ingestion.IngestReportAsync(
+            new(
+                input.ReceptionId,
+                input.BrokerEndpoint,
                 new(
                     input.OriginalReport,
                     new ReportContext("mqtt", parts[1], parts[2], input.ArrivedAt)
                 )
-            )
-            .Match(
-                left: error =>
-                    Task.FromResult(
-                        Either<Failure, IngestReportResult>.Left(new(error.ToString(), false))
-                    ),
-                right: async result =>
-                    (
-                        await ingestion.IngestReportAsync(
-                            new(input.ReceptionId, input.BrokerEndpoint, result),
-                            cancellationToken
-                        )
-                    ).SelectLeft(error => new Failure(
-                        error.ToString(),
-                        error == IngestReportError.ConcurrentCreation
-                    ))
-            );
+            ),
+            cancellationToken
+        );
         return await stored.Match(
-            left: error => Task.FromResult<Failure?>(error),
+            left: error =>
+                Task.FromResult<Failure?>(
+                    error switch
+                    {
+                        IngestReportError.InvalidReport invalid => new(
+                            invalid.Cause.ToString(),
+                            false
+                        ),
+                        IngestReportError.UnknownRegion => new(
+                            nameof(IngestReportError.UnknownRegion),
+                            false
+                        ),
+                        IngestReportError.ConcurrentCreation => new(
+                            nameof(IngestReportError.ConcurrentCreation),
+                            true
+                        ),
+                        null => throw new InvalidOperationException(
+                            "Uninitialized ingestion error."
+                        ),
+                    }
+                ),
             right: async result =>
             {
                 if (result.IsDuplicate)

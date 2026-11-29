@@ -2,28 +2,44 @@ using System.Security.Cryptography;
 using Funcky.Monads;
 using Microsoft.EntityFrameworkCore;
 using NodaTime;
-using Pulsas.MeshCore.Payloads.Adverts;
 using Pulsas.PacketProcessing.Contracts.Ingestion;
+using Pulsas.PacketProcessing.Contracts.Processing;
+using Pulsas.PacketProcessing.Core.Processing;
 using Pulsas.Persistence;
 using Pulsas.Persistence.Brokers;
 using Pulsas.Persistence.Observers;
 using Pulsas.Persistence.Packets;
 using Pulsas.Persistence.Receptions;
 using static Pulsas.PacketProcessing.Contracts.Ingestion.IReportIngestionManager;
-using PacketOutcome = Pulsas.PacketProcessing.Contracts.Processing.PacketOutcome;
-using PayloadInterpretation = Pulsas.PacketProcessing.Contracts.Processing.PayloadInterpretation;
+using AdvertSignatureStatus = Pulsas.Persistence.Packets.AdvertSignatureStatus;
 
 namespace Pulsas.PacketProcessing.Core.Ingestion;
 
 public class ReportIngestionManager(TrackingDbContext database, IClock clock)
     : IReportIngestionManager
 {
-    public async Task<Either<IngestReportError, IngestReportResult>> IngestReportAsync(
+    public Task<Either<IngestReportError, IngestReportResult>> IngestReportAsync(
         IngestReportInput input,
+        CancellationToken cancellationToken
+    ) =>
+        PacketProcessingManager
+            .ProcessReport(input.Report)
+            .Match(
+                left: error =>
+                    Task.FromResult(
+                        Either<IngestReportError, IngestReportResult>.Left(
+                            new IngestReportError.InvalidReport(error)
+                        )
+                    ),
+                right: interpreted => StoreReportAsync(input, interpreted, cancellationToken)
+            );
+
+    private async Task<Either<IngestReportError, IngestReportResult>> StoreReportAsync(
+        IngestReportInput input,
+        IPacketProcessingManager.Result interpreted,
         CancellationToken cancellationToken
     )
     {
-        var interpreted = input.Interpreted;
         var outcome = interpreted.Packet;
         byte[]? raw = outcome switch
         {
@@ -54,7 +70,7 @@ public class ReportIngestionManager(TrackingDbContext database, IClock clock)
         if (region is null)
         {
             return Either<IngestReportError, IngestReportResult>.Left(
-                IngestReportError.UnknownRegion
+                new IngestReportError.UnknownRegion()
             );
         }
 
@@ -217,7 +233,7 @@ public class ReportIngestionManager(TrackingDbContext database, IClock clock)
         catch (DbUpdateException exception) when (IsConcurrentCreation(exception))
         {
             return Either<IngestReportError, IngestReportResult>.Left(
-                IngestReportError.ConcurrentCreation
+                new IngestReportError.ConcurrentCreation()
             );
         }
     }
@@ -229,21 +245,20 @@ public class ReportIngestionManager(TrackingDbContext database, IClock clock)
             return new AdvertSignatureVerification();
         }
 
-        return AdvertCodec
-            .ValidateSignature(advert.Payload)
-            .Match(
-                left: error => new AdvertSignatureVerification
-                {
-                    Status = AdvertSignatureStatus.InvalidSignature,
-                    FailureReason = error.Kind,
-                    CheckedAt = clock.GetCurrentInstant(),
-                },
-                right: _ => new AdvertSignatureVerification
-                {
-                    Status = AdvertSignatureStatus.Verified,
-                    CheckedAt = clock.GetCurrentInstant(),
-                }
-            );
+        var checkedAt = clock.GetCurrentInstant();
+        return advert.SignatureValidation.Match(
+            left: error => new AdvertSignatureVerification
+            {
+                Status = AdvertSignatureStatus.InvalidSignature,
+                FailureReason = error.Kind,
+                CheckedAt = checkedAt,
+            },
+            right: _ => new AdvertSignatureVerification
+            {
+                Status = AdvertSignatureStatus.Verified,
+                CheckedAt = checkedAt,
+            }
+        );
     }
 
     private static bool IsConcurrentCreation(DbUpdateException exception) =>

@@ -2,6 +2,7 @@ using System.Collections.Immutable;
 using Funcky.Monads;
 using Pulsas.MeshCore.Packets;
 using Pulsas.PacketProcessing.Contracts.Processing;
+using Pulsas.PacketProcessing.Contracts.Reports;
 
 namespace Pulsas.PacketProcessing.Contracts.Ingestion;
 
@@ -10,7 +11,7 @@ public interface IReportIngestionManager
     record IngestReportInput(
         Guid ReceptionId,
         string BrokerEndpoint,
-        IPacketProcessingManager.Result Interpreted
+        IPacketProcessingManager.Input Report
     );
 
     record IngestReportResult(
@@ -25,10 +26,17 @@ public interface IReportIngestionManager
         ImmutableArray<byte> PayloadHash
     );
 
-    enum IngestReportError
+    union IngestReportError(
+        IngestReportError.InvalidReport,
+        IngestReportError.UnknownRegion,
+        IngestReportError.ConcurrentCreation
+    )
     {
-        UnknownRegion,
-        ConcurrentCreation,
+        public record InvalidReport(ReportError Cause);
+
+        public record UnknownRegion;
+
+        public record ConcurrentCreation;
     }
 
     Task<Either<IngestReportError, IngestReportResult>> IngestReportAsync(

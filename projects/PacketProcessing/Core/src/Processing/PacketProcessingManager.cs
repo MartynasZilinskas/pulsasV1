@@ -12,6 +12,10 @@ public class PacketProcessingManager : IPacketProcessingManager
 {
     public Either<ReportError, IPacketProcessingManager.Result> Process(
         IPacketProcessingManager.Input input
+    ) => ProcessReport(input);
+
+    internal static Either<ReportError, IPacketProcessingManager.Result> ProcessReport(
+        IPacketProcessingManager.Input input
     )
     {
         return ObserverReportDecoder

@@ -1,3 +1,4 @@
+using Funcky;
 using Funcky.Monads;
 using Pulsas.MeshCore.Payloads.Adverts;
 
@@ -14,7 +15,14 @@ public abstract record PayloadInterpretation
 
     public record Advert(
         AdvertPayload Payload,
-        AdvertSignatureStatus Signature,
+        Either<AdvertSignatureError, Unit> SignatureValidation,
         Either<AdvertAppDataDecodeError, Option<AdvertAppData>> AppData
-    ) : PayloadInterpretation;
+    ) : PayloadInterpretation
+    {
+        public AdvertSignatureStatus Signature =>
+            SignatureValidation.Match(
+                left: _ => AdvertSignatureStatus.Invalid,
+                right: _ => AdvertSignatureStatus.Verified
+            );
+    }
 }

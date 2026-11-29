@@ -24,7 +24,6 @@ using Pulsas.PacketProcessing.Core.Chat;
 using Pulsas.PacketProcessing.Core.Ingestion;
 using Pulsas.PacketProcessing.Core.Nodes;
 using Pulsas.PacketProcessing.Core.Paths;
-using Pulsas.PacketProcessing.Core.Processing;
 using Pulsas.Persistence;
 using Pulsas.Persistence.Chat;
 using Pulsas.Persistence.Paths;
@@ -87,7 +86,6 @@ public partial class PathAssessmentIntegrationTests
             var settings = database.Options;
             var processor = new ReportQueueProcessor(
                 db,
-                new PacketProcessingManager(),
                 new ReportIngestionManager(db, SystemClock.Instance),
                 new AdvertNodeManager(db, SystemClock.Instance),
                 new GroupTextManager(db, [], SystemClock.Instance),
@@ -2601,7 +2599,6 @@ public partial class PathAssessmentIntegrationTests
     ) =>
         new(
             db,
-            new PacketProcessingManager(),
             new ReportIngestionManager(db, SystemClock.Instance),
             new AdvertNodeManager(db, SystemClock.Instance),
             new GroupTextManager(db, [], SystemClock.Instance),
