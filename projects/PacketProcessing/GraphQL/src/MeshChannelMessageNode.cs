@@ -1,5 +1,6 @@
 using System.Collections.Immutable;
 using HotChocolate.CostAnalysis.Types;
+using HotChocolate.Resolvers;
 using Pulsas.PacketProcessing.Contracts.Chat;
 using static Pulsas.PacketProcessing.GraphQL.ReceptionBrowserCursor;
 using static Pulsas.PacketProcessing.GraphQL.ReceptionQuery;
@@ -21,6 +22,7 @@ internal static partial class MeshChannelMessageNode
         [Parent(requires: nameof(MeshChannelMessage.Id))] MeshChannelMessage message,
         int? first,
         [GraphQLType(typeof(CursorType))] string? after,
+        IResolverContext context,
         MeshChannelReceptionsByPageDataLoader pages,
         ReceptionBrowserCursor cursors,
         CancellationToken cancellationToken
@@ -34,7 +36,8 @@ internal static partial class MeshChannelMessageNode
             message.Id,
             size + 1,
             position?.Time,
-            position?.Id
+            position?.Id,
+            context.IsSelected("totalCount")
         );
         var result = await pages.LoadRequiredAsync(page, cancellationToken);
         var edges = result
@@ -43,13 +46,13 @@ internal static partial class MeshChannelMessageNode
                 cursors.Encode(
                     new(collection, scope, reception.Id, Time: Format(reception.ArrivedAt))
                 ),
-                reception
+                new MeshPacketReception(reception)
             ))
             .ToImmutableArray();
         return new(
             edges,
             Page(result.Receptions.Length, size, edges.Select(edge => edge.Cursor)),
-            result.TotalCount
+            result.TotalCount.GetOrElse(0L)
         );
     }
 }

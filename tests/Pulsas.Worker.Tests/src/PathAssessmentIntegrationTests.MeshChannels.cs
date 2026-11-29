@@ -13,6 +13,7 @@ using Pulsas.Persistence;
 using Pulsas.Persistence.Chat;
 using Pulsas.Worker.ApiService.Configuration;
 using Xunit;
+using static Pulsas.PacketProcessing.Contracts.Chat.IMeshChannelReadManager;
 
 namespace Pulsas.Worker.Tests;
 
@@ -177,6 +178,7 @@ public partial class PathAssessmentIntegrationTests
             at.AddSeconds(10),
             token
         );
+        Guid otherPacket;
         await using (var evidence = database.CreateDbContext())
         {
             var sibling = await evidence
@@ -189,6 +191,10 @@ public partial class PathAssessmentIntegrationTests
             );
             Assert.Equal(original.ContentId, sibling.ContentId);
             Assert.Null(sibling.ChatMessageId);
+            otherPacket = await evidence
+                .MeshPacketReceptions.Where(row => row.Id == thirdReception)
+                .Select(row => row.PacketId!.Value)
+                .SingleAsync(token);
         }
 
         var commands = new TrafficReadInterceptor();
@@ -222,35 +228,81 @@ public partial class PathAssessmentIntegrationTests
         );
         Assert.DoesNotContain(batchedHistory, row => row.PageIndex == 2);
         var beforeReceptions = commands.Count;
-        var batchReceptions = await queryReads.ReadReceptionsAsync(
-            [
-                new(newestRow.Id, 1, null, null),
-                new(newestRow.Id, 2, Instant.FromDateTimeOffset(at.AddSeconds(2)), thirdReception),
-                new(directHistory[1].Message.Id, 2, null, null),
-            ],
-            token
-        );
-        Assert.Equal(1, commands.Count - beforeReceptions);
-        Assert.Equal(
+        var latest = new ReceptionPage(newestRow.Id, 1, null, null, false);
+        var seek = new ReceptionPage(
+            newestRow.Id,
+            2,
+            Instant.FromDateTimeOffset(at.AddSeconds(2)),
             thirdReception,
-            Assert.Single(batchReceptions.Where(row => row.PageIndex == 0)).Id
+            false
         );
+        var other = new ReceptionPage(directHistory[1].Message.Id, 2, null, null, false);
+        var batchReceptions = await queryReads.ReadReceptionsAsync([latest, seek, other], token);
+        Assert.Equal(1, commands.Count - beforeReceptions);
+        Assert.All(batchReceptions.Values, page => Assert.Null(page.TotalCount.ToNullable()));
+        Assert.Equal(thirdReception, Assert.Single(batchReceptions[latest].Receptions).Id);
         Assert.Equal(
             new[] { secondReception, firstReception },
-            batchReceptions.Where(row => row.PageIndex == 1).Select(row => row.Id)
+            batchReceptions[seek].Receptions.Select(row => row.Id)
         );
-        Assert.Equal(
-            olderReception,
-            Assert.Single(batchReceptions.Where(row => row.PageIndex == 2)).Id
-        );
+        Assert.Equal(olderReception, Assert.Single(batchReceptions[other].Receptions).Id);
+
+        var counted = latest with { IncludeTotalCount = true };
+        var countedSeek = seek with { IncludeTotalCount = true };
+        var orphan = new ReceptionPage(orphanId, 2, null, null, true);
         var beforeCounts = commands.Count;
-        var counts = await queryReads.ReadReceptionCountsAsync(
-            [newestRow.Id, directHistory[1].Message.Id],
+        // Commit an unlink after the page statement acquired its snapshot, before the count reads.
+        commands.BeforeRead = async (number, cancellationToken) =>
+        {
+            if (number == beforeCounts + 2)
+            {
+                await using var writer = database.CreateDbContext();
+                Assert.Equal(
+                    1,
+                    await writer
+                        .MeshPackets.Where(row => row.Id == otherPacket)
+                        .ExecuteUpdateAsync(
+                            setters => setters.SetProperty(row => row.ChatMessageId, (Guid?)null),
+                            cancellationToken
+                        )
+                );
+            }
+        };
+        var counts = await queryReads.ReadReceptionsAsync(
+            [counted, countedSeek, other, orphan],
             token
         );
-        Assert.Equal(1, commands.Count - beforeCounts);
-        Assert.Equal(3, counts.Single(row => row.MessageId == newestRow.Id).Count);
-        await using var gateway = BuildTrafficGateway(database, new TrafficReadInterceptor());
+        commands.BeforeRead = null;
+        Assert.Equal(2, commands.Count - beforeCounts);
+        Assert.Equal(thirdReception, Assert.Single(counts[counted].Receptions).Id);
+        Assert.Equal(3L, counts[counted].TotalCount.ToNullable());
+        Assert.Equal(3L, counts[countedSeek].TotalCount.ToNullable());
+        Assert.Empty(counts[orphan].Receptions);
+        Assert.Equal(0L, counts[orphan].TotalCount.ToNullable());
+        Assert.Null(counts[other].TotalCount.ToNullable());
+        var fresh = (await queryReads.ReadReceptionsAsync([counted], token))[counted];
+        Assert.Equal(secondReception, Assert.Single(fresh.Receptions).Id);
+        Assert.Equal(2L, fresh.TotalCount.ToNullable());
+
+        // Restore the fixture for the existing GraphQL, visibility, and tie-break checks below.
+        await using (var writer = database.CreateDbContext())
+        {
+            Assert.Equal(
+                1,
+                await writer
+                    .MeshPackets.Where(row => row.Id == otherPacket)
+                    .ExecuteUpdateAsync(
+                        setters => setters.SetProperty(row => row.ChatMessageId, newestRow.Id),
+                        token
+                    )
+            );
+        }
+
+        var sql = new System.Collections.Concurrent.ConcurrentQueue<string>();
+        await using var gateway = BuildTrafficGateway(
+            database,
+            new TrafficReadInterceptor(command => sql.Enqueue(command.CommandText))
+        );
         gateway.Urls.Add("http://127.0.0.1:0");
         await gateway.StartAsync(token);
         using var client = new HttpClient(new HttpClientHandler { UseProxy = false })
@@ -438,6 +490,33 @@ public partial class PathAssessmentIntegrationTests
         Assert.Equal(3, exhaustedReceptions.GetProperty("totalCount").GetInt64());
         Assert.Equal(0, exhaustedReceptions.GetProperty("edges").GetArrayLength());
 
+        sql.Clear();
+        var uncounted = await PostChannelQueryAsync(
+            client,
+            """
+            query($id: ID!) { meshChannelById(id: $id) { ... on MeshChannel {
+              messages(first: 20) { edges { node {
+                receptions(first: 1) { edges { node { id observer { publicKey } } } }
+              } } }
+            } } }
+            """,
+            new { id = channelId },
+            token
+        );
+        Assert.Equal(
+            2,
+            uncounted
+                .GetProperty("meshChannelById")
+                .GetProperty("messages")
+                .GetProperty("edges")
+                .GetArrayLength()
+        );
+        Assert.DoesNotContain(sql, command =>
+            command.Contains("count(", StringComparison.OrdinalIgnoreCase)
+        );
+        Assert.Single(sql, command => command.Contains("UNION ALL", StringComparison.Ordinal));
+        Assert.Equal(3, sql.Count); // Channel lookup, message page, reception page; no hydration read.
+
         // Exercise the exact directory/history query shapes used by the Web hooks.
         var webData = await PostChannelQueryAsync(
             client,
@@ -524,8 +603,13 @@ public partial class PathAssessmentIntegrationTests
         Assert.Empty(await reads.ReadPublicMessagesByIdAsync([messageId], token));
         Assert.Empty(await reads.ReadLatestMessagesAsync([privateId], token));
         Assert.Empty(await reads.ReadMessagesAsync([new(privateId, 20, null, null)], token));
-        Assert.Empty(await reads.ReadReceptionsAsync([new(messageId, 20, null, null)], token));
-        Assert.Empty(await reads.ReadReceptionCountsAsync([messageId, Guid.NewGuid()], token));
+        var hiddenPages = await reads.ReadReceptionsAsync(
+            [new(messageId, 20, null, null, true)],
+            token
+        );
+        var hiddenPage = Assert.Single(hiddenPages).Value;
+        Assert.Empty(hiddenPage.Receptions);
+        Assert.Equal(0L, hiddenPage.TotalCount.ToNullable());
         await using (var visibility = database.CreateDbContext())
         {
             await visibility

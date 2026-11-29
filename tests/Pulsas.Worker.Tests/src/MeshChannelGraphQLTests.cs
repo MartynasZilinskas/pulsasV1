@@ -1,5 +1,7 @@
+using System.Collections.Concurrent;
 using System.Collections.Immutable;
 using System.Text.Json;
+using Funcky.Monads;
 using HotChocolate.Execution;
 using HotChocolate.Transport.Formatters;
 using Microsoft.AspNetCore.Builder;
@@ -8,7 +10,6 @@ using Microsoft.Extensions.DependencyInjection;
 using NodaTime;
 using Pulsas.Gateway.ApiService;
 using Pulsas.PacketProcessing.Contracts.Chat;
-using Pulsas.PacketProcessing.Contracts.Paths;
 using Xunit;
 using static Pulsas.PacketProcessing.Contracts.Chat.IMeshChannelReadManager;
 using static Pulsas.PacketProcessing.Contracts.Paths.IReceptionReadManager;
@@ -111,7 +112,7 @@ public class MeshChannelGraphQLTests
     }
 
     [Fact]
-    public async Task Reception_pages_batch_across_messages_and_preserve_totals_and_cursor_scope()
+    public async Task Reception_pages_preserve_totals_and_cursor_scope()
     {
         var first = Guid.NewGuid();
         var other = Guid.NewGuid();
@@ -129,15 +130,7 @@ public class MeshChannelGraphQLTests
             ],
             Receptions = [(first, newest, newestAt), (first, older, olderAt)],
         };
-        var receptionReads = new ReceptionReads
-        {
-            Receptions =
-            [
-                new(older, olderAt, null, null, null, null),
-                new(newest, newestAt, null, null, null, null),
-            ],
-        };
-        await using var app = Build(reads, receptionReads);
+        await using var app = Build(reads);
         var executor = await app
             .Services.GetRequiredService<IRequestExecutorProvider>()
             .GetExecutorAsync();
@@ -162,12 +155,12 @@ public class MeshChannelGraphQLTests
         var empty = Page(head, "b");
         Assert.Equal(0, empty.GetProperty("totalCount").GetInt64());
         Assert.Empty(empty.GetProperty("edges").EnumerateArray());
-        Assert.Equal(new[] { first, other }.Order(), Assert.Single(reads.ReceptionBatches).Order());
-        Assert.Equal(new[] { first, other }.Order(), Assert.Single(reads.CountBatches).Order());
+        var requested = reads.ReceptionRequests.ToArray();
         Assert.Equal(
-            new[] { newest, older }.Order(),
-            Assert.Single(receptionReads.Batches).Order()
+            new[] { first, other }.Order(),
+            requested.Select(page => page.MessageId).Order()
         );
+        Assert.All(requested, page => Assert.True(page.IncludeTotalCount));
 
         var after = headPage.GetProperty("pageInfo").GetProperty("endCursor").GetString();
         using var tail = await Execute(
@@ -185,7 +178,7 @@ public class MeshChannelGraphQLTests
         Assert.Equal(2, tailPage.GetProperty("totalCount").GetInt64());
         Assert.False(tailPage.GetProperty("pageInfo").GetProperty("hasNextPage").GetBoolean());
         Assert.Equal("INVALID_CURSOR", ErrorCode(tail));
-        Assert.Equal(first, Assert.Single(reads.ReceptionBatches[1]));
+        Assert.Equal(first, Assert.Single(reads.ReceptionRequests.Skip(2)).MessageId);
 
         after = tailPage.GetProperty("pageInfo").GetProperty("endCursor").GetString();
         using var exhausted = await Execute(
@@ -218,7 +211,7 @@ public class MeshChannelGraphQLTests
                 error.GetProperty("extensions").GetProperty("code").GetString()
             )
         );
-        Assert.Equal(3, reads.ReceptionBatches.Count);
+        Assert.Equal(4, reads.ReceptionRequests.Count);
 
         static JsonElement Page(JsonDocument result, string alias) =>
             result.RootElement.GetProperty("data").GetProperty(alias).GetProperty("receptions");
@@ -238,10 +231,55 @@ public class MeshChannelGraphQLTests
                 .GetString();
     }
 
-    private static WebApplication Build(
-        MeshChannelReads reads,
-        ReceptionReads? receptionReads = null
-    ) => GatewayApplication.Build(new() { EnvironmentName = "Development" }, builder =>
+    [Fact]
+    public async Task Reception_count_selection_respects_aliases_fragments_and_directives()
+    {
+        var id = Guid.NewGuid();
+        var reception = Guid.NewGuid();
+        var at = Instant.FromUnixTimeSeconds(100);
+        var reads = new MeshChannelReads
+        {
+            Messages = [new(id, Guid.NewGuid(), "message", null, at, Guid.NewGuid(), at, at)],
+            Receptions = [(id, reception, at)],
+        };
+        await using var app = Build(reads);
+        var executor = await app
+            .Services.GetRequiredService<IRequestExecutorProvider>()
+            .GetExecutorAsync();
+        using var result = await Execute(
+            executor,
+            """
+            query($id: ID!, $include: Boolean!, $skip: Boolean!) {
+              meshChannelMessageById(id: $id) { ... on MeshChannelMessage {
+                plain: receptions(first: 1) { edges { node { id } } }
+                counted: receptions(first: 1) { ...Count @include(if: $include) }
+                skipped: receptions(first: 1) { edges { node { id } } ...Count @skip(if: $skip) }
+              } }
+            }
+            fragment Count on MeshChannelMessageReceptionConnection { total: totalCount }
+            """,
+            new
+            {
+                id,
+                include = true,
+                skip = true,
+            }
+        );
+        Assert.False(
+            result.RootElement.TryGetProperty("errors", out _),
+            result.RootElement.ToString()
+        );
+        var message = result.RootElement.GetProperty("data").GetProperty("meshChannelMessageById");
+        Assert.Equal(1, message.GetProperty("counted").GetProperty("total").GetInt64());
+        Assert.False(message.GetProperty("skipped").TryGetProperty("total", out _));
+        Assert.Equal(
+            new[] { false, true },
+            reads.ReceptionRequests.Select(page => page.IncludeTotalCount).Order()
+        );
+    }
+
+    private static WebApplication Build(MeshChannelReads reads) =>
+        GatewayApplication.Build(new() { EnvironmentName = "Development" }, builder =>
         {
             builder.Configuration.Sources.Clear();
             builder.Configuration.AddInMemoryCollection(
@@ -252,9 +290,6 @@ public class MeshChannelGraphQLTests
                 }
             );
             builder.Services.AddSingleton<IMeshChannelReadManager>(reads);
-            builder.Services.AddSingleton<IReceptionReadManager>(
-                receptionReads ?? new ReceptionReads()
-            );
         });
 
     private static async Task<JsonDocument> Execute(
@@ -285,8 +320,7 @@ public class MeshChannelGraphQLTests
             Guid Id,
             Instant ArrivedAt
         )> Receptions { get; init; } = [];
-        public List<Guid[]> ReceptionBatches { get; } = [];
-        public List<Guid[]> CountBatches { get; } = [];
+        public ConcurrentQueue<ReceptionPage> ReceptionRequests { get; } = new();
 
         public Task<ImmutableArray<ChannelRow>> ReadChannelsAsync(
             int limit,
@@ -323,17 +357,21 @@ public class MeshChannelGraphQLTests
             CancellationToken cancellationToken
         ) => Task.FromResult(ImmutableArray<MessagePageRow>.Empty);
 
-        public Task<ImmutableArray<ReceptionPageSliceRow>> ReadReceptionsAsync(
+        public Task<Dictionary<ReceptionPage, ReceptionPageResult>> ReadReceptionsAsync(
             IReadOnlyList<ReceptionPage> pages,
             CancellationToken cancellationToken
         )
         {
-            ReceptionBatches.Add(pages.Select(page => page.MessageId).ToArray());
+            foreach (var page in pages)
+            {
+                ReceptionRequests.Enqueue(page);
+            }
             return Task.FromResult(
-                pages
-                    .SelectMany(
-                        (page, index) =>
-                            Receptions
+                pages.ToDictionary(
+                    page => page,
+                    page => new ReceptionPageResult(
+                        [
+                            .. Receptions
                                 .Where(row =>
                                     row.MessageId == page.MessageId
                                     && (
@@ -342,52 +380,23 @@ public class MeshChannelGraphQLTests
                                     )
                                 )
                                 .Take(page.Limit)
-                                .Select(row => new ReceptionPageSliceRow(
-                                    index,
+                                .Select(row => new ReadReceptionResult(
                                     row.Id,
-                                    row.ArrivedAt
-                                ))
+                                    row.ArrivedAt,
+                                    null,
+                                    null,
+                                    null,
+                                    null
+                                )),
+                        ],
+                        page.IncludeTotalCount
+                            ? Option.Some(
+                                Receptions.LongCount(row => row.MessageId == page.MessageId)
+                            )
+                            : Option<long>.None
                     )
-                    .ToImmutableArray()
+                )
             );
         }
-
-        public Task<ImmutableArray<ReceptionCountRow>> ReadReceptionCountsAsync(
-            IReadOnlyList<Guid> messageIds,
-            CancellationToken cancellationToken
-        )
-        {
-            CountBatches.Add([.. messageIds]);
-            return Task.FromResult(
-                Receptions
-                    .Where(row => messageIds.Contains(row.MessageId))
-                    .GroupBy(row => row.MessageId)
-                    .Select(rows => new ReceptionCountRow(rows.Key, rows.LongCount()))
-                    .ToImmutableArray()
-            );
-        }
-    }
-
-    private class ReceptionReads : IReceptionReadManager
-    {
-        public ImmutableArray<ReadReceptionResult> Receptions { get; init; } = [];
-        public List<Guid[]> Batches { get; } = [];
-
-        public Task<ImmutableArray<ReadReceptionResult>> ReadReceptionsByIdAsync(
-            IReadOnlyList<Guid> ids,
-            CancellationToken cancellationToken
-        )
-        {
-            Batches.Add([.. ids]);
-            return Task.FromResult(
-                Receptions.Where(row => ids.Contains(row.Id)).ToImmutableArray()
-            );
-        }
-
-        public Task<Funcky.Monads.Either<
-            IReceptionReadManager.ReadPathAssessmentError,
-            Funcky.Monads.Option<IReceptionReadManager.ReadPathAssessmentResult>
-        >> ReadPathAssessmentAsync(Guid receptionId, CancellationToken cancellationToken) =>
-            throw new NotSupportedException();
     }
 }

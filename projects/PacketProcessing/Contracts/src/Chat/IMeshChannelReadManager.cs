@@ -1,5 +1,7 @@
 using System.Collections.Immutable;
+using Funcky.Monads;
 using NodaTime;
+using static Pulsas.PacketProcessing.Contracts.Paths.IReceptionReadManager;
 
 namespace Pulsas.PacketProcessing.Contracts.Chat;
 
@@ -26,12 +28,8 @@ public interface IMeshChannelReadManager
         IReadOnlyList<MessagePage> pages,
         CancellationToken cancellationToken
     );
-    Task<ImmutableArray<ReceptionPageSliceRow>> ReadReceptionsAsync(
+    Task<Dictionary<ReceptionPage, ReceptionPageResult>> ReadReceptionsAsync(
         IReadOnlyList<ReceptionPage> pages,
-        CancellationToken cancellationToken
-    );
-    Task<ImmutableArray<ReceptionCountRow>> ReadReceptionCountsAsync(
-        IReadOnlyList<Guid> messageIds,
         CancellationToken cancellationToken
     );
 
@@ -52,9 +50,16 @@ public interface IMeshChannelReadManager
 
     public record MessagePageRow(int PageIndex, MessageRow Message);
 
-    public record ReceptionPage(Guid MessageId, int Limit, Instant? AfterTime, Guid? AfterId);
+    public record ReceptionPage(
+        Guid MessageId,
+        int Limit,
+        Instant? AfterTime,
+        Guid? AfterId,
+        bool IncludeTotalCount
+    );
 
-    public record ReceptionPageSliceRow(int PageIndex, Guid Id, Instant ArrivedAt);
-
-    public record ReceptionCountRow(Guid MessageId, long Count);
+    public record ReceptionPageResult(
+        ImmutableArray<ReadReceptionResult> Receptions,
+        Option<long> TotalCount
+    );
 }

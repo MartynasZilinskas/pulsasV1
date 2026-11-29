@@ -1,10 +1,17 @@
 using System.Collections.Immutable;
+using System.Data;
+using System.Linq.Expressions;
+using Funcky.Monads;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Query;
 using NodaTime;
 using Pulsas.PacketProcessing.Contracts.Chat;
+using Pulsas.PacketProcessing.Core.Paths;
 using Pulsas.Persistence;
 using Pulsas.Persistence.Chat;
+using Pulsas.Persistence.Receptions;
 using static Pulsas.PacketProcessing.Contracts.Chat.IMeshChannelReadManager;
+using static Pulsas.PacketProcessing.Contracts.Paths.IReceptionReadManager;
 
 namespace Pulsas.PacketProcessing.Core.Chat;
 
@@ -205,33 +212,45 @@ public class MeshChannelReadManager(IDbContextFactory<TrackingDbContext> dbFacto
             );
     }
 
-    public async Task<ImmutableArray<ReceptionPageSliceRow>> ReadReceptionsAsync(
+    public async Task<Dictionary<ReceptionPage, ReceptionPageResult>> ReadReceptionsAsync(
         IReadOnlyList<ReceptionPage> pages,
         CancellationToken cancellationToken
     )
     {
-        await using var db = await dbFactory.CreateDbContextAsync(cancellationToken);
         if (pages.Count == 0)
         {
-            return [];
+            return new();
         }
-        var branches = pages
+
+        var requests = pages.Distinct().ToArray();
+        var countedIds = requests
+            .Where(page => page.IncludeTotalCount)
+            .Select(page => page.MessageId)
+            .Distinct()
+            .ToArray();
+        await using var db = await dbFactory.CreateDbContextAsync(cancellationToken);
+        // Both statements must see the same packet links, receptions, and channel visibility.
+        await using var transaction =
+            countedIds.Length > 0
+                ? await db.Database.BeginTransactionAsync(
+                    IsolationLevel.RepeatableRead,
+                    cancellationToken
+                )
+                : null;
+        var linked = db
+            .MeshPacketReceptions.AsNoTracking()
+            .Where(reception =>
+                reception.PacketId != null
+                && reception.Packet!.ChatMessageId != null
+                && reception.Packet.ChatMessage!.Channel.Public
+            );
+        var branches = requests
             .Select(
                 (page, pageIndex) =>
                 {
-                    var linked = db
-                        .MeshPacketReceptions.AsNoTracking()
-                        .Where(reception =>
-                            reception.PacketId != null
-                            && db.ChatMessages.Any(message =>
-                                message.Id == page.MessageId && message.Channel.Public
-                            )
-                            && db.MeshPackets.Any(packet =>
-                                packet.Id == reception.PacketId
-                                && packet.ChatMessageId == page.MessageId
-                            )
-                        );
-                    var query = linked;
+                    var query = linked.Where(reception =>
+                        reception.Packet!.ChatMessageId == page.MessageId
+                    );
                     if (page.AfterTime is { } time && page.AfterId is { } id)
                     {
                         query = query.Where(reception =>
@@ -243,51 +262,81 @@ public class MeshChannelReadManager(IDbContextFactory<TrackingDbContext> dbFacto
                         .OrderByDescending(reception => reception.ArrivedAt)
                         .ThenByDescending(reception => reception.Id)
                         .Take(page.Limit)
-                        .Select(reception => new
-                        {
-                            PageIndex = pageIndex,
-                            reception.Id,
-                            reception.ArrivedAt,
-                        });
+                        .Select(reception => new { PageIndex = pageIndex, reception.Id });
                 }
             )
             .ToArray();
+        // Project nodes after each branch has applied its own seek and limit, in the same SQL statement.
         var rows = await branches
             .Aggregate((left, right) => left.Concat(right))
-            .OrderBy(row => row.PageIndex)
-            .ThenByDescending(row => row.ArrivedAt)
-            .ThenByDescending(row => row.Id)
+            .Join(
+                db.MeshPacketReceptions.AsNoTracking(),
+                row => row.Id,
+                reception => reception.Id,
+                (row, reception) =>
+                    new ReceptionPageMatch { PageIndex = row.PageIndex, Reception = reception }
+            )
+            .OrderBy(match => match.PageIndex)
+            .ThenByDescending(match => match.Reception.ArrivedAt)
+            .ThenByDescending(match => match.Reception.Id)
+            .Select(ProjectReceptionPageNode())
             .ToArrayAsync(cancellationToken);
-        return
-        [
-            .. rows.Select(row => new ReceptionPageSliceRow(row.PageIndex, row.Id, row.ArrivedAt)),
-        ];
+
+        var totals = transaction is null
+            ? []
+            : await linked
+                .Where(reception => countedIds.Contains(reception.Packet!.ChatMessageId!.Value))
+                .GroupBy(reception => reception.Packet!.ChatMessageId!.Value)
+                .Select(group => new { MessageId = group.Key, Count = group.LongCount() })
+                .ToArrayAsync(cancellationToken);
+        if (transaction is not null)
+        {
+            await transaction.CommitAsync(cancellationToken);
+        }
+
+        var rowsByPage = rows.ToLookup(row => row.PageIndex, row => row.Reception);
+        var totalsByMessage = totals.ToDictionary(row => row.MessageId, row => row.Count);
+        return requests
+            .Select((page, index) => (page, index))
+            .ToDictionary(
+                item => item.page,
+                item => new ReceptionPageResult(
+                    [.. rowsByPage[item.index]],
+                    item.page.IncludeTotalCount
+                        ? Option.Some(totalsByMessage.GetValueOrDefault(item.page.MessageId))
+                        : Option<long>.None
+                )
+            );
     }
 
-    public async Task<ImmutableArray<ReceptionCountRow>> ReadReceptionCountsAsync(
-        IReadOnlyList<Guid> messageIds,
-        CancellationToken cancellationToken
-    )
+    private static Expression<
+        Func<ReceptionPageMatch, ReceptionPageNode>
+    > ProjectReceptionPageNode()
     {
-        await using var db = await dbFactory.CreateDbContextAsync(cancellationToken);
-        var ids = messageIds.Distinct().ToArray();
-        return
-        [
-            .. await db
-                .ChatMessages.AsNoTracking()
-                .Where(message => ids.Contains(message.Id) && message.Channel.Public)
-                .Select(message => new ReceptionCountRow(
-                    message.Id,
-                    db.MeshPackets.Where(packet => packet.ChatMessageId == message.Id)
-                        .Join(
-                            db.MeshPacketReceptions,
-                            packet => packet.Id,
-                            reception => reception.PacketId,
-                            (_, _) => 1L
-                        )
-                        .LongCount()
-                ))
-                .ToArrayAsync(cancellationToken),
-        ];
+        // Keep the shared projection's client-side conversions in EF's final selector.
+        Expression<Func<ReceptionPageMatch, MeshPacketReception>> source = match => match.Reception;
+        var match = source.Parameters[0];
+        var projection = ReceptionReadManager.Reception;
+        var node = ReplacingExpressionVisitor.Replace(
+            projection.Parameters[0],
+            source.Body,
+            projection.Body
+        );
+        Expression<Func<int, ReadReceptionResult, ReceptionPageNode>> result = (index, reception) =>
+            new(index, reception);
+        var body = ReplacingExpressionVisitor.Replace(
+            result.Parameters,
+            [Expression.Property(match, nameof(ReceptionPageMatch.PageIndex)), node],
+            result.Body
+        );
+        return Expression.Lambda<Func<ReceptionPageMatch, ReceptionPageNode>>(body, match);
     }
+
+    private record ReceptionPageMatch
+    {
+        public required int PageIndex { get; init; }
+        public required MeshPacketReception Reception { get; init; }
+    }
+
+    private record ReceptionPageNode(int PageIndex, ReadReceptionResult Reception);
 }
