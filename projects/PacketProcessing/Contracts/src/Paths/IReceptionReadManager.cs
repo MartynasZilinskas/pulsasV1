@@ -1,4 +1,5 @@
 using System.Collections.Immutable;
+using System.Text.Json;
 using Funcky.Monads;
 using NodaTime;
 
@@ -11,14 +12,23 @@ public interface IReceptionReadManager
         CancellationToken cancellationToken
     );
 
-    Task<Either<ReadPathAssessmentError, Option<ReadPathAssessmentResult>>> ReadPathAssessmentAsync(
-        Guid receptionId,
+    Task<Dictionary<Guid, ReadPathAssessmentOutcome>> ReadPathAssessmentsAsync(
+        IReadOnlyList<Guid> receptionIds,
         CancellationToken cancellationToken
     );
 
-    public enum ReadPathAssessmentError
+    public record ReadPathAssessmentOutcome(
+        Either<ReadPathAssessmentError, ReadPathAssessmentResult> Result
+    );
+
+    union ReadPathAssessmentError(
+        ReadPathAssessmentError.SnapshotTooLarge,
+        ReadPathAssessmentError.InvalidSnapshot
+    )
     {
-        SnapshotTooLarge,
+        public record SnapshotTooLarge;
+
+        public record InvalidSnapshot(JsonException Cause);
     }
 
     public record ReadReceptionResult(

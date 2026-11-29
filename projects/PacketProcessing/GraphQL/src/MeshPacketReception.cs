@@ -1,7 +1,5 @@
-using Funcky.Monads;
 using HotChocolate.CostAnalysis.Types;
 using NodaTime;
-using Pulsas.PacketProcessing.Contracts.Paths;
 using static Pulsas.PacketProcessing.Contracts.Paths.IReceptionReadManager;
 using static Pulsas.PacketProcessing.GraphQL.ReceptionBrowserCursor;
 
@@ -33,18 +31,32 @@ public class MeshPacketReception(ReadReceptionResult row) : IMeshPacketReception
     [Cost(15000)]
     [GraphQLDescription("The stored point-in-time result, or null if no assessment was recorded.")]
     public async Task<ReceptionPathAssessment?> GetPathAssessmentAsync(
-        [Service] IReceptionReadManager reads,
+        [Service] PathAssessmentByReceptionIdDataLoader assessments,
         CancellationToken cancellationToken
     )
     {
-        var assessment = await reads.ReadPathAssessmentAsync(Id, cancellationToken);
-        return assessment.Match(
-            left: _ =>
-                throw Error(
-                    "PATH_ASSESSMENT_TOO_LARGE",
-                    "The stored path assessment exceeds the Gateway read limit."
+        // Load the whole guarded snapshot by ID; selection-specific loaders would split the cache.
+        var assessment = await assessments.LoadAsync(Id, cancellationToken);
+        return assessment?.Result.Match(
+            left: error =>
+                throw (
+                    error switch
+                    {
+                        ReadPathAssessmentError.SnapshotTooLarge => Error(
+                            "PATH_ASSESSMENT_TOO_LARGE",
+                            "The stored path assessment exceeds the Gateway read limit."
+                        ),
+                        ReadPathAssessmentError.InvalidSnapshot invalid =>
+                            new InvalidOperationException(
+                                "The stored path assessment could not be read.",
+                                invalid.Cause
+                            ),
+                        null => new InvalidOperationException(
+                            "Uninitialized path assessment read error."
+                        ),
+                    }
                 ),
-            right: result => result.Select(value => new ReceptionPathAssessment(value)).ToNullable()
+            right: result => new ReceptionPathAssessment(result)
         );
     }
 }

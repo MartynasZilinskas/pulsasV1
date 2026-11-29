@@ -1,7 +1,5 @@
-using System.Collections.Immutable;
 using HotChocolate.CostAnalysis.Types;
 using static Pulsas.PacketProcessing.Contracts.Paths.IMeshPacketPayloadReadManager;
-using static Pulsas.PacketProcessing.GraphQL.ReceptionQuery;
 
 namespace Pulsas.PacketProcessing.GraphQL;
 
@@ -30,22 +28,21 @@ internal static partial class MeshPacketPayloadNode
     {
         const string collection = "meshPacketsByPayload";
         var scope = payload.Id.ToString("D");
-        var size = PageSize(first);
+        var page = new ForwardPage(first);
         var rows = await pages.LoadRequiredAsync(
             new PacketPage(
                 payload.Id,
-                size + 1,
+                page.LookaheadLimit,
                 after is null ? null : cursors.Decode(after, collection, scope).Id
             ),
             cancellationToken
         );
-        var edges = rows.Take(size)
-            .Select(packet => new MeshPacketEdge(
-                cursors.Encode(new(collection, scope, packet.Id)),
-                MeshPacket.FromStored(packet)
-            ))
-            .ToImmutableArray();
-        return new(edges, Page(rows.Length, size, edges.Select(edge => edge.Cursor)));
+        var (edges, pageInfo) = page.Build(
+            rows,
+            packet => cursors.Encode(new(collection, scope, packet.Id)),
+            (cursor, packet) => new MeshPacketEdge(cursor, MeshPacket.FromStored(packet))
+        );
+        return new(edges, pageInfo);
     }
 
     [Cost(MeshPacketPayload.ReadCost)]

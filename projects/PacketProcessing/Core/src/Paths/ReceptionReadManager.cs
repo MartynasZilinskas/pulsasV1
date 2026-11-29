@@ -253,60 +253,70 @@ public class ReceptionReadManager(IDbContextFactory<TrackingDbContext> dbFactory
         ];
     }
 
-    public async Task<
-        Either<ReadPathAssessmentError, Option<ReadPathAssessmentResult>>
-    > ReadPathAssessmentAsync(Guid receptionId, CancellationToken cancellationToken)
+    public async Task<Dictionary<Guid, ReadPathAssessmentOutcome>> ReadPathAssessmentsAsync(
+        IReadOnlyList<Guid> receptionIds,
+        CancellationToken cancellationToken
+    )
     {
         await using var db = await dbFactory.CreateDbContextAsync(cancellationToken);
+        var keys = receptionIds.ToArray();
         // Bound the JSONB transfer without treating an oversized row as missing.
-        var stored = await db
-            .ReceptionPathAssessments.Where(row => row.ReceptionId == receptionId)
+        return await db
+            .ReceptionPathAssessments.Where(row => keys.Contains(row.ReceptionId))
             .Select(row => new
             {
+                row.ReceptionId,
                 row.AssessedAt,
                 row.PolicyVersion,
                 Result = AssessmentSnapshotText.FromJsonb(row.Result),
             })
             .Select(row => new StoredAssessment(
+                row.ReceptionId,
                 row.AssessedAt,
                 row.PolicyVersion,
                 AssessmentSnapshotText.ByteLength(row.Result) <= MaximumAssessmentBytes
                     ? row.Result
                     : null
             ))
-            .SingleOrDefaultAsync(cancellationToken);
-        return Option
-            .FromNullable(stored)
-            .Match(
-                none: () =>
-                    Either<ReadPathAssessmentError, Option<ReadPathAssessmentResult>>.Right(
-                        Option<ReadPathAssessmentResult>.None
-                    ),
-                some: ReadAssessment
-            );
+            .ToDictionaryAsync(row => row.ReceptionId, ReadAssessment, cancellationToken);
     }
 
-    private static Either<ReadPathAssessmentError, Option<ReadPathAssessmentResult>> ReadAssessment(
-        StoredAssessment stored
-    )
+    private static ReadPathAssessmentOutcome ReadAssessment(StoredAssessment stored)
     {
         if (stored.Result is not { } json)
         {
-            return Either<ReadPathAssessmentError, Option<ReadPathAssessmentResult>>.Left(
-                ReadPathAssessmentError.SnapshotTooLarge
+            return new(
+                Either<ReadPathAssessmentError, ReadPathAssessmentResult>.Left(
+                    new ReadPathAssessmentError.SnapshotTooLarge()
+                )
             );
         }
 
-        var assessment = JsonSerializer.Deserialize<PathAssessmentResult>(
-            json,
-            AssessmentReadOptions
-        ) ?? throw new InvalidOperationException("The stored assessment has no result.");
-        return Either<ReadPathAssessmentError, Option<ReadPathAssessmentResult>>.Right(
-            Option.Some(
+        try
+        {
+            var assessment = JsonSerializer.Deserialize<PathAssessmentResult>(
+                json,
+                AssessmentReadOptions
+            ) ?? throw new JsonException("The stored assessment has no result.");
+            return new(
                 new ReadPathAssessmentResult(stored.AssessedAt, stored.PolicyVersion, assessment)
-            )
-        );
+            );
+        }
+        catch (JsonException error)
+        {
+            // A bad snapshot fails its field, not every reception in the same batch.
+            return new(
+                Either<ReadPathAssessmentError, ReadPathAssessmentResult>.Left(
+                    new ReadPathAssessmentError.InvalidSnapshot(error)
+                )
+            );
+        }
     }
 
-    private record StoredAssessment(Instant AssessedAt, string PolicyVersion, string? Result);
+    private record StoredAssessment(
+        Guid ReceptionId,
+        Instant AssessedAt,
+        string PolicyVersion,
+        string? Result
+    );
 }

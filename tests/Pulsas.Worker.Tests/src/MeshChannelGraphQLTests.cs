@@ -142,7 +142,8 @@ public class MeshChannelGraphQLTests
             fragment Evidence on MeshChannelMessageByIdResult {
               ... on MeshChannelMessage {
                 receptions(first: 1, after: $after) {
-                  totalCount edges { node { id } } pageInfo { hasNextPage endCursor }
+                  totalCount edges { cursor node { id } }
+                  pageInfo { hasNextPage hasPreviousPage startCursor endCursor }
                 }
               }
             }
@@ -152,6 +153,7 @@ public class MeshChannelGraphQLTests
         Assert.Equal(2, headPage.GetProperty("totalCount").GetInt64());
         Assert.Equal(newest, ReceptionId(headPage));
         Assert.True(headPage.GetProperty("pageInfo").GetProperty("hasNextPage").GetBoolean());
+        AssertPageCursors(headPage);
         var empty = Page(head, "b");
         Assert.Equal(0, empty.GetProperty("totalCount").GetInt64());
         Assert.Empty(empty.GetProperty("edges").EnumerateArray());
@@ -177,6 +179,7 @@ public class MeshChannelGraphQLTests
         Assert.Equal(older, ReceptionId(tailPage));
         Assert.Equal(2, tailPage.GetProperty("totalCount").GetInt64());
         Assert.False(tailPage.GetProperty("pageInfo").GetProperty("hasNextPage").GetBoolean());
+        AssertPageCursors(tailPage);
         Assert.Equal("INVALID_CURSOR", ErrorCode(tail));
         Assert.Equal(first, Assert.Single(reads.ReceptionRequests.Skip(2)).MessageId);
 
@@ -194,6 +197,11 @@ public class MeshChannelGraphQLTests
         var exhaustedPage = Page(exhausted, "a");
         Assert.Equal(2, exhaustedPage.GetProperty("totalCount").GetInt64());
         Assert.Empty(exhaustedPage.GetProperty("edges").EnumerateArray());
+        var exhaustedInfo = exhaustedPage.GetProperty("pageInfo");
+        Assert.False(exhaustedInfo.GetProperty("hasNextPage").GetBoolean());
+        Assert.False(exhaustedInfo.GetProperty("hasPreviousPage").GetBoolean());
+        Assert.Equal(JsonValueKind.Null, exhaustedInfo.GetProperty("startCursor").ValueKind);
+        Assert.Equal(JsonValueKind.Null, exhaustedInfo.GetProperty("endCursor").ValueKind);
 
         using var invalid = await Execute(
             executor,
@@ -222,6 +230,19 @@ public class MeshChannelGraphQLTests
                 .GetProperty("node")
                 .GetProperty("id")
                 .GetGuid();
+
+        static void AssertPageCursors(JsonElement page)
+        {
+            var cursor = Assert
+                .Single(page.GetProperty("edges").EnumerateArray())
+                .GetProperty("cursor")
+                .GetString();
+            Assert.False(string.IsNullOrEmpty(cursor));
+            var info = page.GetProperty("pageInfo");
+            Assert.False(info.GetProperty("hasPreviousPage").GetBoolean());
+            Assert.Equal(cursor, info.GetProperty("startCursor").GetString());
+            Assert.Equal(cursor, info.GetProperty("endCursor").GetString());
+        }
 
         static string? ErrorCode(JsonDocument result) =>
             Assert

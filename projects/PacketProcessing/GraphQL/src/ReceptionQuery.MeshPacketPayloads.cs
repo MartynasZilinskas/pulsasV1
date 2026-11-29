@@ -1,4 +1,3 @@
-using System.Collections.Immutable;
 using HotChocolate.CostAnalysis.Types;
 using Pulsas.PacketProcessing.Contracts.Paths;
 using static Pulsas.PacketProcessing.GraphQL.ReceptionBrowserCursor;
@@ -28,19 +27,18 @@ public partial class ReceptionQuery
     {
         const string collection = "meshPacketPayloads";
         const string scope = "";
-        var size = PageSize(first);
+        var page = new ForwardPage(first);
         var rows = await reads.ReadPayloadsAsync(
-            size + 1,
+            page.LookaheadLimit,
             PositionOf(after, collection, scope, cursors),
             cancellationToken
         );
-        var edges = rows.Take(size)
-            .Select(row => new MeshPacketPayloadEdge(
-                cursors.Encode(new(collection, scope, row.Id, Time: Format(row.FirstArrivedAt))),
-                new(row)
-            ))
-            .ToImmutableArray();
-        return new(edges, Page(rows.Length, size, edges.Select(edge => edge.Cursor)));
+        var (edges, pageInfo) = page.Build(
+            rows,
+            row => cursors.Encode(new(collection, scope, row.Id, Time: Format(row.FirstArrivedAt))),
+            (cursor, row) => new MeshPacketPayloadEdge(cursor, new(row))
+        );
+        return new(edges, pageInfo);
     }
 
     [Cost(MeshPacketPayload.ReadCost)]

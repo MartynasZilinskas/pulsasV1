@@ -504,7 +504,7 @@ public class ReceptionGraphQLTests
     {
         var reads = new ReceptionReads
         {
-            AssessmentError = Option.Some(ReadPathAssessmentError.SnapshotTooLarge),
+            AssessmentError = new(new ReadPathAssessmentError.SnapshotTooLarge()),
         };
         await using var app = Build(Environments.Development, true, reads);
         var executor = await GetExecutorAsync(app, CancellationToken.None);
@@ -558,17 +558,23 @@ public class ReceptionGraphQLTests
     }
 
     [Fact]
-    public async Task Excessive_aliased_assessment_reads_are_rejected_before_database_access()
+    public async Task Assessment_aliases_with_different_selections_share_one_load()
     {
-        var reads = new ReceptionReads();
+        var reads = new ReceptionReads
+        {
+            Assessment = new(
+                At,
+                "test-policy",
+                new(PathAssessmentKind.FloodHistory, PathAssessmentStatus.Resolved, [])
+            ),
+        };
         await using var app = Build(Environments.Development, true, reads);
         var executor = await GetExecutorAsync(app, CancellationToken.None);
         const string query = """
             query ($id: ID!) {
               meshPacketReceptionById(id: $id) { ... on MeshPacketReception {
                 a: pathAssessment { status }
-                b: pathAssessment { status }
-                c: pathAssessment { status }
+                b: pathAssessment { policyVersion }
               } }
             }
             """;
@@ -578,9 +584,51 @@ public class ReceptionGraphQLTests
             ReceptionId.ToString(),
             CancellationToken.None
         );
-        Assert.True(result.RootElement.TryGetProperty("errors", out _));
+        var reception = Reception(result);
+        Assert.Equal("RESOLVED", reception.GetProperty("a").GetProperty("status").GetString());
+        Assert.Equal(
+            "test-policy",
+            reception.GetProperty("b").GetProperty("policyVersion").GetString()
+        );
+        Assert.Equal(1, reads.AssessmentReads);
+    }
+
+    [Theory]
+    [InlineData(
+        """
+            query ($id: ID!) {
+              meshPacketReceptionById(id: $id) { ... on MeshPacketReception {
+                a: pathAssessment { status }
+                b: pathAssessment { status }
+                c: pathAssessment { status }
+              } }
+            }
+            """,
+        true
+    )]
+    [InlineData(
+        "{ meshPacketReceptions(first: 3) { edges { node { pathAssessment { status } } } } }",
+        false
+    )]
+    public async Task Excessive_assessment_reads_are_rejected_before_database_access(
+        string query,
+        bool usesId
+    )
+    {
+        var reads = new ReceptionReads();
+        var browser = new HistogramReads();
+        await using var app = Build(Environments.Development, true, reads, browser);
+        var executor = await GetExecutorAsync(app, CancellationToken.None);
+        using var result = await ExecuteAsync(
+            executor,
+            query,
+            usesId ? ReceptionId.ToString() : null,
+            CancellationToken.None
+        );
+        Assert.Equal("HC0047", ErrorCode(result));
         Assert.Equal(0, reads.ReceivedLookups);
         Assert.Equal(0, reads.AssessmentReads);
+        Assert.Equal(0, browser.Calls);
     }
 
     [Fact]
@@ -985,7 +1033,7 @@ public class ReceptionGraphQLTests
         public ReadPathAssessmentResult? Assessment { get; set; }
         public ReceptionReadDetails? Details { get; init; }
         public bool Fail { get; init; }
-        public Option<ReadPathAssessmentError> AssessmentError { get; init; }
+        public ReadPathAssessmentError? AssessmentError { get; init; }
 
         public Task<ImmutableArray<ReadReceptionResult>> ReadReceptionsByIdAsync(
             IReadOnlyList<Guid> ids,
@@ -1004,20 +1052,28 @@ public class ReceptionGraphQLTests
             );
         }
 
-        public Task<
-            Either<ReadPathAssessmentError, Option<ReadPathAssessmentResult>>
-        > ReadPathAssessmentAsync(Guid receptionId, CancellationToken cancellationToken)
+        public Task<Dictionary<Guid, ReadPathAssessmentOutcome>> ReadPathAssessmentsAsync(
+            IReadOnlyList<Guid> ids,
+            CancellationToken cancellationToken
+        )
         {
             AssessmentReads++;
-            return Task.FromResult(
-                AssessmentError.Match(
-                    none: () =>
-                        Either<ReadPathAssessmentError, Option<ReadPathAssessmentResult>>.Right(
-                            Option.FromNullable(Assessment)
-                        ),
-                    some: Either<ReadPathAssessmentError, Option<ReadPathAssessmentResult>>.Left
-                )
-            );
+            Dictionary<Guid, ReadPathAssessmentOutcome> results = [];
+            if (ids.Contains(ReceptionId))
+            {
+                if (AssessmentError is { } error)
+                {
+                    results.Add(
+                        ReceptionId,
+                        new(Either<ReadPathAssessmentError, ReadPathAssessmentResult>.Left(error))
+                    );
+                }
+                else if (Assessment is { } assessment)
+                {
+                    results.Add(ReceptionId, new(assessment));
+                }
+            }
+            return Task.FromResult(results);
         }
     }
 }

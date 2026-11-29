@@ -1,4 +1,3 @@
-using System.Collections.Immutable;
 using HotChocolate.CostAnalysis.Types;
 using Pulsas.PacketProcessing.Contracts.Chat;
 
@@ -23,16 +22,15 @@ public partial class ReceptionQuery
     )
     {
         const string collection = "meshChannels";
-        var size = PageSize(first);
+        var page = new ForwardPage(first);
         Guid? afterId = after is null ? null : cursors.Decode(after, collection, "").Id;
-        var rows = await reads.ReadChannelsAsync(size + 1, afterId, cancellationToken);
-        var edges = rows.Take(size)
-            .Select(row => new MeshChannelEdge(
-                cursors.Encode(new(collection, "", row.Id)),
-                new(row)
-            ))
-            .ToImmutableArray();
-        return new(edges, Page(rows.Length, size, edges.Select(edge => edge.Cursor)));
+        var rows = await reads.ReadChannelsAsync(page.LookaheadLimit, afterId, cancellationToken);
+        var (edges, pageInfo) = page.Build(
+            rows,
+            row => cursors.Encode(new(collection, "", row.Id)),
+            (cursor, row) => new MeshChannelEdge(cursor, new(row))
+        );
+        return new(edges, pageInfo);
     }
 
     [Cost(10)]

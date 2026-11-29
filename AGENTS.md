@@ -59,6 +59,8 @@
   `Either<OperationSpecificError, Unit>` (inside `Task` when async), rather than
   success/status enums. Expected rejection or conflict is Left; successful
   no-op is Right. Return data or entities when callers genuinely need them.
+- Prefer native C# `union` types over abstract type hierarchies for operation
+  contracts with a closed set of variants, such as the error type in `Either`.
 - Use descriptive operation and contract names, such as `ProcessAdvertAsync`,
   `ProcessAdvertInput`, and `ProcessAdvertError`. Keep operation contracts in
   their owning interface; use `using static` for readable short contract names.

@@ -1,4 +1,3 @@
-using System.Collections.Immutable;
 using HotChocolate.CostAnalysis.Types;
 using HotChocolate.Resolvers;
 using Pulsas.PacketProcessing.Contracts.Chat;
@@ -30,29 +29,21 @@ internal static partial class MeshChannelMessageNode
     {
         const string collection = "meshChannelMessageReceptions";
         var scope = message.Id.ToString("D");
-        var size = PageSize(first);
+        var page = new ForwardPage(first);
         var position = PositionOf(after, collection, scope, cursors);
-        var page = new IMeshChannelReadManager.ReceptionPage(
+        var key = new IMeshChannelReadManager.ReceptionPage(
             message.Id,
-            size + 1,
+            page.LookaheadLimit,
             position?.Time,
             position?.Id,
             context.IsSelected("totalCount")
         );
-        var result = await pages.LoadRequiredAsync(page, cancellationToken);
-        var edges = result
-            .Receptions.Take(size)
-            .Select(reception => new MeshChannelMessageReceptionEdge(
-                cursors.Encode(
-                    new(collection, scope, reception.Id, Time: Format(reception.ArrivedAt))
-                ),
-                new MeshPacketReception(reception)
-            ))
-            .ToImmutableArray();
-        return new(
-            edges,
-            Page(result.Receptions.Length, size, edges.Select(edge => edge.Cursor)),
-            result.TotalCount.GetOrElse(0L)
+        var result = await pages.LoadRequiredAsync(key, cancellationToken);
+        var (edges, pageInfo) = page.Build(
+            result.Receptions,
+            row => cursors.Encode(new(collection, scope, row.Id, Time: Format(row.ArrivedAt))),
+            (cursor, row) => new MeshChannelMessageReceptionEdge(cursor, new(row))
         );
+        return new(edges, pageInfo, result.TotalCount.GetOrElse(0L));
     }
 }

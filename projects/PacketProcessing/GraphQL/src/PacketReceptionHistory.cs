@@ -1,4 +1,3 @@
-using System.Collections.Immutable;
 using static Pulsas.PacketProcessing.Contracts.Paths.IMeshPacketPayloadReadManager;
 using static Pulsas.PacketProcessing.GraphQL.ReceptionBrowserCursor;
 using static Pulsas.PacketProcessing.GraphQL.ReceptionQuery;
@@ -21,22 +20,21 @@ internal static class PacketReceptionHistory
             ? "meshPacketReceptionsByPacket"
             : "meshPacketReceptionsByPayload";
         var scope = parent.ToString("D");
-        var size = PageSize(first);
+        var page = new ForwardPage(first);
         var rows = await pages.LoadRequiredAsync(
             new ReceptionPage(
                 parent,
                 forPacket,
-                size + 1,
+                page.LookaheadLimit,
                 PositionOf(after, collection, scope, cursors)
             ),
             cancellationToken
         );
-        var edges = rows.Take(size)
-            .Select(row => new MeshPacketReceptionEdge(
-                cursors.Encode(new(collection, scope, row.Id, Time: Format(row.ArrivedAt))),
-                new(row)
-            ))
-            .ToImmutableArray();
-        return new(edges, Page(rows.Length, size, edges.Select(edge => edge.Cursor)));
+        var (edges, pageInfo) = page.Build(
+            rows,
+            row => cursors.Encode(new(collection, scope, row.Id, Time: Format(row.ArrivedAt))),
+            (cursor, row) => new MeshPacketReceptionEdge(cursor, new(row))
+        );
+        return new(edges, pageInfo);
     }
 }

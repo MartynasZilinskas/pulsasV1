@@ -1,4 +1,3 @@
-using System.Collections.Immutable;
 using System.Text.Json;
 using HotChocolate.CostAnalysis.Types;
 using NodaTime;
@@ -28,22 +27,21 @@ public partial class ReceptionQuery
     )
     {
         const string collection = "meshPacketReceptions";
-        var size = PageSize(first);
+        var page = new ForwardPage(first);
         var normalized = ReceptionBrowserFilter.FromInput(filter);
         var scope = Fingerprint(normalized.EncodeScope());
         var rows = await reads.ReadReceptionsAsync(
             normalized.ToFilter(),
-            size + 1,
+            page.LookaheadLimit,
             PositionOf(after, collection, scope, cursors),
             cancellationToken
         );
-        var edges = rows.Take(size)
-            .Select(row => new MeshPacketReceptionEdge(
-                cursors.Encode(new(collection, scope, row.Id, Time: Format(row.ArrivedAt))),
-                new(row)
-            ))
-            .ToImmutableArray();
-        return new(edges, Page(rows.Length, size, edges.Select(edge => edge.Cursor)));
+        var (edges, pageInfo) = page.Build(
+            rows,
+            row => cursors.Encode(new(collection, scope, row.Id, Time: Format(row.ArrivedAt))),
+            (cursor, row) => new MeshPacketReceptionEdge(cursor, new(row))
+        );
+        return new(edges, pageInfo);
     }
 
     [ListSize(
@@ -64,7 +62,7 @@ public partial class ReceptionQuery
     )
     {
         const string collection = "observers";
-        var size = PageSize(first);
+        var page = new ForwardPage(first);
         if (filter?.Name?.Length > 200)
         {
             throw Error("INVALID_INPUT", "Observer name filter is too long.");
@@ -75,17 +73,16 @@ public partial class ReceptionQuery
             filter?.Name,
             Observer.Cutoff(now),
             filter?.Online,
-            size + 1,
+            page.LookaheadLimit,
             PositionOf(after, collection, scope, cursors),
             cancellationToken
         );
-        var edges = rows.Take(size)
-            .Select(row => new ObserverEdge(
-                cursors.Encode(new(collection, scope, row.Id, Time: Format(row.ModifiedAt))),
-                Observer.From(row, now)
-            ))
-            .ToImmutableArray();
-        return new(edges, Page(rows.Length, size, edges.Select(edge => edge.Cursor)));
+        var (edges, pageInfo) = page.Build(
+            rows,
+            row => cursors.Encode(new(collection, scope, row.Id, Time: Format(row.ModifiedAt))),
+            (cursor, row) => new ObserverEdge(cursor, Observer.From(row, now))
+        );
+        return new(edges, pageInfo);
     }
 
     [ListSize(
@@ -104,7 +101,7 @@ public partial class ReceptionQuery
     )
     {
         const string collection = "regions";
-        var size = PageSize(first);
+        var page = new ForwardPage(first);
         string? afterCode = null;
         if (after is not null)
         {
@@ -120,15 +117,15 @@ public partial class ReceptionQuery
             }
         }
 
-        var rows = await reads.ReadRegionsAsync(size + 1, afterCode, cancellationToken);
-        var edges = rows.Take(size)
-            .Select(row => new RegionEdge(
+        var rows = await reads.ReadRegionsAsync(page.LookaheadLimit, afterCode, cancellationToken);
+        var (edges, pageInfo) = page.Build(
+            rows,
+            row =>
                 cursors.TryEncode(new(collection, "", row.Id, RegionCode: row.Code))
-                    ?? cursors.Encode(new(collection, Fingerprint(row.Code), row.Id)),
-                Region.From(row)
-            ))
-            .ToImmutableArray();
-        return new(edges, Page(rows.Length, size, edges.Select(edge => edge.Cursor)));
+                ?? cursors.Encode(new(collection, Fingerprint(row.Code), row.Id)),
+            (cursor, row) => new RegionEdge(cursor, Region.From(row))
+        );
+        return new(edges, pageInfo);
     }
 
     [Cost(10)]
@@ -147,11 +144,6 @@ public partial class ReceptionQuery
     private static Guid LookupId(string value, string errorMessage) =>
         Guid.TryParse(value, out var id) ? id : throw Error("INVALID_INPUT", errorMessage);
 
-    internal static int PageSize(int? first) =>
-        (first ?? 20) is >= 1 and <= 100 and var size
-            ? size
-            : throw Error("INVALID_INPUT", "Expected first between 1 and 100.");
-
     internal static Position? PositionOf(
         string? after,
         string collection,
@@ -165,11 +157,5 @@ public partial class ReceptionQuery
         }
         var cursor = cursors.Decode(after, collection, scope);
         return new(Parse(cursor.Time), cursor.Id);
-    }
-
-    internal static PageInfo Page(int returned, int size, IEnumerable<string> values)
-    {
-        var cursors = values.ToArray();
-        return new(returned > size, false, cursors.FirstOrDefault(), cursors.LastOrDefault());
     }
 }

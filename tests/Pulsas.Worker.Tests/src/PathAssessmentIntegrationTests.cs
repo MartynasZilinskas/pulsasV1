@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Data.Common;
 using System.Net;
 using System.Text;
@@ -964,6 +965,19 @@ public partial class PathAssessmentIntegrationTests
         );
         var earlierJson = await ReadSnapshotTextAsync(database, earlierId, token);
 
+        var assessmentCommands = new ConcurrentQueue<string>();
+        var gatewayReads = new TrafficReadInterceptor(command =>
+        {
+            if (
+                command.CommandText.Contains(
+                    "FROM reception_path_assessments",
+                    StringComparison.Ordinal
+                )
+            )
+            {
+                assessmentCommands.Enqueue(command.CommandText);
+            }
+        });
         await using var gateway = GatewayApplication.Build(
             new() { EnvironmentName = "Development" },
             builder =>
@@ -978,6 +992,9 @@ public partial class PathAssessmentIntegrationTests
                 );
                 builder.Services.AddSingleton<IClock>(
                     new ReceptionBrowserClock(Instant.FromDateTimeOffset(at.AddHours(2)))
+                );
+                builder.Services.ConfigureDbContext<TrackingDbContext>(options =>
+                    options.AddInterceptors(gatewayReads)
                 );
             }
         );
@@ -1076,7 +1093,31 @@ public partial class PathAssessmentIntegrationTests
                 .GetProperty("__typename")
                 .GetString()
         );
-        await AssertSnapshotReadBoundaryAsync(database, client, pendingId, earlierJson, token);
+        await AssertSnapshotReadBoundaryAsync(
+            database,
+            client,
+            pendingId,
+            earlierId,
+            earlierJson,
+            assessmentCommands,
+            token
+        );
+        var beforeOverBudget = gatewayReads.Count;
+        var rejected = await PostGraphqlQueryAsync(
+            client,
+            "{ meshPacketReceptions(first: 3) { edges { node { pathAssessment { status } } } } }",
+            new { },
+            token
+        );
+        Assert.Equal(
+            "HC0047",
+            Assert
+                .Single(rejected.GetProperty("errors").EnumerateArray())
+                .GetProperty("extensions")
+                .GetProperty("code")
+                .GetString()
+        );
+        Assert.Equal(beforeOverBudget, gatewayReads.Count);
         await gateway.StopAsync(token);
     }
 
@@ -1648,10 +1689,21 @@ public partial class PathAssessmentIntegrationTests
         TestDatabase database,
         HttpClient client,
         Guid id,
+        Guid validId,
         string snapshot,
+        ConcurrentQueue<string> assessmentCommands,
         CancellationToken token
     )
     {
+        const string pair = """
+            query ($id: ID!, $validId: ID!) {
+              checked: meshPacketReceptionById(id: $id) { ... on MeshPacketReception { id pathAssessment { status } } }
+              valid: meshPacketReceptionById(id: $validId) { ... on MeshPacketReception { pathAssessment { policyVersion } } }
+            }
+            """;
+        var missing = await ReadPairAsync();
+        Assert.False(missing.TryGetProperty("errors", out _), missing.ToString());
+
         const int maximumBytes = 4 * 1024 * 1024;
         // Start from PostgreSQL's canonical text. Multi-byte padding distinguishes bytes
         // from character count; the new key adds the same separators after JSONB ordering.
@@ -1670,41 +1722,79 @@ public partial class PathAssessmentIntegrationTests
             }
         );
         await db.SaveChangesAsync(token);
-        var atLimit = await ReadReceptionGraphQLAsync(client, id, token);
-        Assert.Equal(
-            "test-size-limit",
-            atLimit.GetProperty("pathAssessment").GetProperty("policyVersion").GetString()
-        );
-
-        // Test-only mutation of the same fixture to check the first rejected byte size.
-        var oversized = prefix + padding + "a" + suffix;
-        await db
-            .ReceptionPathAssessments.Where(row => row.ReceptionId == id)
-            .ExecuteUpdateAsync(
-                setters => setters.SetProperty(row => row.Result, oversized),
-                token
-            );
-
-        using var response = await client.PostAsJsonAsync(
-            "/graphql",
-            new
-            {
-                query = "query ($id: ID!) { meshPacketReceptionById(id: $id) { ... on MeshPacketReception { id pathAssessment { status } } } }",
-                variables = new { id },
-            },
+        assessmentCommands.Clear();
+        var atLimit = await PostGraphqlQueryAsync(
+            client,
+            """
+            query ($id: ID!) {
+              meshPacketReceptionById(id: $id) { ... on MeshPacketReception {
+                a: pathAssessment { policyVersion }
+                b: pathAssessment { status }
+              } }
+            }
+            """,
+            new { id },
             token
         );
-        response.EnsureSuccessStatusCode();
-        using var document = JsonDocument.Parse(await response.Content.ReadAsStringAsync(token));
-        var result = document.RootElement;
-        var error = Assert.Single(result.GetProperty("errors").EnumerateArray());
+        Assert.False(atLimit.TryGetProperty("errors", out _), atLimit.ToString());
+        Assert.Single(assessmentCommands);
+        var reception = atLimit.GetProperty("data").GetProperty("meshPacketReceptionById");
+        Assert.Equal(
+            "test-size-limit",
+            reception.GetProperty("a").GetProperty("policyVersion").GetString()
+        );
+        Assert.Equal("RESOLVED", reception.GetProperty("b").GetProperty("status").GetString());
+
+        // Test-only mutation of the same fixture to check the first rejected byte size.
+        await ReplaceSnapshotAsync(prefix + padding + "a" + suffix);
+        var oversized = await ReadPairAsync();
+        var error = Assert.Single(oversized.GetProperty("errors").EnumerateArray());
         Assert.Equal(
             "PATH_ASSESSMENT_TOO_LARGE",
             error.GetProperty("extensions").GetProperty("code").GetString()
         );
-        var reception = result.GetProperty("data").GetProperty("meshPacketReceptionById");
-        Assert.Equal(id, reception.GetProperty("id").GetGuid());
-        Assert.Equal(JsonValueKind.Null, reception.GetProperty("pathAssessment").ValueKind);
+        Assert.Equal(
+            new[] { "checked", "pathAssessment" },
+            error.GetProperty("path").EnumerateArray().Select(item => item.GetString())
+        );
+
+        await ReplaceSnapshotAsync("{}");
+        var invalid = await ReadPairAsync();
+        var invalidError = Assert.Single(invalid.GetProperty("errors").EnumerateArray());
+        Assert.Equal("Unexpected Execution Error", invalidError.GetProperty("message").GetString());
+        Assert.Equal(
+            new[] { "checked", "pathAssessment" },
+            invalidError.GetProperty("path").EnumerateArray().Select(item => item.GetString())
+        );
+
+        Task<int> ReplaceSnapshotAsync(string json) =>
+            db
+                .ReceptionPathAssessments.Where(row => row.ReceptionId == id)
+                .ExecuteUpdateAsync(setters => setters.SetProperty(row => row.Result, json), token);
+
+        async Task<JsonElement> ReadPairAsync()
+        {
+            assessmentCommands.Clear();
+            var result = await PostGraphqlQueryAsync(client, pair, new { id, validId }, token);
+            var sql = Assert.Single(assessmentCommands);
+            Assert.Contains("CASE", sql, StringComparison.Ordinal);
+            Assert.Contains("octet_length", sql, StringComparison.Ordinal);
+            var data = result.GetProperty("data");
+            var checkedReception = data.GetProperty("checked");
+            Assert.Equal(id, checkedReception.GetProperty("id").GetGuid());
+            Assert.Equal(
+                JsonValueKind.Null,
+                checkedReception.GetProperty("pathAssessment").ValueKind
+            );
+            Assert.Equal(
+                "neighbours-reception-v1",
+                data.GetProperty("valid")
+                    .GetProperty("pathAssessment")
+                    .GetProperty("policyVersion")
+                    .GetString()
+            );
+            return result;
+        }
     }
 
     private static async Task<JsonElement> ReadReceptionGraphQLAsync(
