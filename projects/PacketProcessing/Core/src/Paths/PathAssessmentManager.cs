@@ -1,5 +1,4 @@
 using System.Collections.Immutable;
-using System.Runtime.ExceptionServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -115,78 +114,58 @@ public class PathAssessmentManager(TrackingDbContext database, IClock clock)
         var kind = GetPathKind(frame);
         var unsupported = GetUnsupportedStatus(frame, kind);
         var isSupported = unsupported == Option<PathAssessmentStatus>.None;
-        var knowledge = await LoadKnowledgeAsync(cancellationToken);
+        var assessedAt = clock.GetCurrentInstant();
         var advertiser =
             packet.HasRecordedAssociation && isSupported
                 ? VerifiedAdvertiser(frame)
                 : Option<string>.None;
-        var hops = isSupported
-            ? await AssessPathAsync(packet, frame, knowledge, advertiser, cancellationToken)
-            : ImmutableArray<PathHopAssessment>.Empty;
+        var hops =
+            isSupported && frame.PathCount > 0
+                ? await AssessPathAsync(packet, frame, advertiser, cancellationToken)
+                : ImmutableArray<PathHopAssessment>.Empty;
 
         return await SaveAssessmentAsync(
             reception,
             frame,
-            knowledge.AssessedAt,
+            assessedAt,
             new PathAssessmentResult(kind, unsupported.GetOrElse(() => GetStatus(hops)), hops),
             advertiser,
             cancellationToken
         );
     }
 
-    private Task<Either<AssessReceptionError, Unit>> SaveAssessmentAsync(
+    private async Task<Either<AssessReceptionError, Unit>> SaveAssessmentAsync(
         MeshPacketReception reception,
         MeshCorePacket frame,
-        DateTimeOffset assessedAt,
+        Instant assessedAt,
         PathAssessmentResult result,
-        Option<string> advertiser,
-        CancellationToken cancellationToken
-    ) =>
-        PrepareObservationAsync(reception, frame, advertiser, cancellationToken)
-            .Inspect(_ =>
-                database.ReceptionPathAssessments.Add(
-                    new ReceptionPathAssessment
-                    {
-                        ReceptionId = reception.Id,
-                        AssessedAt = Instant.FromDateTimeOffset(assessedAt),
-                        PolicyVersion = PolicyVersion,
-                        AdmitsNeighbourEvidence = advertiser != Option<string>.None,
-                        Result = JsonSerializer.Serialize(result),
-                    }
-                )
-            )
-            .SelectMany(_ => PersistAssessmentAsync(cancellationToken));
-
-    private async Task<Either<AssessReceptionError, Unit>> PrepareObservationAsync(
-        MeshPacketReception reception,
-        MeshCorePacket frame,
         Option<string> advertiser,
         CancellationToken cancellationToken
     )
     {
         await advertiser
-            .Select(key => SaveObservationAsync(reception, frame, key, cancellationToken))
+            .Select(key => StageObservationAsync(reception, frame, key, cancellationToken))
             .GetOrElse(() => Task.CompletedTask);
-        return Unit.Value;
-    }
-
-    private async Task<Either<AssessReceptionError, Unit>> PersistAssessmentAsync(
-        CancellationToken cancellationToken
-    ) =>
-        (await Result.TryAsync(() => database.SaveChangesAsync(cancellationToken))).Match<
-            Either<AssessReceptionError, Unit>
-        >(
-            ok: _ => Unit.Value,
-            error: exception =>
-                exception is DbUpdateException
-                    ? Either<AssessReceptionError, Unit>.Left(new SaveFailed(exception))
-                    : RethrowSaveFailure(exception)
+        database.ReceptionPathAssessments.Add(
+            new ReceptionPathAssessment
+            {
+                ReceptionId = reception.Id,
+                AssessedAt = assessedAt,
+                PolicyVersion = PolicyVersion,
+                AdmitsNeighbourEvidence = advertiser != Option<string>.None,
+                Result = JsonSerializer.Serialize(result),
+            }
         );
 
-    private static Either<AssessReceptionError, Unit> RethrowSaveFailure(Exception exception)
-    {
-        ExceptionDispatchInfo.Capture(exception).Throw();
-        throw new InvalidOperationException("Unreachable.");
+        try
+        {
+            await database.SaveChangesAsync(cancellationToken);
+        }
+        catch (DbUpdateException exception)
+        {
+            return Either<AssessReceptionError, Unit>.Left(new SaveFailed(exception));
+        }
+        return Unit.Value;
     }
 
     private static PathAssessmentKind GetPathKind(MeshCorePacket frame) =>
@@ -225,11 +204,11 @@ public class PathAssessmentManager(TrackingDbContext database, IClock clock)
     private async Task<ImmutableArray<PathHopAssessment>> AssessPathAsync(
         ReceptionPacket packet,
         MeshCorePacket frame,
-        AssessmentKnowledge knowledge,
         Option<string> advertiser,
         CancellationToken cancellationToken
     )
     {
+        var knowledge = await LoadKnowledgeAsync(packet.ContentId, cancellationToken);
         var prefixes = Enumerable
             .Range(0, frame.PathCount)
             .Select(i =>
@@ -252,7 +231,7 @@ public class PathAssessmentManager(TrackingDbContext database, IClock clock)
         }
 
         var sets = MatchPathCandidates(steps, prefixes, knowledge.Nodes, Candidates);
-        var edges = GetIndependentEdges(knowledge.Observations, packet.ContentId, Candidates);
+        var edges = IndexDirectedObservations(knowledge.Observations, Candidates);
         var observer = packet.HasRecordedAssociation
             ? Option.Some(packet.ObserverKey)
             : Option<string>.None;
@@ -295,13 +274,11 @@ public class PathAssessmentManager(TrackingDbContext database, IClock clock)
         }
     }
 
-    private static DirectedObservation[] GetIndependentEdges(
+    private static ILookup<(string From, string To), DirectedObservation> IndexDirectedObservations(
         ImmutableArray<Observation> observations,
-        Guid contentId,
         Func<string, CatalogueNode[]> candidates
     ) =>
         observations
-            .Where(o => o.ContentId != contentId)
             .SelectMany(o =>
                 o.Prefix.Select(prefix =>
                         candidates(prefix) is [var only]
@@ -313,7 +290,7 @@ public class PathAssessmentManager(TrackingDbContext database, IClock clock)
                     .Select(to => new DirectedObservation(o, to))
                     .ToEnumerable()
             )
-            .ToArray();
+            .ToLookup(edge => (edge.Source.FromKey, edge.To));
 
     internal static PathAssessmentStatus GetStatus(ImmutableArray<PathHopAssessment> hops) =>
         hops.IsEmpty ? PathAssessmentStatus.Empty
@@ -335,7 +312,10 @@ public class PathAssessmentManager(TrackingDbContext database, IClock clock)
             )
         );
 
-    private async Task<AssessmentKnowledge> LoadKnowledgeAsync(CancellationToken cancellationToken)
+    private async Task<AssessmentKnowledge> LoadKnowledgeAsync(
+        Guid contentId,
+        CancellationToken cancellationToken
+    )
     {
         var catalogue = database
             .MeshNodes.Where(n => n.Role == NodeRole.Repeater)
@@ -362,6 +342,7 @@ public class PathAssessmentManager(TrackingDbContext database, IClock clock)
             where
                 assessment.AdmitsNeighbourEvidence
                 && reception.Association != PacketAssociation.Unverified
+                && packet.ContentId != contentId
             select new
             {
                 IsCatalogue = false,
@@ -373,10 +354,8 @@ public class PathAssessmentManager(TrackingDbContext database, IClock clock)
                 ObserverKey = (byte[]?)observer.PublicKey,
                 Prefix = observation.FirstHopPrefix,
             };
-        var assessedAt = clock.GetCurrentInstant().ToDateTimeOffset();
         var rows = await catalogue.Concat(admitted).ToArrayAsync(cancellationToken);
         return new(
-            assessedAt,
             [
                 .. rows.Where(r => r.IsCatalogue)
                     .Select(r => new CatalogueNode(r.Id, Convert.ToHexStringLower(r.Key))),
@@ -456,7 +435,7 @@ public class PathAssessmentManager(TrackingDbContext database, IClock clock)
         return path.ToImmutable();
     }
 
-    private async Task SaveObservationAsync(
+    private async Task StageObservationAsync(
         MeshPacketReception reception,
         MeshCorePacket frame,
         string advertiser,
@@ -499,7 +478,7 @@ public class PathAssessmentManager(TrackingDbContext database, IClock clock)
         int width,
         string prefix,
         CatalogueNode[][] sets,
-        DirectedObservation[] edges,
+        ILookup<(string From, string To), DirectedObservation> edges,
         Option<string> advertiser,
         Option<string> observer
     )
@@ -515,8 +494,7 @@ public class PathAssessmentManager(TrackingDbContext database, IClock clock)
         var candidates = sets[position]
             .Select(candidate =>
             {
-                var supports = edges
-                    .SelectMany(edge => SupportingSides(edge, previous, candidate.Key, next))
+                var supports = GetSupports(edges, previous, candidate.Key, next)
                     .OrderBy(s => s.ObservationId)
                     .ThenBy(s => s.Side)
                     .ToImmutableArray();
@@ -561,35 +539,45 @@ public class PathAssessmentManager(TrackingDbContext database, IClock clock)
         );
     }
 
-    private static IEnumerable<PathNeighbourSupport> SupportingSides(
-        DirectedObservation edge,
+    private static IEnumerable<PathNeighbourSupport> GetSupports(
+        ILookup<(string From, string To), DirectedObservation> edges,
         Option<string> previous,
         string candidate,
         Option<string> next
     )
     {
-        if (previous == Option.Some(edge.Source.FromKey) && candidate == edge.To)
+        foreach (var from in previous.ToEnumerable())
         {
-            yield return Support(PathNeighbourSupportSide.Incoming);
+            foreach (var edge in edges[(from, candidate)])
+            {
+                yield return CreateSupport(edge, PathNeighbourSupportSide.Incoming);
+            }
         }
-        if (candidate == edge.Source.FromKey && next == Option.Some(edge.To))
+        foreach (var to in next.ToEnumerable())
         {
-            yield return Support(PathNeighbourSupportSide.Outgoing);
+            foreach (var edge in edges[(candidate, to)])
+            {
+                yield return CreateSupport(edge, PathNeighbourSupportSide.Outgoing);
+            }
         }
-        PathNeighbourSupport Support(PathNeighbourSupportSide side) =>
-            new(
-                edge.Source.Id,
-                edge.Source.PacketId,
-                edge.Source.ReceptionId,
-                edge.Source.ContentId,
-                edge.Source.FromKey,
-                edge.To,
-                edge.Source.Prefix == Option<string>.None
-                    ? PathNeighbourSupportBasis.AdvertToObserver
-                    : PathNeighbourSupportBasis.AdvertToUniqueFirstForwarder,
-                side
-            );
     }
+
+    private static PathNeighbourSupport CreateSupport(
+        DirectedObservation edge,
+        PathNeighbourSupportSide side
+    ) =>
+        new(
+            edge.Source.Id,
+            edge.Source.PacketId,
+            edge.Source.ReceptionId,
+            edge.Source.ContentId,
+            edge.Source.FromKey,
+            edge.To,
+            edge.Source.Prefix == Option<string>.None
+                ? PathNeighbourSupportBasis.AdvertToObserver
+                : PathNeighbourSupportBasis.AdvertToUniqueFirstForwarder,
+            side
+        );
 
     internal static Option<string> VerifiedAdvertiser(MeshCorePacket frame) =>
         frame.PacketType != PacketType.Advert
@@ -627,7 +615,6 @@ public class PathAssessmentManager(TrackingDbContext database, IClock clock)
     );
 
     private record AssessmentKnowledge(
-        DateTimeOffset AssessedAt,
         ImmutableArray<CatalogueNode> Nodes,
         ImmutableArray<Observation> Observations
     );

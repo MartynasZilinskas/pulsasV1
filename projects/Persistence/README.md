@@ -160,9 +160,11 @@ cannot independently support the target. Unknown `HeardAt` remains null.
 Each reception gets one `reception_path_assessments` row. Its JSONB result freezes
 all candidates, outcomes, reasons, support source IDs and full-key endpoints used.
 Earlier results never read through mutable candidate membership. The policy and
-assessment time from the application clock are recorded. Catalogue and admitted
-observations are read through one EF Core LINQ query (`Concat`) in one PostgreSQL
-statement snapshot, including preceding content effects in this transaction.
+assessment time from the application clock are recorded. For supported paths with
+hops, the catalogue and admitted observations from other content are read through
+one EF Core LINQ query (`Concat`) in one PostgreSQL statement snapshot, including
+preceding content effects in this transaction. Empty and unsupported paths skip
+that read; qualifying empty-flood ADVERTs still admit evidence.
 Concurrent later commits can affect a subsequent
 assessment, not this result. This is processing-time knowledge, not historical replay.
 

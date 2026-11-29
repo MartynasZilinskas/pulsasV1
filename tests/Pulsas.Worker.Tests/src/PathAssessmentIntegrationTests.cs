@@ -100,6 +100,7 @@ public partial class PathAssessmentIntegrationTests
             );
             Assert.True(await processor.ProcessNextAsync(settings.ContentQueue, cancellationToken));
         }
+        Assert.Empty(database.KnowledgeReads.Commands);
 
         await using var verified = database.CreateDbContext();
         var reception = await verified
@@ -116,13 +117,6 @@ public partial class PathAssessmentIntegrationTests
         Assert.Equal("FloodHistory", result.RootElement.GetProperty("PathKind").GetString());
         Assert.Equal("Empty", result.RootElement.GetProperty("Status").GetString());
         Assert.Empty(result.RootElement.GetProperty("Hops").EnumerateArray());
-        Assert.Single(await verified.NeighbourObservations.ToListAsync(cancellationToken));
-        Assert.Single(await verified.MeshNodes.ToListAsync(cancellationToken));
-        Assert.Equal(1, database.KnowledgeReads.Count);
-        var knowledgeCommand = Assert.Single(database.KnowledgeReads.Commands);
-        Assert.Contains("UNION ALL", knowledgeCommand);
-        Assert.Contains("reception_path_assessments", knowledgeCommand);
-
         // A direct replay is also a no-op, not only replay through the queue guard.
         await using (var replay = database.CreateDbContext())
         {
@@ -135,7 +129,7 @@ public partial class PathAssessmentIntegrationTests
                 SystemClock.Instance
             ).AssessReceptionAsync(new(receptionId), cancellationToken);
             Assert.True(replayResult.Match(left: _ => false, right: _ => true));
-            Assert.Equal(1, database.KnowledgeReads.Count);
+            Assert.Empty(database.KnowledgeReads.Commands);
             Assert.False(replay.ChangeTracker.HasChanges());
             Assert.Equal(
                 resultBefore,
@@ -145,6 +139,13 @@ public partial class PathAssessmentIntegrationTests
                     .SingleAsync(cancellationToken)
             );
         }
+        var observation = Assert.Single(
+            await verified.NeighbourObservations.ToListAsync(cancellationToken)
+        );
+        Assert.Equal(receptionId, observation.SourceReceptionId);
+        Assert.Equal(reception.Packet.Id, observation.SourcePacketId);
+        Assert.Null(observation.FirstHopPrefix);
+        Assert.Single(await verified.MeshNodes.ToListAsync(cancellationToken));
 
         await using var queueSource = NpgsqlDataSource.Create(database.ConnectionString);
         Assert.Equal(
@@ -669,12 +670,33 @@ public partial class PathAssessmentIntegrationTests
             at,
             token
         );
-        var targetId = await ReceiveAndProcessAsync(
+        // Another observation of the same directed pair must not replace the first one.
+        var prefixSourceId = await ReceiveAndProcessAsync(
             database,
-            observer,
+            helper,
             SignedAdvertWithFirstHop(advertiser, at.AddSeconds(1), [candidate.PublicKey[0]]),
             at.AddSeconds(1),
             token
+        );
+        var knowledgeReadsBefore = database.KnowledgeReads.Count;
+        // Same content as sourceId, but with a different wire path. Its observation would
+        // match this incoming pair if it were not excluded in the knowledge query.
+        var targetId = await ReceiveAndProcessAsync(
+            database,
+            observer,
+            SignedAdvertWithFirstHop(advertiser, at, [candidate.PublicKey[0]]),
+            at.AddSeconds(2),
+            token
+        );
+        var knowledgeCommand = Assert.Single(
+            database.KnowledgeReads.Commands.Skip(knowledgeReadsBefore)
+        );
+        Assert.Contains("UNION ALL", knowledgeCommand);
+        Assert.Contains("reception_path_assessments", knowledgeCommand);
+        Assert.Matches("""\."ContentId" <> @""", knowledgeCommand);
+        Assert.Equal(
+            await ReadContentIdAsync(database, sourceId, token),
+            await ReadContentIdAsync(database, targetId, token)
         );
         using (var assessment = await ReadAssessmentAsync(database, targetId, token))
         {
@@ -684,7 +706,19 @@ public partial class PathAssessmentIntegrationTests
             Assert.True(result.GetProperty("Selected").GetBoolean());
             var support = Assert.Single(result.GetProperty("Supports").EnumerateArray());
             Assert.Equal("Incoming", support.GetProperty("Side").GetString());
-            Assert.Equal(sourceId, support.GetProperty("SourceReceptionId").GetGuid());
+            Assert.Equal(prefixSourceId, support.GetProperty("SourceReceptionId").GetGuid());
+            Assert.Equal("AdvertToUniqueFirstForwarder", support.GetProperty("Basis").GetString());
+            await using var verified = database.CreateDbContext();
+            var source = await verified.NeighbourObservations.SingleAsync(
+                row => row.SourceReceptionId == prefixSourceId,
+                token
+            );
+            Assert.Equal(source.Id, support.GetProperty("ObservationId").GetGuid());
+            Assert.Equal(source.SourcePacketId, support.GetProperty("SourcePacketId").GetGuid());
+            Assert.Equal(
+                await ReadContentIdAsync(database, prefixSourceId, token),
+                support.GetProperty("SourceContentId").GetGuid()
+            );
             Assert.Equal(
                 Convert.ToHexStringLower(advertiser.PublicKey.AsSpan()),
                 support.GetProperty("FromKey").GetString()
@@ -741,6 +775,13 @@ public partial class PathAssessmentIntegrationTests
         Assert.Equal(
             Convert.ToHexStringLower(advertiser.PublicKey.AsSpan()),
             selected.GetProperty("PublicKey").GetString()
+        );
+        var supports = selected.GetProperty("Supports").EnumerateArray().ToArray();
+        var supportIds = supports.Select(s => s.GetProperty("ObservationId").GetGuid()).ToArray();
+        Assert.Equal(supportIds.Order(), supportIds);
+        Assert.Equal(
+            new[] { sourceId, prefixSourceId, targetId }.Order(),
+            supports.Select(s => s.GetProperty("SourceReceptionId").GetGuid()).Order()
         );
         var unpromoted = Assert.Single(hops[1].GetProperty("Candidates").EnumerateArray());
         Assert.Equal("Weak", unpromoted.GetProperty("Confidence").GetString());
@@ -1891,6 +1932,7 @@ public partial class PathAssessmentIntegrationTests
         Assert.Equal(expectedStatus, result.RootElement.GetProperty("Status").GetString());
         Assert.Equal(expectedKind, result.RootElement.GetProperty("PathKind").GetString());
         Assert.Empty(result.RootElement.GetProperty("Hops").EnumerateArray());
+        Assert.Empty(database.KnowledgeReads.Commands);
     }
 
     [PgmqFact]
@@ -2215,6 +2257,7 @@ public partial class PathAssessmentIntegrationTests
         using var result = await ReadAssessmentAsync(database, receptionId, token);
         Assert.Equal(expected, result.RootElement.GetProperty("Status").GetString());
         Assert.Empty(result.RootElement.GetProperty("Hops").EnumerateArray());
+        Assert.Empty(database.KnowledgeReads.Commands);
         await using var verified = database.CreateDbContext();
         Assert.Equal(raw, (await verified.MeshPackets.SingleAsync(token)).RawPacket);
         Assert.Empty(await verified.PathHops.ToArrayAsync(token));
@@ -2793,12 +2836,20 @@ public partial class PathAssessmentIntegrationTests
             CancellationToken cancellationToken = default
         )
         {
+            var sql = command.CommandText;
+            var readsCatalogue =
+                sql.Contains("FROM node_information", StringComparison.Ordinal)
+                && sql.Contains("\"Role\"", StringComparison.Ordinal);
+            // Staging a qualifying ADVERT still checks whether its own source already exists.
+            var readsObservationRows =
+                sql.Contains("FROM neighbour_observations", StringComparison.Ordinal)
+                && !sql.StartsWith("SELECT EXISTS", StringComparison.Ordinal);
             if (
-                command.CommandText.Contains("neighbour_observations", StringComparison.Ordinal)
-                && command.CommandText.Contains("node_information", StringComparison.Ordinal)
+                sql.StartsWith("SELECT", StringComparison.Ordinal)
+                && (readsCatalogue || readsObservationRows)
             )
             {
-                Commands.Add(command.CommandText);
+                Commands.Add(sql);
             }
             return ValueTask.FromResult(result);
         }

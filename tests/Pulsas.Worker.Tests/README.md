@@ -75,6 +75,39 @@ connecting; simulated hearing time is a report claim, separate from local arriva
 Normal persistence still leaves `HeardAt` null. This qualifies analyzer behavior,
 not physical RF or firmware timing.
 
+### Candidate matching cost (PULSAS-74)
+
+A .NET 11 Release comparison on disposable PostgreSQL 18.6 used the nine width
+1–3 paths from `branching.json` (15 shared trie steps), seeded through the real
+delivery fixture. The comparison variant used the same per-assessment ordinal
+prefix memo but did not read or update candidate membership in the matcher.
+It retained the trie and schema. The larger catalogue added 4,092 synthetic
+repeater keys that did not match the fixture paths.
+
+The timed section was the assessment manager, including EF reads and writes,
+not queue delivery or commit. Each run removed the existing snapshot within a
+transaction, timed reassessment, checked that the stored JSON matched the original,
+and rolled back. Cold runs also cleared the step cache columns before timing.
+These are median milliseconds per assessment from 13 alternating batches of all
+nine paths after warm-up, with tiered compilation disabled:
+
+| Catalogue size | Cache state | Per-assessment memo | Persisted cache |
+| ---: | :--- | ---: | ---: |
+| 4 | Warm | 2.16 | 2.15 |
+| 4 | Cold | 2.09 | 2.34 |
+| 4,096 | Warm | 3.85 | 5.91 |
+| 4,096 | Cold | 3.56 | 5.74 |
+
+The small warm case was within run-to-run noise; the cache was slower in the
+other cases. An isolated matcher run at 4,096 nodes also measured about 2.3 MiB
+allocated per assessment for all cache hits, versus 2.2 KiB for memoization. Hits
+avoid path-prefix scans but still fingerprint the entire catalogue and build an
+ID lookup. These short, sparse paths do not justify the current cache; measure
+longer paths and denser evidence before a separate cache-removal decision. The
+stored cache and schema are unchanged.
+
+### Migration and schema tests
+
 `PathAssessmentMigrationTests` checks an upgrade containing pre-existing synthetic
 reception evidence by comparing canonical rows before/after migration and repeat
 application. It creates and removes only its own `path_migration_*` database.
