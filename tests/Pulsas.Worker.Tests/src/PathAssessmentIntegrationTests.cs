@@ -2278,7 +2278,125 @@ public partial class PathAssessmentIntegrationTests
     }
 
     [PgmqFact]
-    public async Task Cancellation_after_assessment_rolls_back_and_leaves_content_work_retryable()
+    public async Task Independent_cancellation_retries_and_quarantines_the_group_head_without_overtaking()
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        var token = timeout.Token;
+        await using var database = await TestDatabase.CreateAsync(token);
+        await SeedRegionAsync(database, token);
+        var settings = database.Options;
+        settings.MaximumAttempts = 2;
+        settings.RetryDelaySeconds = 5;
+
+        using var advertiser = AdvertSigningKey.Generate();
+        using var unrelatedAdvertiser = AdvertSigningKey.Generate();
+        using var observer = AdvertSigningKey.Generate();
+        var at = DateTimeOffset.UtcNow;
+        var raw = SignedAdvert(advertiser, at);
+        var headId = Guid.CreateVersion7();
+        var nextId = Guid.CreateVersion7();
+        var lastId = Guid.CreateVersion7();
+        var unrelatedId = Guid.CreateVersion7();
+        await ReceiveAsync(database, observer, raw, headId, at, token);
+        await ReceiveAsync(database, observer, raw, nextId, at.AddSeconds(1), token);
+        await ReceiveAsync(database, observer, raw, lastId, at.AddSeconds(2), token);
+        await ReceiveAsync(
+            database,
+            observer,
+            SignedAdvert(unrelatedAdvertiser, at),
+            unrelatedId,
+            at.AddSeconds(3),
+            token
+        );
+        for (var index = 0; index < 4; index++)
+        {
+            await using var db = database.CreateDbContext();
+            Assert.True(
+                await CreateProcessor(database, db).ProcessNextAsync(settings.IngestionQueue, token)
+            );
+        }
+
+        await using var source = NpgsqlDataSource.Create(database.ConnectionString);
+        var head = await ReadContentHeadAsync(source, settings.ContentQueue, token);
+        Assert.Equal(0, head.Attempts);
+        using var operation = new CancellationTokenSource();
+        var queue = new NpgmqClient(source);
+
+        Assert.True(await ProcessContentAsync());
+        var retry = await ReadContentHeadAsync(source, settings.ContentQueue, token);
+        Assert.Equal((head.Id, 1, true), retry);
+        Assert.True(await ProcessContentAsync()); // Unrelated group, behind both same-group items.
+        await AssertCommittedAssessmentsAsync([unrelatedId]);
+        Assert.False(await ProcessContentAsync()); // Neither same-group follower can overtake.
+        Assert.Null(await queue.ReadAsync<QuarantinedReport>(settings.QuarantineQueue, 0, token));
+
+        // Wait for PostgreSQL, not the test runner's clock, to observe lease expiry.
+        using (var poll = new PeriodicTimer(TimeSpan.FromMilliseconds(100)))
+        {
+            while ((await ReadContentHeadAsync(source, settings.ContentQueue, token)).Delayed)
+            {
+                await poll.WaitForNextTickAsync(token);
+            }
+        }
+        Assert.True(await ProcessContentAsync());
+        var failed = await queue.ReadAsync<QuarantinedReport>(settings.QuarantineQueue, 0, token);
+        Assert.NotNull(failed);
+        Assert.Equal(settings.ContentQueue, failed.Message!.SourceQueue);
+        Assert.Equal(head.Id, failed.Message.MessageId);
+        Assert.Equal(settings.MaximumAttempts, failed.Message.Attempts);
+        Assert.Equal(nameof(OperationCanceledException), failed.Message.Reason);
+        Assert.Equal(2L, await CountAsync(source, $"pgmq.a_{settings.ContentQueue}", token));
+        await AssertCommittedAssessmentsAsync([unrelatedId]);
+
+        Assert.True(await ProcessContentAsync());
+        await AssertCommittedAssessmentsAsync([unrelatedId, nextId]);
+        Assert.True(await ProcessContentAsync());
+        await AssertCommittedAssessmentsAsync([unrelatedId, nextId, lastId]);
+        Assert.False(await ProcessContentAsync());
+
+        async Task<bool> ProcessContentAsync()
+        {
+            await using var db = database.CreateDbContext();
+            return await CreateProcessor(
+                    database,
+                    db,
+                    cancelAfterAssessment: operation,
+                    cancelOnlyForReception: headId
+                )
+                .ProcessNextAsync(settings.ContentQueue, token);
+        }
+
+        async Task AssertCommittedAssessmentsAsync(Guid[] expected)
+        {
+            await using var db = database.CreateDbContext();
+            Assert.Equal(
+                expected.Order(),
+                (
+                    await db
+                        .ReceptionPathAssessments.Select(row => row.ReceptionId)
+                        .ToArrayAsync(token)
+                ).Order()
+            );
+            Assert.False(
+                await db.NeighbourObservations.AnyAsync(
+                    row => row.SourceReceptionId == headId,
+                    token
+                )
+            );
+            if (expected.Length == 1)
+            {
+                Assert.False(
+                    await db.MeshNodes.AnyAsync(
+                        node => node.PublicKey == advertiser.PublicKey.ToArray(),
+                        token
+                    )
+                );
+            }
+        }
+    }
+
+    [PgmqFact]
+    public async Task Host_cancellation_after_assessment_rolls_back_work_and_the_claim_attempt()
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
         var token = timeout.Token;
@@ -2296,7 +2414,7 @@ public partial class PathAssessmentIntegrationTests
             token
         );
 
-        using var cancellation = new CancellationTokenSource();
+        using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(token);
         await using (var db = database.CreateDbContext())
         {
             var processor = CreateProcessor(database, db, cancelAfterAssessment: cancellation);
@@ -2327,6 +2445,13 @@ public partial class PathAssessmentIntegrationTests
             0L,
             await CountAsync(source, $"pgmq.a_{database.Options.ContentQueue}", token)
         );
+        var head = await ReadContentHeadAsync(source, database.Options.ContentQueue, token);
+        Assert.Equal(0, head.Attempts);
+        Assert.False(head.Delayed);
+        Assert.Equal(
+            0L,
+            await CountAsync(source, $"pgmq.q_{database.Options.QuarantineQueue}", token)
+        );
         Assert.Empty(await verified.MeshNodes.ToArrayAsync(token));
         await using var retry = database.CreateDbContext();
         Assert.True(
@@ -2335,6 +2460,21 @@ public partial class PathAssessmentIntegrationTests
         );
         Assert.Single(await retry.ReceptionPathAssessments.ToArrayAsync(token));
         Assert.Single(await retry.NeighbourObservations.ToArrayAsync(token));
+    }
+
+    private static async Task<(long Id, int Attempts, bool Delayed)> ReadContentHeadAsync(
+        NpgsqlDataSource source,
+        string queueName,
+        CancellationToken cancellationToken
+    )
+    {
+        // Inspect the test-owned queue without mutating its read count or visibility.
+        await using var command = source.CreateCommand(
+            $"SELECT msg_id, read_ct, vt > clock_timestamp() FROM pgmq.q_{queueName} ORDER BY msg_id LIMIT 1"
+        );
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        Assert.True(await reader.ReadAsync(cancellationToken));
+        return (reader.GetInt64(0), reader.GetInt32(1), reader.GetBoolean(2));
     }
 
     [PathPgmqTheory]
@@ -2705,7 +2845,8 @@ public partial class PathAssessmentIntegrationTests
         TestDatabase database,
         TrackingDbContext db,
         bool failAfterAssessment = false,
-        CancellationTokenSource? cancelAfterAssessment = null
+        CancellationTokenSource? cancelAfterAssessment = null,
+        Guid? cancelOnlyForReception = null
     ) =>
         new(
             db,
@@ -2717,7 +2858,8 @@ public partial class PathAssessmentIntegrationTests
             cancelAfterAssessment is not null
                     ? new CancelAfterAssessment(
                         new PathAssessmentManager(db, SystemClock.Instance),
-                        cancelAfterAssessment
+                        cancelAfterAssessment,
+                        cancelOnlyForReception
                     )
                 : failAfterAssessment
                     ? new FailingAfterAssessment(
@@ -2770,7 +2912,8 @@ public partial class PathAssessmentIntegrationTests
 
     private class CancelAfterAssessment(
         IPathAssessmentManager inner,
-        CancellationTokenSource cancellation
+        CancellationTokenSource cancellation,
+        Guid? onlyReception
     ) : IPathAssessmentManager
     {
         public async Task<
@@ -2781,8 +2924,12 @@ public partial class PathAssessmentIntegrationTests
         )
         {
             var result = await inner.AssessReceptionAsync(input, cancellationToken);
-            cancellation.Cancel();
-            cancellationToken.ThrowIfCancellationRequested();
+            if (onlyReception is null || input.ReceptionId == onlyReception)
+            {
+                Assert.True(result.Match(left: _ => false, right: _ => true));
+                cancellation.Cancel();
+                cancellation.Token.ThrowIfCancellationRequested();
+            }
             return result;
         }
     }

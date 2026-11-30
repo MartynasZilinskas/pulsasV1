@@ -67,7 +67,7 @@ public class ReportQueueProcessor(
                 await ArchiveAsync(queue, queueName, message.MsgId, cancellationToken);
             }
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
             throw;
         }
@@ -83,6 +83,8 @@ public class ReportQueueProcessor(
 
         if (failure is not null)
         {
+            cancellationToken.ThrowIfCancellationRequested();
+            // Independent cancellation is retryable only if the savepoint can be restored.
             await transaction.RollbackToSavepointAsync("delivery_work", cancellationToken);
             database.ChangeTracker.Clear();
             if (!failure.Retryable || message.ReadCt >= options.Value.MaximumAttempts)
@@ -125,6 +127,7 @@ public class ReportQueueProcessor(
                 );
             }
         }
+        cancellationToken.ThrowIfCancellationRequested();
         await transaction.CommitAsync(cancellationToken);
         return true;
     }

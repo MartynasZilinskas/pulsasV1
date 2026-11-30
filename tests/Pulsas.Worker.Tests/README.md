@@ -75,6 +75,79 @@ connecting; simulated hearing time is a report claim, separate from local arriva
 Normal persistence still leaves `HeardAt` null. This qualifies analyzer behavior,
 not physical RF or firmware timing.
 
+### Backend review verification (PULSAS-70)
+
+Verified at `cdcde7b` plus the PULSAS-79 patch on disposable Podman PostgreSQL
+18.6 / PGMQ 1.13.1. Plans below came from the actual parameterized EF commands
+replayed with `EXPLAIN (ANALYZE, BUFFERS, TIMING OFF)` after `ANALYZE`. These are
+single warm-buffer samples on synthetic data, not production timings.
+
+**PULSAS-71:** The histogram used a seven-day range in the existing 60,000-row
+traffic fixture (eight observers, 128 packets), with one-hour UTC buckets.
+Both plans hash-aggregate on `date_bin` and packet type after joining packets.
+The unfiltered plan preserves the left join and uses the arrival index; the
+observer/region/type case uses the observer/arrival index and an inner hash
+join. The region and packet type are additional predicates; the observer is
+what makes this fixture selective.
+
+| Histogram | Input receptions | Groups | Shared hits / reads | Planning / execution (ms) |
+| --- | ---: | ---: | ---: | ---: |
+| Arrival range only | 14,000 | 168 | 321 / 0 | 0.306 / 2.215 |
+| Observer, `TST`, `RawCustom` | 1,750 | 168 | 255 / 0 | 0.206 / 0.666 |
+
+`Reception_histogram_shares_filter_membership_and_refreshes_only_the_tail`
+also passed, confirming the prior membership, precise bounds, unclassified
+receptions, and refresh evidence.
+
+**PULSAS-72:** The plan fixture used 32 public channels with 128 messages each,
+two receptions per message, tied first arrivals, and distinct parent cursors
+and limits of 3–11. The manager issued one command per batch and returned the
+expected ordered page for every parent. PostgreSQL used one page `Limit` per
+branch (under `Append` for 8 and 32), with each cursor-bearing branch applying
+its own first-arrival and ID comparison before the limit. The limit is a page
+bound, not an index seek on the computed first arrival. The sampled plans scan
+and filter `chat_messages` per branch and use `IX_packets_ChatMessageId` and
+`IX_packet_receptions_PacketId_ArrivedAt_Id` for evidence. The 32-parent plan
+triggered JIT (976 functions); the smaller plans did not.
+
+| Parents | Cursor branches | Rows returned | Shared hits / reads | Planning / execution (ms) |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 1 | 3 | 1,804 / 0 | 0.472 / 0.828 |
+| 8 | 6 | 52 | 14,326 / 0 | 1.880 / 6.730 |
+| 32 | 24 | 214 | 57,434 / 0 | 6.741 / 226.206 |
+
+`Mesh_channels_read_real_projected_messages_and_direct_receptions` also passed:
+one command each for batches 1, 8, and 32 on its smaller fixture, including
+empty pages, independent cursors/limits, ties, and channel visibility.
+
+**PULSAS-75:** Seven cases in `AdvertIntegrationTestsDelivery` passed through
+the real receiver and both queues with a synthetic `KUN` region.
+
+| Passing case | Persisted fields and outcome |
+| --- | --- |
+| `Verified_advert_and_appdata_bytes_survive_queue_ingestion` (`""`, `82`, `82ff`, `02ff`) | `Verified`, no failure reason, check time set; wire payload preserved and node projected. `Signed_advert_flows_through_queues_and_archives_reception_snapshot` separately confirmed admitted neighbour evidence and both archives for a valid ADVERT. |
+| `Unverified_adverts_preserve_signature_fields_and_delivery` (`invalid`) | `InvalidSignature` / `SignatureMismatch`, check time set; no node, assessment, or admitted evidence; quarantined on the first attempt. |
+| Same test (`malformed`) | `NotChecked`, no failure reason or check time; no node, assessment, or admitted evidence; quarantined on the first attempt. |
+| Same test (`unsupported`) | `NotChecked`, no failure reason or check time; assessment persisted without evidence admission; no node or quarantine. |
+
+**PULSAS-76/77:** Reused the payload, packet-page, and reception-history
+qualification below; those queries are unchanged. The shared batched snapshot
+run, `Prefix_edge_is_invalidated_by_new_collision_without_rewriting_prior_snapshot`,
+passed through PostgreSQL and Gateway HTTP: exactly 4 MiB resolves, one byte over
+returns `PATH_ASSESSMENT_TOO_LARGE`, a missing snapshot is null, and the valid
+sibling still resolves. The captured batched SQL uses `ANY (@keys)` and
+`CASE WHEN octet_length(text("Result")) <= 4194304 THEN text("Result") END`.
+Repeated aliases for the 4 MiB snapshot used one SQL load. The test also
+confirmed that an over-budget request is rejected before database access.
+
+**PULSAS-79:** The independent-cancellation regression failed against the
+pre-fix processor with an escaping `OperationCanceledException`, then passed
+with the fix. PostgreSQL confirmed partial-work rollback, a committed attempt
+increment and retry delay, quarantine at the configured maximum, progress for
+the unrelated group, and FIFO resumption for both followers. The separate
+shutdown regression confirmed that both the effects and the attempt rolled
+back, with no delay, archive, or quarantine, and that redelivery succeeded.
+
 ### Application read qualification (PULSAS-76)
 
 On disposable PostgreSQL 18.6, the comparison used the migrated schema with
