@@ -6,23 +6,6 @@
 .packets-split-pane { display: grid; grid-template-rows: minmax(0, 1fr); min-block-size: 0; min-inline-size: 0; }
 .packets-split-pane[hidden] { display: none; }
 .packets-split-unit { position: absolute; inline-size: 1rem; visibility: hidden; pointer-events: none; }
-.packets-split-handle {
-  inline-size: var(--packets-grip-width);
-  display: grid;
-  place-items: center;
-  background: var(--ks-chrome);
-  color: var(--ks-muted);
-  cursor: col-resize;
-}
-.packets-split-grip { display: block; inline-size: 6px; block-size: 18px; pointer-events: none; }
-.packets-split-handle:is([data-hovering], :focus-visible) { background: var(--ks-accent-wash); color: var(--ks-accent); }
-.packets-split-handle[data-dragging] { background: var(--ks-action); color: var(--ks-on-accent); }
-.packets-split-handle:focus-visible { outline: 1px solid var(--ks-focus); outline-offset: -1px; }
-@media (forced-colors: active) {
-  .packets-split-handle { forced-color-adjust: none; background: Canvas; color: ButtonText; }
-  .packets-split-handle:is([data-hovering], [data-dragging], :focus-visible) { background: Highlight; color: HighlightText; }
-  .packets-split-handle:focus-visible { outline-color: HighlightText; }
-}
 .packets-filter-rail { --panel-background: var(--ks-rail); }
 .packets-filter-scroll { scrollbar-gutter: stable; scroll-padding-block: 0.375rem; }
 .packets-filter-scroll:focus-visible { outline: 2px solid var(--ks-focus); outline-offset: -2px; }

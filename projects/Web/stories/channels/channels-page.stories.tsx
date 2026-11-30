@@ -4,15 +4,15 @@ import { createAgent } from '@ui-sdk/react/agent'
 import { useState } from 'react'
 import { expect, waitFor, within } from 'storybook/test'
 import ChannelsPage from '../../src/routes/channels/page'
-import { installChannelsPageData } from './channels-page-data'
+import { installChannelsPageData, previewRecommendedScopes, previewScopeNames } from './channels-page-data'
 import '../workspace-content.css'
 
-function ChannelsWorkspace() {
+function ChannelsWorkspace({ initialChannelId = null }: { initialChannelId?: string | null }) {
   const [client] = useState(() => new QueryClient({ defaultOptions: { queries: { retry: false, refetchOnWindowFocus: false } } }))
-  const [channelId, setChannelId] = useState<string | null>(null)
+  const [channelId, setChannelId] = useState(initialChannelId)
 
   return <QueryClientProvider client={client}>
-    <main className="story-workspace"><ChannelsPage channelId={channelId} onSelectChannel={setChannelId} /></main>
+    <main className="story-workspace"><ChannelsPage channelId={channelId} onSelectChannel={setChannelId} previewScopeNames={previewScopeNames} recommendedScopes={channelId ? previewRecommendedScopes.get(channelId) : undefined} /></main>
   </QueryClientProvider>
 }
 
@@ -35,8 +35,13 @@ export const Directory: Story = {
   },
 }
 
+export const MessageMetadata: Story = {
+  args: { initialChannelId: 'public' },
+  parameters: { docs: { description: { story: 'Fixture data showing recommended scopes for Public and total receptions and MeshCore scopes for individual messages.' } } },
+}
+
 export const PacketEvidence: Story = {
-  play: async ({ canvas }) => {
+  play: async ({ canvas, canvasElement }) => {
     await canvas.findByRole('button', { name: /^Browse Public / })
     const selected = await agent.act({ steps: [{ ref: 'Browse Public', action: 'press' }] })
     await expect(selected.ok, selected.error?.message).toBe(true)
@@ -48,8 +53,10 @@ export const PacketEvidence: Story = {
     if (!entry) throw new Error('The latest Public message is missing from the UI SDK snapshot')
     const opened = await agent.act({ steps: [{ ref: entry.ref, action: 'press' }] })
     await expect(opened.ok, opened.error?.message).toBe(true)
-    const evidence = within(await canvas.findByRole('region', { name: 'Packet evidence' }))
-    await expect(latest).toHaveAttribute('aria-expanded', 'true')
+    const inline = window.matchMedia('(min-width: 64rem)').matches
+    const surface = inline ? canvas : within(canvasElement.ownerDocument.body)
+    const evidence = within(await surface.findByRole(inline ? 'region' : 'dialog', { name: 'Packet evidence' }))
+    if (inline) await expect(latest).toHaveAttribute('aria-expanded', 'true')
     await expect(await evidence.findByRole('article', { name: 'Exact packet A4705E' })).toBeVisible()
     await expect(evidence.getByText('Kaunas 1', { exact: true })).toBeVisible()
   },

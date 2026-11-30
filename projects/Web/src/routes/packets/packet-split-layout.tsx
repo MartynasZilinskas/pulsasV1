@@ -1,16 +1,8 @@
-import { Resizable, ResizableHandle, ResizablePanel } from '@ui-sdk/react/resizable'
+import { Resizable, ResizablePanel } from '@ui-sdk/react/resizable'
 import { useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react'
+import { WorkspaceResizeHandle, workspaceGripWidth } from '../../components/ui/workspace-resize-handle'
 
-const gripWidth = 8
-const splitLayoutStyle = { '--packets-grip-width': `${gripWidth}px` } as CSSProperties
-
-function PacketResizeGrip() {
-  return <svg className="packets-split-grip" viewBox="0 0 6 18" aria-hidden="true" focusable="false" fill="currentColor">
-    <circle cx="1.35" cy="4" r="1.1" /><circle cx="4.65" cy="4" r="1.1" />
-    <circle cx="1.35" cy="9" r="1.1" /><circle cx="4.65" cy="9" r="1.1" />
-    <circle cx="1.35" cy="14" r="1.1" /><circle cx="4.65" cy="14" r="1.1" />
-  </svg>
-}
+const splitLayoutStyle = { '--workspace-grip-width': `${workspaceGripWidth}px` } as CSSProperties
 
 function clamp(width: number, min: number, max: number) {
   return Math.min(Math.max(width, min), max)
@@ -46,7 +38,7 @@ export function PacketSplitLayout({ filters, details, children }: {
   const hasFilters = filters != null
   const hasDetails = details != null
   const canResize = hasFilters || hasDetails
-  const available = Math.max(1, width - gripWidth * (Number(hasFilters) + Number(hasDetails)))
+  const available = Math.max(1, width - workspaceGripWidth * (Number(hasFilters) + Number(hasDetails)))
   const filterMin = hasFilters ? 14 * rem : 0
   const detailMin = hasDetails ? 13.5 * rem : 0
   const filterHeadroom = hasFilters ? 6 * rem : 0
@@ -82,10 +74,10 @@ export function PacketSplitLayout({ filters, details, children }: {
     }}>
     <span className="packets-split-unit" ref={unit} aria-hidden="true" />
     {canResize && <ResizablePanel className="packets-split-pane" minSize={percent(filterMin)} maxSize={percent(filterMax)} hidden={!hasFilters}>{filters}</ResizablePanel>}
-    {hasFilters && <ResizableHandle className="packets-split-handle" data-packets-resize="filters" aria-label="Resize packet filters"><PacketResizeGrip /></ResizableHandle>}
+    {hasFilters && <WorkspaceResizeHandle className="packets-split-handle" data-packets-resize="filters" aria-label="Resize packet filters" />}
     <ResizablePanel className="packets-split-pane" minSize={percent(centerMin)}
       render={props => canResize ? <div {...props} /> : <div className="packets-split-pane">{props.children}</div>}>{children}</ResizablePanel>
-    {hasDetails && <ResizableHandle className="packets-split-handle" data-packets-resize="details" aria-label="Resize reception details"><PacketResizeGrip /></ResizableHandle>}
+    {hasDetails && <WorkspaceResizeHandle className="packets-split-handle" data-packets-resize="details" aria-label="Resize reception details" />}
     {canResize && <ResizablePanel className="packets-split-pane" minSize={percent(detailMin)} maxSize={percent(detailMax)} hidden={!hasDetails}>{details}</ResizablePanel>}
   </Resizable>
 }

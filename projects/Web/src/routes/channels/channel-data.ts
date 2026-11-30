@@ -4,7 +4,7 @@ import type { RouteKind } from '../../components/packets/route-badge'
 
 export type ChannelSummary = { id: string; name: string; kind: ChannelKind; latestArrival: string | null }
 export type Packet = { id: string; code: string; route: RouteKind; path: readonly string[] | null; prefixWidth: number; payloadType: string }
-export type Message = { id: string; text: string; sender: string | null; sentAt: string; firstArrivedAt: string; lastArrivedAt: string; firstPacket: Packet }
+export type Message = { id: string; text: string; sender: string | null; sentAt: string; firstArrivedAt: string; lastArrivedAt: string; firstPacket: Packet; receptionCount: number }
 export type Reception = {
   id: string; arrivedAt: string; heardAt: string | null; rssi: number | null; snr: number | null
   observer: { id: string; name: string | null; publicKey: string } | null
@@ -14,10 +14,10 @@ type PageInfo = { hasNextPage: boolean; endCursor: string | null }
 type Connection<T> = { edges: { node: T }[]; pageInfo: PageInfo }
 type PacketResponse = { id: string; shortHash: string; routeType: string; pathPrefixWidth: string; pathHops: { prefix: string }[] | null; payload: { type: number } | null }
 type ChannelResponse = { id: string; name: string; kind: string; latestMessage: { firstArrivedAt: string } | null }
-type MessageResponse = Omit<Message, 'sender' | 'firstPacket'> & { claimedSenderName: string | null; firstPacket: PacketResponse }
+type MessageResponse = Omit<Message, 'sender' | 'firstPacket' | 'receptionCount'> & { claimedSenderName: string | null; firstPacket: PacketResponse; receptions: { totalCount: number } }
 
 const packetFields = `id shortHash routeType pathPrefixWidth pathHops { prefix } payload { type }`
-const messageFields = `id text claimedSenderName sentAt firstArrivedAt lastArrivedAt firstPacket { ${packetFields} }`
+const messageFields = `id text claimedSenderName sentAt firstArrivedAt lastArrivedAt firstPacket { ${packetFields} } receptions(first: 1) { totalCount }`
 const channelFields = `id name kind latestMessage { firstArrivedAt }`
 const nextCursor = ({ pageInfo }: { pageInfo: PageInfo }) => pageInfo.hasNextPage ? pageInfo.endCursor : null
 
@@ -63,7 +63,7 @@ export function useChannelMessages(channelId: string | null) {
       const data = await request<{ meshChannelById: ({ __typename: 'MeshChannel'; messages: Connection<MessageResponse> } & ChannelResponse) | { __typename: 'MeshChannelNotFoundError' } }>(`query ChannelMessages($id: ID!, $after: Cursor) { meshChannelById(id: $id) { __typename ... on MeshChannel { ${channelFields} messages(first: 20, after: $after) { edges { node { ${messageFields} } } pageInfo { hasNextPage endCursor } } } } }`, { id: channelId, after: pageParam }, signal)
       const row = data.meshChannelById
       if (row.__typename === 'MeshChannelNotFoundError') return { channel: null, items: [] as Message[], nextCursor: null }
-      return { channel: channel(row), items: row.messages.edges.map(({ node }) => ({ id: node.id, text: node.text, sender: node.claimedSenderName, sentAt: node.sentAt, firstArrivedAt: node.firstArrivedAt, lastArrivedAt: node.lastArrivedAt, firstPacket: packet(node.firstPacket) })), nextCursor: nextCursor(row.messages) }
+      return { channel: channel(row), items: row.messages.edges.map(({ node }) => ({ id: node.id, text: node.text, sender: node.claimedSenderName, sentAt: node.sentAt, firstArrivedAt: node.firstArrivedAt, lastArrivedAt: node.lastArrivedAt, firstPacket: packet(node.firstPacket), receptionCount: node.receptions.totalCount })), nextCursor: nextCursor(row.messages) }
     },
     getNextPageParam: page => page.nextCursor ?? undefined, retry: false, refetchOnWindowFocus: false,
   })

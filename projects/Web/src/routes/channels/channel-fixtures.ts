@@ -49,7 +49,8 @@ const messages = [
 function createMessage(channel: string, index: number, scope: string | null): ChannelMessageFixture {
   const instant = channelReferenceTime - (48 - index) * 4 * 60_000
   const arrivedAt = new Date(instant).toISOString()
-  const route: RouteKind = index % 5 === 0 ? 'direct' : 'flood'
+  const direct = index % 5 === 0
+  const route: RouteKind = direct ? (scope ? 'transportDirect' : 'direct') : (scope ? 'transportFlood' : 'flood')
   const variantCount = index % 4 === 0 ? 2 : 1
   return {
     id: `${channel}-message-${index}`,
@@ -71,7 +72,7 @@ function createMessage(channel: string, index: number, scope: string | null): Ch
 }
 
 export const channelFixtures: readonly ChannelFixture[] = [
-  { id: 'public', name: 'Public', kind: 'public', messages: Array.from({ length: 48 }, (_, index) => createMessage('public', index, null)) },
+  { id: 'public', name: 'Public', kind: 'public', messages: Array.from({ length: 48 }, (_, index) => createMessage('public', index, index % 4 === 3 ? '#baltics' : null)) },
   { id: 'baltics', name: '#baltics', kind: 'hashtag', messages: Array.from({ length: 34 }, (_, index) => createMessage('baltics', index, '#baltics')) },
   { id: 'kaunas', name: '#kaunas', kind: 'hashtag', messages: Array.from({ length: 9 }, (_, index) => createMessage('kaunas', index, '#kaunas')) },
   { id: 'field-test', name: 'Field test', kind: 'shared-key', messages: [createMessage('field-test', 46, null), createMessage('field-test', 47, null)] },

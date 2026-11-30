@@ -525,6 +525,7 @@ public partial class PathAssessmentIntegrationTests
               id name kind latestMessage { firstArrivedAt }
               messages(first: 20, after: $after) { edges { node { id text claimedSenderName sentAt firstArrivedAt lastArrivedAt
                 firstPacket { id shortHash routeType pathPrefixWidth pathHops { prefix } payload { type } }
+                receptions(first: 1) { totalCount }
               } } pageInfo { hasNextPage endCursor } }
             } } }
             """,
@@ -535,6 +536,16 @@ public partial class PathAssessmentIntegrationTests
             "MeshChannel",
             webData.GetProperty("meshChannelById").GetProperty("__typename").GetString()
         );
+        var webMessage = Assert.Single(
+            webData
+                .GetProperty("meshChannelById")
+                .GetProperty("messages")
+                .GetProperty("edges")
+                .EnumerateArray()
+                .Select(edge => edge.GetProperty("node")),
+            node => node.GetProperty("id").GetGuid() == messageId
+        );
+        Assert.Equal(3, webMessage.GetProperty("receptions").GetProperty("totalCount").GetInt64());
         const string backlinkQuery = """
             query($id: ID!) { meshPacketById(id: $id) { ... on MeshPacket {
               payload { ... on GroupTextPayload { chatMessage { id } } }

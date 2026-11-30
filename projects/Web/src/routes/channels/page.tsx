@@ -1,16 +1,35 @@
 'use client'
 
 import { Button } from '@ui-sdk/react/button'
-import { createFocusRecovery } from '@ui-sdk/core'
-import { useLayoutEffect, useRef, useState } from 'react'
+import { Drawer, DrawerBackdrop, DrawerClose, DrawerContent, DrawerTitle } from '@ui-sdk/react/drawer'
+import { Fragment, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactElement } from 'react'
 import { ChannelDirectoryItem } from '../../components/channels/channel-directory-item'
 import { ChannelKindIcon } from '../../components/channels/channel-kind-icon'
 import { ChannelMessageRow } from '../../components/channels/channel-message-row'
 import { PacketTypeBadge, type PacketTypeCode } from '../../components/packets/packet-type-badge'
 import { RouteBadge } from '../../components/packets/route-badge'
 import { SectionError, StateRegion } from '../../components/ui/generic-states'
+import { Panel, PanelHeader } from '../../components/ui/panel'
 import { useChannels, useChannelMessages, useMessageReceptions, type ChannelSummary, type Message, type Packet, type Reception } from './channel-data'
+import { ChannelsSplitLayout } from './channels-split-layout'
 import './page.css'
+
+const inlineEvidenceQuery = '(min-width: 64rem)'
+const phoneQuery = '(width < 48rem)'
+const evidenceId = 'channel-message-evidence'
+const evidenceTitleId = 'channels-evidence-title'
+const drawerPhysics = { response: 0.07 }
+
+function subscribeToLayout(notify: () => void) {
+  const queries = [inlineEvidenceQuery, phoneQuery].map(query => window.matchMedia(query))
+  for (const query of queries) query.addEventListener('change', notify)
+  return () => { for (const query of queries) query.removeEventListener('change', notify) }
+}
+
+function channelsLayout() {
+  if (window.matchMedia(inlineEvidenceQuery).matches) return 'inline'
+  return window.matchMedia(phoneQuery).matches ? 'phone' : 'compact'
+}
 
 function uniqueItems<T extends { id: string }>(items: readonly T[]): T[] {
   return [...new Map(items.map(item => [item.id, item])).values()]
@@ -42,10 +61,26 @@ function ReceptionRow({ reception }: { reception: Reception }) {
   </li>
 }
 
-function MessageEvidence({ message, channelId, onClose, returnFocus }: { message: Message; channelId: string; onClose: () => void; returnFocus: () => HTMLElement | null }) {
-  const root = useRef<HTMLElement>(null)
+const closeEvidenceIcon = <svg aria-hidden="true" focusable="false" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
+  <path d="m6 6 12 12M6 18 18 6" />
+</svg>
+
+function EvidenceHeader({ title, close }: { title: ReactElement; close: ReactElement }) {
+  return <PanelHeader className="channels-pane-header channels-evidence-header" title={title} trailing={close} />
+}
+
+function InlineEvidence({ children, onClose }: { children: ReactElement; onClose: () => void }) {
   const heading = useRef<HTMLHeadingElement>(null)
-  const query = useMessageReceptions(message.id, channelId)
+  useLayoutEffect(() => { heading.current?.focus({ preventScroll: true }) }, [])
+
+  return <Panel id={evidenceId} className="channels-evidence" aria-labelledby={evidenceTitleId}>
+    <EvidenceHeader title={<h2 id={evidenceTitleId} ref={heading} tabIndex={-1}>Packet evidence</h2>}
+      close={<Button className="channels-control channels-evidence-close" aria-label="Close packet evidence" onClick={onClose}>{closeEvidenceIcon}</Button>} />
+    {children}
+  </Panel>
+}
+
+function MessageEvidence({ message, query }: { message: Message; query: ReturnType<typeof useMessageReceptions> }) {
   const receptions = uniqueItems(query.data?.pages.flatMap(page => page.items) ?? [])
   const groups = new Map<string, { packet: Packet | null; receptions: Reception[] }>()
   for (const reception of receptions) {
@@ -55,24 +90,12 @@ function MessageEvidence({ message, channelId, onClose, returnFocus }: { message
     groups.set(id, group)
   }
   const total = query.data?.pages[0]?.totalCount
-  const [recovery] = useState(() => createFocusRecovery({ fallback: returnFocus }))
-  useLayoutEffect(() => {
-    if (root.current) return recovery.bind(root.current, { key: message.id, props: {} })
-  }, [message.id, recovery])
-  useLayoutEffect(() => {
-    let active = true
-    // Strict Mode rebinds recovery before its queued focus restoration completes.
-    queueMicrotask(() => { if (active) heading.current?.focus({ preventScroll: true }) })
-    return () => { active = false }
-  }, [message.id])
 
   function moreReceptions() {
     if (query.hasNextPage && !query.isFetchingNextPage && !query.isError) void query.fetchNextPage()
   }
 
-  return <section ref={root} id="channel-message-evidence" className="channels-evidence" aria-labelledby="channels-evidence-title">
-    <header className="channels-pane-header"><h2 id="channels-evidence-title" ref={heading} tabIndex={-1}>Packet evidence</h2><Button className="channels-control" aria-label="Close packet evidence" onClick={onClose}>Close <span aria-hidden="true">×</span></Button></header>
-    <div className="channels-scroll channel-evidence-scroll" tabIndex={0} aria-label="Packet evidence scroll area" onScroll={event => {
+  return <div className="channels-scroll channel-evidence-scroll" tabIndex={0} aria-label="Packet evidence scroll area" data-drawer-no-drag="" onScroll={event => {
       const element = event.currentTarget
       if (element.scrollHeight - element.scrollTop - element.clientHeight < 120) moreReceptions()
     }}>
@@ -95,16 +118,18 @@ function MessageEvidence({ message, channelId, onClose, returnFocus }: { message
         <p className="channel-evidence-note">Path prefixes are not verified node identities. Arrival and observer hearing times are separate clocks.</p>
       </div>
     </div>
-  </section>
 }
 
 type ReadingAnchor = { id: string; offset: number }
 
-function ChannelThread({ channel, channelId, query, evidence, onInspect, onBack }: {
+function ChannelThread({ channel, channelId, query, evidence, opensDialog, previewScopeNames, recommendedScopes, onInspect, onBack }: {
   channel: ChannelSummary | null | undefined
   channelId: string | null
   query: ReturnType<typeof useChannelMessages>
   evidence: Message | null
+  opensDialog: boolean
+  previewScopeNames?: ReadonlyMap<string, string>
+  recommendedScopes?: readonly string[]
   onInspect: (message: Message, trigger: HTMLElement) => void
   onBack: () => void
 }) {
@@ -122,6 +147,8 @@ function ChannelThread({ channel, channelId, query, evidence, onInspect, onBack 
   const messages = uniqueItems(query.data?.pages.flatMap(page => page.items) ?? []).reverse()
   const hasOlder = Boolean(query.hasNextPage)
   const cursor = query.data?.pages.at(-1)?.nextCursor ?? null
+  const scopes = channel ? recommendedScopes : undefined
+  const hasScopes = Boolean(scopes?.length)
 
   function requestOlder(retry = false) {
     const element = scroll.current
@@ -180,9 +207,14 @@ function ChannelThread({ channel, channelId, query, evidence, onInspect, onBack 
 
   return <section className="channels-thread" aria-labelledby="channels-thread-title">
     <header className="channels-pane-header">
-      {channelId && <Button className="channels-control channels-mobile-back" aria-label="Back to channels" onClick={onBack}><span aria-hidden="true">←</span> Channels</Button>}
+      {channelId && <Button className="channels-control channels-mobile-back" aria-label="Back to channels" onClick={onBack}><span aria-hidden="true">←</span></Button>}
       {channel && <ChannelKindIcon kind={channel.kind} />}
-      <h2 id="channels-thread-title" ref={title} tabIndex={-1}>{channel?.name ?? (channelId ? query.isPending ? 'Loading channel…' : 'Unavailable channel' : 'Messages')}</h2>
+      <div className="channels-thread-heading">
+        <h2 id="channels-thread-title" ref={title} tabIndex={-1} aria-describedby={hasScopes ? 'channels-recommended-scopes' : undefined}>{channel?.name ?? (channelId ? query.isPending ? 'Loading channel…' : 'Unavailable channel' : 'Messages')}</h2>
+        {hasScopes && <p className="channels-recommended-scopes" id="channels-recommended-scopes">Recommended scopes: {scopes?.map((scope, index) => <Fragment key={scope}>
+          {index > 0 && ', '}<span className="channels-recommended-scope" data-tone="green">{scope}</span>
+        </Fragment>)}</p>}
+      </div>
       {channel && <span className="channels-readonly">Read only</span>}
     </header>
     <StateRegion className="channels-pane-state" state={channelId && !query.data && query.isPending ? 'loading' : channelId && !query.data && query.isError ? 'error' : 'ready'} label="Channel messages" error={<SectionError title="Messages couldn’t load" description="Try again or choose another channel." onRetry={() => { void query.refetch() }} retryLabel="Retry messages" />}>
@@ -211,7 +243,7 @@ function ChannelThread({ channel, channelId, query, evidence, onInspect, onBack 
         <div className={`channels-message-content${messages.length ? '' : ' channels-message-content-empty'}`}>
           {!channelId ? <p className="channels-empty">Select a channel</p> : !query.isPending && !query.isError && !channel ? <SectionError title="Channel unavailable" description="Choose another channel from the directory." onRetry={onBack} retryLabel="Back to channels" /> : !messages.length ? <p className="channels-empty">No messages in this channel</p> : <>
             <div className="channels-history">{query.isError ? <><span role="alert">History couldn’t load. Loaded messages remain available.</span><Button className="channels-control" onClick={() => { if (hasOlder) requestOlder(true); else void query.refetch() }}>Retry history</Button></> : <span role="status">{query.isFetchingNextPage ? 'Loading older messages…' : hasOlder ? 'Scroll up for older messages' : 'Beginning of history'}</span>}</div>
-            <ol className="channels-messages" aria-label={`${channel?.name ?? 'Channel'} messages`}>{messages.map(message => <li key={message.id} data-message-id={message.id}><ChannelMessageRow sender={message.sender} text={message.text} arrival={message.firstArrivedAt} selected={evidence?.id === message.id} evidenceId="channel-message-evidence" onSelect={trigger => {
+            <ol className="channels-messages" aria-label={`${channel?.name ?? 'Channel'} messages`}>{messages.map(message => <li key={message.id} data-message-id={message.id}><ChannelMessageRow sender={message.sender} text={message.text} arrival={message.firstArrivedAt} receptionCount={message.receptionCount} scopeName={previewScopeNames?.get(message.id)} selected={evidence?.id === message.id} evidenceId={evidenceId} opensDialog={opensDialog} onSelect={trigger => {
               rememberPosition()
               following.current = false
               onInspect(message, trigger)
@@ -224,13 +256,21 @@ function ChannelThread({ channel, channelId, query, evidence, onInspect, onBack 
   </section>
 }
 
-export default function ChannelsPage({ channelId, onSelectChannel }: { channelId: string | null; onSelectChannel: (id: string | null) => void }) {
+export default function ChannelsPage({ channelId, onSelectChannel, previewScopeNames, recommendedScopes }: {
+  channelId: string | null
+  onSelectChannel: (id: string | null) => void
+  previewScopeNames?: ReadonlyMap<string, string>
+  recommendedScopes?: readonly string[]
+}) {
+  const layout = useSyncExternalStore(subscribeToLayout, channelsLayout, () => 'compact')
+  const inline = layout === 'inline'
   const directory = useChannels()
   const channels = uniqueItems(directory.data?.pages.flatMap(page => page.items) ?? [])
   const messages = useChannelMessages(channelId)
   const channel = messages.data?.pages[0]?.channel
   const [selection, setSelection] = useState<{ channel: string; message: Message } | null>(null)
   const evidence = selection?.channel === channelId ? selection.message : null
+  const receptions = useMessageReceptions(evidence?.id ?? null, channelId)
   const evidenceTrigger = useRef<HTMLElement | null>(null)
   const channelTriggers = useRef(new Map<string, HTMLButtonElement>())
   const previousChannel = useRef(channelId)
@@ -248,13 +288,13 @@ export default function ChannelsPage({ channelId, onSelectChannel }: { channelId
     if (directory.hasNextPage && !directory.isFetchingNextPage && !directory.isError) void directory.fetchNextPage()
   }
 
-  return <div className="channels-workspace" data-selected={Boolean(channelId)} data-evidence={Boolean(evidence)} role="region" aria-label="Channels workspace" onKeyDown={event => {
-    if (event.key !== 'Escape' || event.defaultPrevented) return
-    if (evidence) { event.stopPropagation(); setSelection(null) }
-    else if (channelId && window.matchMedia('(max-width: 47.999rem)').matches) { event.stopPropagation(); onSelectChannel(null) }
-  }}>
-    <section className="channels-directory" aria-labelledby="channels-directory-title">
-      <header className="channels-pane-header"><h1 id="channels-directory-title">Channels</h1><span className="channels-readonly">Public</span></header>
+  function closeInlineEvidence() {
+    setSelection(null)
+    evidenceTrigger.current?.focus({ preventScroll: true })
+  }
+
+  const channelDirectory = <section className="channels-directory" aria-labelledby="channels-directory-title">
+      <header className="channels-pane-header"><h1 id="channels-directory-title">Channels</h1></header>
       <StateRegion className="channels-pane-state" state={!directory.data && directory.isPending ? 'loading' : !directory.data && directory.isError ? 'error' : 'ready'} label="Public channels" error={<SectionError title="Channels couldn’t load" description="Try loading the public channel directory again." onRetry={() => { void directory.refetch() }} retryLabel="Retry channels" />}>
         <nav className="channels-scroll" aria-label="Channel directory" onScroll={event => {
           const element = event.currentTarget
@@ -267,7 +307,29 @@ export default function ChannelsPage({ channelId, onSelectChannel }: { channelId
         </nav>
       </StateRegion>
     </section>
-    <ChannelThread key={channelId ?? 'none'} channel={channel} channelId={channelId} query={messages} evidence={evidence} onInspect={(message, trigger) => { evidenceTrigger.current = trigger; setSelection({ channel: channelId!, message }) }} onBack={() => onSelectChannel(null)} />
-    {evidence && <MessageEvidence key={evidence.id} message={evidence} channelId={channelId!} onClose={() => setSelection(null)} returnFocus={() => evidenceTrigger.current} />}
-  </div>
+
+  const evidenceBody = evidence ? <MessageEvidence key={evidence.id} message={evidence} query={receptions} /> : null
+  const inspector = inline && evidenceBody && <InlineEvidence key={evidence?.id} onClose={closeInlineEvidence}>{evidenceBody}</InlineEvidence>
+
+  return <>
+    <section className="channels-workspace" data-selected={Boolean(channelId)} aria-label="Channels workspace" onKeyDown={event => {
+      if (event.key !== 'Escape' || event.defaultPrevented) return
+      if (inline && evidence) { event.preventDefault(); event.stopPropagation(); closeInlineEvidence() }
+      else if (!evidence && channelId && layout === 'phone') { event.stopPropagation(); onSelectChannel(null) }
+    }}>
+      <ChannelsSplitLayout phone={layout === 'phone'} directory={channelDirectory} evidence={inspector || undefined}>
+        <ChannelThread key={channelId ?? 'none'} channel={channel} channelId={channelId} query={messages} evidence={evidence} opensDialog={!inline} previewScopeNames={previewScopeNames} recommendedScopes={recommendedScopes} onInspect={(message, trigger) => { evidenceTrigger.current = trigger; setSelection({ channel: channelId!, message }) }} onBack={() => onSelectChannel(null)} />
+      </ChannelsSplitLayout>
+    </section>
+    {!inline && <Drawer side="right" modal closeOnOutsidePress physics={drawerPhysics} open={Boolean(evidence)} onOpenChange={open => {
+      if (!open) setSelection(null)
+    }}>
+      <DrawerBackdrop className="channels-evidence-backdrop" />
+      <DrawerContent id={evidenceId} className="channels-evidence channels-evidence-drawer" render={<Panel />} initialFocus="content" finalFocus={() => evidenceTrigger.current}>
+        <EvidenceHeader title={<DrawerTitle render={<h2 />}>Packet evidence</DrawerTitle>}
+          close={<DrawerClose className="channels-control channels-evidence-close" aria-label="Close packet evidence" data-drawer-no-drag="">{closeEvidenceIcon}</DrawerClose>} />
+        {evidenceBody}
+      </DrawerContent>
+    </Drawer>}
+  </>
 }

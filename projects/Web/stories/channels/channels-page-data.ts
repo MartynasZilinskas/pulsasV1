@@ -8,6 +8,15 @@ import {
 
 type Scenario = 'ready' | 'empty' | 'retry-directory'
 
+export const previewRecommendedScopes: ReadonlyMap<string, readonly string[]> = new Map([
+  ['public', ['#eu', '#lt']],
+])
+
+export const previewScopeNames = new Map(channelFixtures.flatMap(channel => channel.messages.flatMap(message => {
+  const scope = message.packets[0]?.scope
+  return scope ? [[message.id, scope] as const] : []
+})))
+
 const channelKinds = { public: 'STANDARD_PUBLIC', hashtag: 'HASHTAG', 'shared-key': 'EXPLICIT_KEY', unknown: 'UNKNOWN' }
 const routeTypes = { flood: 'FLOOD', direct: 'DIRECT', transportFlood: 'TRANSPORT_FLOOD', transportDirect: 'TRANSPORT_DIRECT' }
 const prefixWidths = { 1: 'ONE_BYTE', 2: 'TWO_BYTES', 3: 'THREE_BYTES' }
@@ -47,6 +56,7 @@ function message(fixture: ChannelMessageFixture) {
     sentAt: fixture.sentAt ?? new Date(arrival - 12_000).toISOString(),
     firstArrivedAt: fixture.firstArrivedAt, lastArrivedAt: fixture.packets.at(-1)!.arrivedAt,
     firstPacket: packet(fixture.packets[0]),
+    receptions: { totalCount: fixture.packets.reduce((count, packet) => count + packet.observers.length, 0) },
   }
 }
 

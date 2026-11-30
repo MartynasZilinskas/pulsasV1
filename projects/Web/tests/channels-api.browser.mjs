@@ -19,6 +19,7 @@ const message = index => ({
   id: `message-${index}`, text: index === 47 ? diagnosticMessage : `Arrival message ${index}`,
   claimedSenderName: index === 44 ? null : 'Claimed sender', sentAt: instant(48 - index),
   firstArrivedAt: index === 47 ? '2026-11-20T10:47:00.123Z' : instant(index), lastArrivedAt: instant(index + 1), firstPacket: packet(),
+  receptions: { totalCount: index === 47 ? 6 : index === 46 ? 1 : 0 },
 })
 const reception = index => ({
   id: `reception-${index}`, arrivedAt: instant(index), heardAt: index === 0 ? null : instant(index - 1),
@@ -61,6 +62,7 @@ async function withChannels(options, verify, search = '', scenario = {}) {
       } else if (kind === 'messages') {
         const id = variables.id ?? variables.channelId
         const items = id === 'quiet' ? [] : id === 'field-test' ? [message(47), message(46)] : Array.from({ length: after === 'history-2' ? 8 : 20 }, (_, index) => message((after === 'history-2' ? 7 : after ? 27 : 47) - index))
+        if (scenario.messageText !== undefined && items[0]?.id === 'message-47') items[0].text = scenario.messageText
         if (scenario.duplicates && after) items.unshift(message(28))
         data = { meshChannelById: id === 'missing' ? { __typename: 'MeshChannelNotFoundError', message: 'Not found' } : { ...channel(id, id === 'quiet' ? '#off-grid' : id === 'field-test' ? 'Field test' : 'Public'), messages: connection(items, id === 'public' && after !== 'history-2', after ? 'history-2' : 'history-1') } }
       } else {
@@ -93,7 +95,7 @@ async function withChannels(options, verify, search = '', scenario = {}) {
 }
 
 const timeline = page => page.getByLabel('Message timeline', { exact: true })
-const evidence = page => page.getByRole('region', { name: 'Packet evidence', exact: true })
+const evidence = page => page.getByRole('region', { name: 'Packet evidence', exact: true }).or(page.getByRole('dialog', { name: 'Packet evidence', exact: true }))
 const rows = page => page.locator('[data-message-id]')
 const browseChannel = (page, name) => page.getByRole('button', { name: new RegExp(`^Browse ${RegExp.escape(name)} (?:Arrived |No messages$)`) })
 const settled = page => page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
@@ -116,7 +118,7 @@ test('production channel directory uses read-only API data, URL selection and re
     assert.equal(await rows(page).last().getAttribute('data-message-id'), 'message-47')
     const latest = rows(page).last().getByRole('button', { name: /^Inspect message from Claimed sender .+ Packet text stays text: <img / })
     await latest.waitFor()
-    assert.equal(await latest.getAttribute('aria-description'), 'First arrived 2026-11-20T10:47:00.123Z')
+    assert.equal(await latest.getAttribute('aria-description'), 'First arrived 2026-11-20T10:47:00.123Z · 6 receptions')
     assert.equal(await page.locator('.channel-message-counts').count(), 0, 'No inferred variant or observer totals')
     assert.equal(await page.getByRole('textbox').count(), 0)
     assert.equal(await page.getByRole('button', { name: /^(send|send message)$/i }).count(), 0)
@@ -205,6 +207,139 @@ test('wheel, native scrolling, resize and evidence do not drain history', async 
   }, '?channel=public', { delay: 60 })
 })
 
+test('a message reveals Show packet beneath its timestamp on hover and keyboard focus', async () => {
+  await withChannels({}, async page => {
+    await waitRows(page, 20)
+    await settled(page)
+    const row = rows(page).last().getByRole('button')
+    const action = row.getByText('Show packet →', { exact: true })
+    const isRevealed = () => action.evaluate(node => node.checkVisibility({ opacityProperty: true, visibilityProperty: true }))
+    const original = await row.boundingBox()
+    assert.equal(await isRevealed(), false)
+    await row.hover()
+    assert.equal(await isRevealed(), true)
+    const [time, cue] = await Promise.all([row.locator('time').boundingBox(), action.boundingBox()])
+    assert.ok(cue.y >= time.y + time.height - 1, 'The action is below relative time')
+    assert.ok(Math.abs(cue.x + cue.width - time.x - time.width) <= 1, 'The action and time share a right edge')
+    assert.deepEqual(await row.boundingBox(), original, 'Revealing the action does not shift the row')
+    await page.mouse.move(0, 0)
+    await page.keyboard.press('Tab')
+    await row.focus()
+    assert.equal(await isRevealed(), true)
+    await row.press('Enter')
+    await evidence(page).waitFor()
+  }, '?channel=public')
+})
+
+test('sender metadata uses the total reception count before loading any evidence', async () => {
+  await withChannels({}, async (page, calls) => {
+    await waitRows(page, 20)
+    for (const [id, label] of [[47, '6 receptions'], [46, '1 reception'], [45, '0 receptions']]) {
+      const row = page.locator(`[data-message-id="message-${id}"]`).getByRole('button')
+      assert.ok(await row.getByText(label, { exact: true }).isVisible())
+    }
+    const history = calls.filter(call => call.query.startsWith('query ChannelMessages'))
+    assert.ok(history.length > 0)
+    assert.ok(history.every(call => /receptions\(first: 1\)\s*\{\s*totalCount\s*\}/.test(call.query)))
+    assert.ok(calls.every(call => !call.query.startsWith('query MessageReceptions')))
+    await rows(page).last().getByRole('button').press('Enter')
+    await evidence(page).getByText(/3 loaded of 6 receptions/).waitFor()
+    assert.ok(await rows(page).last().getByText('6 receptions', { exact: true }).isVisible())
+  }, '?channel=public')
+})
+
+test('message line breaks and blank lines render in the timeline and packet evidence', async () => {
+  const lines = ['First line', 'Second line', 'After a blank line']
+  const messageText = `${lines[0]}\r\n${lines[1]}\n\n${lines[2]}`
+  const assertLines = async text => {
+    const { content, lineHeight, tops } = await text.evaluate((element, lines) => {
+      const content = element.textContent
+      const range = document.createRange()
+      const tops = lines.map(line => {
+        const start = content.indexOf(line)
+        range.setStart(element.firstChild, start)
+        range.setEnd(element.firstChild, start + 1)
+        return range.getBoundingClientRect().top
+      })
+      return { content, lineHeight: parseFloat(getComputedStyle(element).lineHeight), tops }
+    }, lines)
+    assert.equal(content, messageText)
+    assert.ok(Math.abs(tops[1] - tops[0] - lineHeight) <= 1, 'CRLF starts a new line')
+    assert.ok(Math.abs(tops[2] - tops[1] - 2 * lineHeight) <= 1, 'A blank line keeps its vertical space')
+  }
+  for (const width of [1440, 390]) {
+    await withChannels({ viewport: { width, height: 900 }, hasTouch: width === 390 }, async page => {
+      await waitRows(page, 20)
+      const row = rows(page).last().getByRole('button')
+      await assertLines(row.locator('.channel-message-text'))
+      if (width === 390) await row.tap()
+      else await row.press('Enter')
+      const text = evidence(page).locator('.channel-evidence-text')
+      await text.waitFor()
+      await assertLines(text)
+      await noOverflow(page)
+    }, '?channel=public', { messageText })
+  }
+})
+
+test('desktop message evidence is an in-flow inspector with a keyboard and pointer resize grip', async () => {
+  await withChannels({}, async page => {
+    await waitRows(page, 20)
+    const opener = rows(page).last().getByRole('button')
+    await opener.press('Enter')
+    const panel = page.getByRole('region', { name: 'Packet evidence', exact: true })
+    await panel.waitFor()
+    const grip = page.getByRole('separator', { name: /resize.*evidence/i })
+    await grip.waitFor()
+    const [initial, thread, handle] = await Promise.all([panel.boundingBox(), timeline(page).boundingBox(), grip.boundingBox()])
+    assert.ok(handle.width > 0 && thread.x + thread.width <= handle.x + 1 && handle.x + handle.width <= initial.x + 1)
+    await grip.press('ArrowLeft')
+    assert.ok((await panel.boundingBox()).width > initial.width, 'Keyboard can widen evidence')
+    const resized = await panel.boundingBox()
+    const target = await grip.boundingBox()
+    await page.mouse.move(target.x + target.width / 2, target.y + target.height / 2)
+    await page.mouse.down()
+    await page.mouse.move(target.x + target.width / 2 + 20, target.y + target.height / 2, { steps: 4 })
+    await page.mouse.up()
+    const finalWidth = (await panel.boundingBox()).width
+    assert.ok(finalWidth < resized.width, 'Dragging can narrow evidence')
+    assert.equal((await grip.boundingBox()).width, handle.width, 'The grip reserves the same space throughout resize')
+    await panel.getByRole('button', { name: 'Close packet evidence', exact: true }).click()
+    await panel.waitFor({ state: 'hidden' })
+    assert.ok(await opener.evaluate(node => node === document.activeElement))
+    assert.equal(await grip.count(), 0)
+    await opener.press('Enter')
+    await panel.waitFor()
+    assert.ok(Math.abs((await panel.boundingBox()).width - finalWidth) < 1, 'Evidence keeps its preferred width when reopened')
+    await noOverflow(page)
+  }, '?channel=public')
+})
+
+test('an open message keeps its evidence and conversation when crossing the packet breakpoint', async () => {
+  await withChannels({ viewport: { width: 1024, height: 844 } }, async (page, calls) => {
+    await waitRows(page, 20)
+    const scroller = page.locator('.channels-message-scroll')
+    const original = await scroller.elementHandle()
+    const opener = rows(page).last().getByRole('button')
+    const inspector = page.getByRole('region', { name: 'Packet evidence', exact: true })
+    const drawer = page.getByRole('dialog', { name: 'Packet evidence', exact: true })
+    await opener.press('Enter')
+    await inspector.getByText(diagnosticMessage, { exact: true }).waitFor()
+    await inspector.getByRole('article').first().waitFor()
+    await page.setViewportSize({ width: 1023, height: 844 })
+    await drawer.getByText(diagnosticMessage, { exact: true }).waitFor()
+    assert.ok(await original.evaluate(node => node.isConnected && node.clientHeight > 0))
+    await page.setViewportSize({ width: 1024, height: 844 })
+    await inspector.getByRole('article').first().waitFor()
+    assert.ok(await original.evaluate(node => node.isConnected && node.clientHeight > 0))
+    assert.equal(calls.filter(call => call.query.includes('meshChannelMessageById')).length, 1)
+    await inspector.getByRole('button', { name: 'Close packet evidence', exact: true }).click()
+    await inspector.waitFor({ state: 'hidden' })
+    assert.ok(await opener.evaluate(node => node === document.activeElement))
+    await noOverflow(page)
+  }, '?channel=public')
+})
+
 test('direct receptions retain exact packet identity, observer clocks and honest partial totals', async () => {
   await withChannels({}, async page => {
     await waitRows(page, 20)
@@ -281,22 +416,93 @@ test('empty channels, empty evidence and missing URL channel remain distinct', a
   await withChannels({}, async page => { await page.getByText('No public channels available', { exact: true }).waitFor() }, '', { emptyDirectory: true })
 })
 
+test('mobile evidence opens as a drawer over an unchanged conversation', async () => {
+  for (const width of [320, 390]) for (const hasTouch of [false, true]) {
+    await withChannels({ viewport: { width, height: 844 }, hasTouch }, async page => {
+      const directory = page.getByRole('region', { name: 'Channels', exact: true })
+      const thread = page.getByRole('region', { name: 'Public', exact: true })
+      const channel = browseChannel(page, 'Public')
+      const activate = control => hasTouch ? control.tap() : control.press('Enter')
+      await channel.waitFor()
+      const bounds = await directory.boundingBox()
+      const checkPane = async pane => {
+        await pane.waitFor()
+        assert.deepEqual(await pane.boundingBox(), bounds)
+        assert.equal((await pane.locator('header').boundingBox()).height, 56)
+      }
+      await checkPane(directory)
+      await activate(channel)
+      await checkPane(thread)
+      const back = thread.getByRole('button', { name: 'Back to channels', exact: true })
+      const backBox = await back.boundingBox()
+      assert.equal(backBox.width, 44)
+      assert.equal(backBox.height, backBox.width)
+      const opener = rows(page).last().getByRole('button')
+      const messageTimeline = page.locator('.channels-message-scroll')
+      const originalTimeline = await messageTimeline.elementHandle()
+      const previousScroll = await messageTimeline.evaluate(node => node.scrollTop)
+      await activate(opener)
+      const drawer = page.getByRole('dialog', { name: 'Packet evidence', exact: true })
+      await drawer.waitFor()
+      await drawer.evaluate(node => Promise.allSettled(node.getAnimations().map(animation => animation.finished)))
+      assert.equal(await drawer.getAttribute('data-side'), 'right')
+      assert.equal(await drawer.getAttribute('aria-modal'), 'true')
+      const drawerBox = await drawer.boundingBox()
+      assert.ok(Math.abs(drawerBox.x) <= 1 && Math.abs(drawerBox.y) <= 1)
+      assert.ok(Math.abs(drawerBox.width - width) <= 1 && Math.abs(drawerBox.height - 844) <= 1)
+      assert.ok(await originalTimeline.evaluate(node => node.isConnected && node.clientHeight > 0))
+      const close = drawer.getByRole('button', { name: 'Close packet evidence', exact: true })
+      const closeBox = await close.boundingBox()
+      assert.ok(closeBox.height >= 44 && closeBox.width >= 44)
+      await close.focus()
+      await page.keyboard.press('Shift+Tab')
+      assert.ok(await drawer.evaluate(node => node.contains(document.activeElement)), 'Keyboard focus stays in the modal')
+      if (hasTouch) await close.tap()
+      else await page.keyboard.press('Escape')
+      await drawer.waitFor({ state: 'hidden' })
+      await page.waitForFunction(() => document.activeElement?.closest('[data-message-id]')?.getAttribute('data-message-id') === 'message-47')
+      assert.equal(await messageTimeline.evaluate(node => node.scrollTop), previousScroll)
+      assert.notEqual(await opener.getAttribute('aria-expanded'), 'true')
+      assert.equal(await page.getByRole('button', { name: /show (details|packet evidence)/i }).count(), 0)
+      await checkPane(thread)
+      await activate(back)
+      await checkPane(directory)
+      assert.ok(await channel.evaluate(node => node === document.activeElement))
+      await noOverflow(page)
+    })
+  }
+})
+
 test('mobile drill-down, focus recovery, enlarged text and both themes', async () => {
   for (const width of [320, 390, 900, 1440]) {
     for (const colorScheme of ['light', 'dark']) {
       await withChannels({ viewport: { width, height: 900 }, colorScheme, isMobile: width < 1024, hasTouch: width < 1024 }, async page => {
         await page.evaluate(() => { document.documentElement.style.fontSize = '20px' })
+        const directory = page.getByRole('region', { name: 'Channels', exact: true })
+        assert.equal(await directory.locator('header').getByText('Public', { exact: true }).count(), 0)
+        const more = directory.getByRole('button', { name: 'More channels', exact: true })
+        await more.waitFor()
+        const [navBox, moreBox] = await Promise.all([directory.getByRole('navigation').boundingBox(), more.boundingBox()])
+        const leftInset = moreBox.x - navBox.x
+        const rightInset = navBox.x + navBox.width - moreBox.x - moreBox.width
+        assert.ok(leftInset >= 0 && leftInset <= 21 && Math.abs(leftInset - rightInset) <= 1, 'Paging spans the directory with matching side insets')
+        assert.ok(moreBox.height >= 44 && moreBox.height < 55, 'Paging is more compact but remains touch-friendly with enlarged text')
         await browseChannel(page, 'Public').click()
         await waitRows(page, 20)
         const trigger = rows(page).last().getByRole('button')
         await trigger.click()
         await evidence(page).waitFor()
-        assert.equal(await timeline(page).isVisible(), width >= 1280)
+        assert.equal(await page.getByRole('dialog', { name: 'Packet evidence', exact: true }).isVisible(), width < 1024)
+        assert.ok(await page.locator('.channels-message-scroll').isVisible(), 'The conversation stays in layout behind evidence')
         await noOverflow(page)
         await page.getByRole('button', { name: 'Close packet evidence', exact: true }).click()
+        await evidence(page).waitFor({ state: 'hidden' })
         assert.ok(await trigger.evaluate(node => node === document.activeElement))
         if (width < 768) {
-          await page.getByRole('button', { name: 'Back to channels', exact: true }).click()
+          const back = page.getByRole('button', { name: 'Back to channels', exact: true })
+          assert.equal((await back.innerText()).trim(), '←')
+          await back.press('Enter')
+          assert.equal(new URL(page.url()).searchParams.has('channel'), false)
           assert.ok(await browseChannel(page, 'Public').evaluate(node => node === document.activeElement))
           assert.ok(await page.getByRole('navigation', { name: 'Channel directory' }).isVisible())
         }
@@ -334,6 +540,34 @@ test('SDK agent discovers and operates real channel browser controls', async () 
     assert.equal((await act([{ ref: 'Browse #off-grid', action: 'press' }])).ok, true)
     await page.getByText('No messages in this channel', { exact: true }).waitFor()
   }, '', { agent: true })
+
+  await withChannels({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true }, async page => {
+    await waitRows(page, 20)
+    const opened = await page.evaluate(async () => {
+      const { agent } = await import('/tests/app-agent.mjs')
+      const row = agent.snapshot().find(entry => !entry.offPage && entry.label?.includes('Packet text stays text:'))
+      return row && agent.act({ steps: [{ ref: row.ref, action: 'press' }] })
+    })
+    assert.ok(opened?.ok, opened?.error?.message)
+    const drawer = page.getByRole('dialog', { name: 'Packet evidence', exact: true })
+    await drawer.waitFor()
+    const closed = await page.evaluate(async () => {
+      const { agent } = await import('/tests/app-agent.mjs')
+      const drawer = agent.snapshot().find(entry => !entry.offPage && entry.component === 'drawer' && entry.label === 'Packet evidence')
+      return drawer && agent.act({ steps: [{ ref: drawer.ref, action: 'press', args: ['Close packet evidence'] }] })
+    })
+    assert.ok(closed?.ok, closed?.error?.message ?? 'Packet evidence drawer must be discoverable')
+    await drawer.waitFor({ state: 'hidden' })
+    const result = await page.evaluate(async () => {
+      const { agent } = await import('/tests/app-agent.mjs')
+      if (!agent.snapshot().some(entry => !entry.offPage && entry.label === 'Back to channels')) {
+        throw new Error('The icon-only back button must be discoverable')
+      }
+      return agent.act({ steps: [{ ref: 'Back to channels', action: 'press' }] })
+    })
+    assert.equal(result.ok, true, result.error?.message)
+    await browseChannel(page, 'Public').waitFor()
+  }, '?channel=public', { agent: true })
 })
 
 test('native touch scrolling loads one older page without moving focus', async () => {
@@ -392,9 +626,30 @@ test('unknown channel kind stays distinct and final responsive evidence captures
       await browseChannel(page, 'Public').click()
       await waitRows(page, 20)
       await rows(page).last().getByRole('button').click()
-      await evidence(page).getByRole('article').first().waitFor()
-      await settled(page)
+      const panel = evidence(page)
+      await panel.getByRole('article').first().waitFor()
+      if (width < 1024) {
+        await page.waitForFunction(() => {
+          const drawer = document.getElementById('channel-message-evidence')
+          if (!drawer || drawer.hasAttribute('data-starting-style')) return false
+          for (let element = drawer; element; element = element.parentElement) {
+            if (Number(getComputedStyle(element).opacity) < 1) return false
+          }
+          return Math.abs(drawer.getBoundingClientRect().x) <= 1
+        })
+        assert.ok(await panel.evaluate(drawer => {
+          const pixel = document.createElement('canvas').getContext('2d')
+          pixel.fillStyle = 'transparent'
+          pixel.fillStyle = getComputedStyle(drawer).backgroundColor
+          pixel.fillRect(0, 0, 1, 1)
+          return pixel.getImageData(0, 0, 1, 1).data[3] === 255 && drawer.contains(document.elementFromPoint(20, 20))
+        }), 'The open drawer is opaque and sits above the application header')
+      }
       await noOverflow(page)
+      if (width === 1440) {
+        assert.ok(await page.getByRole('region', { name: 'Public', exact: true }).isVisible())
+        assert.ok(await page.getByRole('region', { name: 'Packet evidence', exact: true }).isVisible())
+      }
       await page.screenshot({ path: new URL(`../../../.tmp/channels-ui/${width}-${colorScheme}.png`, import.meta.url).pathname })
     })
   }
