@@ -40,7 +40,7 @@ function hopModel({ candidates }: PacketPathHop) {
 function HopTrigger({ entry, indicator, tooltip, inspector }: { entry: HopContext; indicator: PacketPathIndicator; tooltip: HopTooltip; inspector?: Inspector }) {
   const { hop, number, context } = entry
   const { total, strong, weak, marks, tone, state } = hopModel(hop)
-  const showsCount = indicator === 'count' || indicator === 'count-horizontal'
+  const alternativeCount = total > 1 && (indicator === 'count' || indicator === 'count-horizontal') ? `+${total - 1}` : null
   const counts = `${strong} strong · ${weak} weak`
 
   return (
@@ -52,10 +52,10 @@ function HopTrigger({ entry, indicator, tooltip, inspector }: { entry: HopContex
       data-indicator={indicator}
       data-state={state.toLowerCase()}
       data-tone={tone}
-      aria-label={`Inspect hop ${number}: ${hop.prefix}, ${state}, ${total} ${total === 1 ? 'candidate' : 'candidates'}${context ? ` · ${context}` : ''}`}
+      aria-label={`Inspect hop ${number}: ${hop.prefix}${alternativeCount ? ` ${alternativeCount}` : ''}, ${state}, ${total} ${total === 1 ? 'candidate' : 'candidates'}${context ? ` · ${context}` : ''}`}
       aria-description={counts}
     >
-      {total > 1 && !showsCount && (
+      {total > 1 && !alternativeCount && (
         <span className="ks-hop-marks" aria-hidden="true">
           {indicator === 'ambiguity' ? '≋' : marks.map((confidence, index) => (
             <span key={`${confidence}-${index}`} data-confidence={confidence.toLowerCase()} data-tone={confidence === 'Strong' ? 'green' : 'amber'} />
@@ -63,7 +63,7 @@ function HopTrigger({ entry, indicator, tooltip, inspector }: { entry: HopContex
         </span>
       )}
       <code className="ks-hop-prefix">{hop.prefix}</code>
-      {showsCount && total > 1 && <span className="ks-hop-count" aria-hidden="true">+{total - 1}</span>}
+      {alternativeCount && <span className="ks-hop-count">{alternativeCount}</span>}
     </TooltipTrigger>
   )
 }
@@ -83,10 +83,10 @@ function HopDetails({ entry, onSelect }: { entry: HopContext; onSelect: OnSelect
         <ul className="ks-path-candidates">
           {hop.candidates.map((item) => (
             <li key={item.publicKey}>
-              <PopoverClose className="ks-candidate" aria-label={`Select ${item.name}`} aria-description={`${item.confidence} confidence. ${item.reason}. Public key: ${item.publicKey}`} onClick={() => onSelect({ hop, hopNumber: number, candidate: item })}>
+              <PopoverClose className="ks-candidate" aria-description={`Full public key: ${item.publicKey}`} onClick={() => onSelect({ hop, hopNumber: number, candidate: item })}>
                 {/* Flex and grid gaps don't separate words in the button's textContent. */}
                 <span className="ks-candidate-heading">
-                  <span>{item.name}</span>{' '}
+                  <span><span className="ks-visually-hidden">Select </span>{item.name}</span>{' '}
                   <span className="ks-badge" data-tone={item.confidence === 'Strong' ? 'green' : 'amber'}>{item.confidence}</span>
                 </span>{' '}
                 <PublicKey value={item.publicKey} />{' '}

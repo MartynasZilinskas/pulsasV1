@@ -1,10 +1,9 @@
 import { LucideGlyph } from '../ui/lucide-glyph'
 
-export type NavigationIconName = 'packets' | 'channels' | 'map' | 'nodes' | 'observers' | 'analytics' | 'more' | 'kitchen-sink'
+export type NavigationIconName = 'packets' | 'channels' | 'map' | 'nodes' | 'observers' | 'analytics' | 'more'
 
 export function NavigationIcon({ name }: { name: NavigationIconName }) {
   if (name === 'channels') return <LucideGlyph name="radio" size={18} />
-  if (name === 'kitchen-sink') return <LucideGlyph name="braces" size={18} />
 
   return (
     <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" focusable="false">

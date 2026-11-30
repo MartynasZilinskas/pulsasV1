@@ -85,7 +85,7 @@ export function StateRegion({ state, children, error, delayMs, label, className 
   }, [recovery, state])
 
   return (
-    <div ref={root} className={`ui-state-region ${className}`} data-state={state} aria-label={label} tabIndex={-1}>
+    <div ref={root} className={`ui-state-region ${className}`} data-state={state} role={label ? 'group' : undefined} aria-label={label} tabIndex={-1}>
       <div ref={content} className="ui-state-content" aria-busy={state === 'loading'} inert={inactive} aria-hidden={inactive || undefined} data-agent-hidden={inactive ? '' : undefined}>
         {children}
       </div>

@@ -527,7 +527,9 @@ export function MapPreview({ sceneId, label, center, scene, selectedId, focusReq
     loadedMap.on('render', fitNames)
     return () => {
       loadedMap.off('render', fitNames)
-      for (const feature of hidden.values()) loadedMap.removeFeatureState(feature, 'nameOutsideViewport')
+      for (const feature of hidden.values()) {
+        if (loadedMap.getSource(feature.source)) loadedMap.removeFeatureState(feature, 'nameOutsideViewport')
+      }
     }
   }, [loadedMap, regional])
 

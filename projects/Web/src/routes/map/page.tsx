@@ -1,20 +1,25 @@
 import { Button } from '@ui-sdk/react/button'
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from '@ui-sdk/react/collapsible'
 import { createResizableController, Resizable, ResizableHandle, ResizablePanel } from '@ui-sdk/react/resizable'
-import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { MapPreview } from '../../components/map/map-preview'
-import { mapCatalogue } from '../kitchen-sink/map-catalogue'
-import { mapShowcaseCenter } from '../kitchen-sink/map-fixtures'
 import type { PacketTableRow } from '../../components/packets/packet-table'
 import { MapActivePanel, type ActiveMapContext } from './map-active-panel'
-import { PacketTrafficSpecimens } from '../kitchen-sink/packet-traffic-specimens'
-import '../kitchen-sink/kitchen-sink.css'
-import '../kitchen-sink/map-specimens.css'
+import { regionalMapAnchors, regionalMapCenter, regionalMapScene } from './regional-map-fixture'
+import { PacketTrafficReceptions } from '../packets/packet-traffic-receptions'
+import { usePacketTrafficDemo } from '../packets/use-packet-traffic-demo'
 import './map-page.css'
 
-const example = mapCatalogue.nodes.find(({ id }) => id === 'regional-nodes')!
+const compactPackets = '(width < 64rem)'
+function subscribeToPacketWidth(notify: () => void) {
+  const query = matchMedia(compactPackets)
+  query.addEventListener('change', notify)
+  return () => query.removeEventListener('change', notify)
+}
 
 export default function MapPage() {
+  const traffic = usePacketTrafficDemo()
+  const compact = useSyncExternalStore(subscribeToPacketWidth, () => matchMedia(compactPackets).matches, () => true)
   const [nodesOpen, setNodesOpen] = useState(() => matchMedia('(min-width: 48rem)').matches)
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [layersOpen, setLayersOpen] = useState(false)
@@ -33,7 +38,7 @@ export default function MapPage() {
   const [focusRequest, setFocusRequest] = useState(0)
   const [viewportNodes, setViewportNodes] = useState<readonly string[] | null>(null)
   const overlapOrigin = useRef<HTMLCanvasElement | null>(null)
-  const scene = useMemo(() => ({ ...example.scene, clustered }), [clustered])
+  const scene = useMemo(() => ({ ...regionalMapScene, clustered }), [clustered])
 
   function changeNodesOpen(open: boolean) {
     if (open && matchMedia('(max-width: 47.99rem)').matches) {
@@ -166,7 +171,7 @@ export default function MapPage() {
   }
 
   return (
-    <section className="map-workspace ks-page" aria-label="Map workspace" data-packets-open={packetsOpen}>
+    <section className="map-workspace" aria-label="Map workspace" data-packets-open={packetsOpen}>
       <h1 className="ks-visually-hidden">Map</h1>
       <Resizable className="map-workspace-split" orientation="vertical" controller={panels} step={2} largeStep={10}
         onLayoutChange={() => {
@@ -175,7 +180,7 @@ export default function MapPage() {
           setPacketsOpen(open)
         }}>
       <ResizablePanel className="map-workspace-view" ref={mapView} defaultSize={60} minSize={minimumMapHeight === null ? 25 : `${minimumMapHeight}px`}>
-        <MapPreview presentation="workspace" sceneId={example.id} label="Regional fixture map" center={mapShowcaseCenter}
+        <MapPreview presentation="workspace" sceneId="regional-nodes" label="Regional fixture map" center={regionalMapCenter}
           settingsOpen={settingsOpen} onSettingsOpenChange={changeSettingsOpen}
           layersOpen={layersOpen} onLayersOpenChange={changeLayersOpen}
           scene={scene} selectedId={selectedId} focusRequest={focusRequest} regional
@@ -187,7 +192,7 @@ export default function MapPage() {
             </svg>
           </CollapsibleTrigger>
           <CollapsiblePanel className="map-workspace-node-panel" id="map-active-panel" keepMounted>
-            <MapActivePanel anchors={example.anchors} viewportIds={viewportNodes} active={active} headerRef={measureNodesHeader}
+            <MapActivePanel anchors={regionalMapAnchors} viewportIds={viewportNodes} active={active} headerRef={measureNodesHeader}
               onSelectNode={select} onSelectReception={selectPacket} onClear={clearSelection} onExitCluster={exitOverlap} />
           </CollapsiblePanel>
         </Collapsible>
@@ -210,10 +215,9 @@ export default function MapPage() {
           </div>
         </header>
         <div className="map-workspace-packet-body" id="incoming-packets-body" ref={packetsBody} hidden={!packetsOpen}>
-          <PacketTrafficSpecimens presentation="workspace" inspection={{
-            selectedId: active.kind === 'packet' ? active.row.id : undefined,
-            controls: 'map-active-panel', onSelect: selectPacket,
-          }} />
+          <PacketTrafficReceptions traffic={traffic} compact={compact} onActivate={selectPacket}
+            selectedId={active.kind === 'packet' ? active.row.id : undefined}
+            onNavigate={active.kind === 'packet' ? selectPacket : undefined} selectionControls="map-active-panel" />
         </div>
       </ResizablePanel>
       </Resizable>

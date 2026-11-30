@@ -45,6 +45,7 @@ export function PacketSplitLayout({ filters, details, children }: {
 
   const hasFilters = filters != null
   const hasDetails = details != null
+  const canResize = hasFilters || hasDetails
   const available = Math.max(1, width - gripWidth * (Number(hasFilters) + Number(hasDetails)))
   const filterMin = hasFilters ? 14 * rem : 0
   const detailMin = hasDetails ? 13.5 * rem : 0
@@ -63,7 +64,9 @@ export function PacketSplitLayout({ filters, details, children }: {
   const layoutKey = `${width}/${rem}/${hasFilters}/${hasDetails}`
   const layout = draft?.key === layoutKey ? draft.layout : [percent(filterWidth), percent(available - filterWidth - detailWidth), percent(detailWidth)]
 
-  return <Resizable className="packets-split-layout" ref={group} layout={layout} style={splitLayoutStyle}
+  // Disabled SDK parts still appear in the agent snapshot; bind them only when there is a handle.
+  return <Resizable className="packets-split-layout" ref={group} layout={layout} style={splitLayoutStyle} disabled={!canResize}
+    render={props => canResize ? <div {...props} /> : <div className="packets-split-layout packets-single-pane" ref={group}>{props.children}</div>}
     step={percent(16)} largeStep={percent(48)}
     onLayoutChange={(next, { reason }) => {
       if (reason !== 'resize') setDraft({ key: layoutKey, layout: next })
@@ -78,10 +81,11 @@ export function PacketSplitLayout({ filters, details, children }: {
       setDraft(undefined)
     }}>
     <span className="packets-split-unit" ref={unit} aria-hidden="true" />
-    <ResizablePanel className="packets-split-pane" minSize={percent(filterMin)} maxSize={percent(filterMax)} hidden={!hasFilters}>{filters}</ResizablePanel>
+    {canResize && <ResizablePanel className="packets-split-pane" minSize={percent(filterMin)} maxSize={percent(filterMax)} hidden={!hasFilters}>{filters}</ResizablePanel>}
     {hasFilters && <ResizableHandle className="packets-split-handle" data-packets-resize="filters" aria-label="Resize packet filters"><PacketResizeGrip /></ResizableHandle>}
-    <ResizablePanel className="packets-split-pane" minSize={percent(centerMin)}>{children}</ResizablePanel>
+    <ResizablePanel className="packets-split-pane" minSize={percent(centerMin)}
+      render={props => canResize ? <div {...props} /> : <div className="packets-split-pane">{props.children}</div>}>{children}</ResizablePanel>
     {hasDetails && <ResizableHandle className="packets-split-handle" data-packets-resize="details" aria-label="Resize reception details"><PacketResizeGrip /></ResizableHandle>}
-    <ResizablePanel className="packets-split-pane" minSize={percent(detailMin)} maxSize={percent(detailMax)} hidden={!hasDetails}>{details}</ResizablePanel>
+    {canResize && <ResizablePanel className="packets-split-pane" minSize={percent(detailMin)} maxSize={percent(detailMax)} hidden={!hasDetails}>{details}</ResizablePanel>}
   </Resizable>
 }

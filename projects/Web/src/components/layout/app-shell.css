@@ -26,12 +26,11 @@ body:has(.app-shell) { margin: 0; }
 .app-nav-link { display: inline-flex; align-items: center; justify-content: center; gap: 0.5rem; min-block-size: 2.75rem; border: 1px solid transparent; border-radius: var(--ks-radius); padding: 0.5rem 0.625rem; background: transparent; color: var(--ks-muted); font: inherit; font-size: 0.8125rem; font-weight: 550; text-decoration: none; cursor: pointer; }
 .app-nav-link svg { flex: none; }
 .app-nav-link:hover { background: var(--ks-ground); color: var(--ks-ink); }
-.app-nav-link[aria-current='page'], .app-more-trigger[data-open], .app-more-trigger[data-overflow-selected='kitchen-sink'] { border-color: var(--ks-rule); background: var(--app-accent-wash); color: var(--app-accent); }
+.app-nav-link[aria-current='page'], .app-more-trigger[data-open], .app-more-trigger[data-overflow-selected] { border-color: var(--ks-rule); background: var(--app-accent-wash); color: var(--app-accent); }
 .app-more-menu { box-sizing: border-box; inline-size: 13rem; max-inline-size: calc(100vw - 1rem); max-block-size: var(--available-height); overflow: auto; padding: 0.375rem; border: 1px solid var(--ks-control-edge); border-radius: var(--ks-radius); background: var(--ks-raised); color: var(--ks-ink); font: 0.875rem/1.5 var(--ks-sans); box-shadow: 0 8px 24px var(--ks-shadow); }
 .app-more-item { display: flex; align-items: center; gap: 0.75rem; min-block-size: 2.75rem; padding: 0.625rem 0.75rem; border-radius: 0.375rem; color: inherit; text-decoration: none; cursor: pointer; }
 .app-more-item[data-highlighted], .app-more-item[aria-current='page'] { background: var(--app-accent-wash); color: var(--app-accent); }
 .app-more-item:focus-visible { outline: 2px solid var(--ks-focus); outline-offset: -2px; }
-.app-mobile-destination { display: none; }
 .app-appearance { margin-inline-start: auto; }
 .app-appearance-trigger { display: grid; grid-template-columns: 1.125rem 3.5rem 0.875rem; align-items: center; gap: 0.5rem; min-block-size: 2.75rem; padding: 0.5rem 0.625rem; border: 1px solid var(--ks-appearance-edge); border-radius: var(--ks-radius); background: var(--ks-input-ground); color: var(--ks-ink); font: 0.75rem/1.4 var(--ks-mono); text-align: start; cursor: pointer; }
 .app-appearance-trigger > svg { inline-size: 1.125rem; block-size: 1.125rem; color: var(--ks-muted); }
@@ -43,7 +42,6 @@ body:has(.app-shell) { margin: 0; }
 .app-appearance-item[data-highlighted] { border-color: var(--ks-accent); background: var(--ks-accent-wash); }
 .app-appearance-trigger:focus-visible, .app-appearance-item:focus-visible { outline: 2px solid var(--ks-focus); outline-offset: 2px; }
 .app-content { min-inline-size: 0; padding: 2rem 2rem 3rem; overflow-wrap: anywhere; scroll-margin-block-start: 5rem; }
-.app-content-showcase { background: transparent; }
 .app-content:focus { outline: none; }
 .app-shell-workspace { box-sizing: border-box; block-size: 100dvh; min-block-size: 0; grid-template-rows: auto minmax(0, 1fr); }
 .app-shell-workspace:has(> .app-footer) { grid-template-rows: auto minmax(0, 1fr) auto; }
@@ -55,11 +53,14 @@ body:has(.app-shell) { margin: 0; }
 .app-section-message p { max-inline-size: 55ch; color: var(--ks-muted); }
 .app-section-message p + p { margin-block-start: 0.5rem; }
 .app-section-message p:first-child { color: var(--ks-ink); font-weight: 600; }
-.app-section-link { display: inline-flex; align-items: center; min-block-size: 2.75rem; margin-block-start: 1rem; color: var(--app-accent); text-underline-offset: 0.2em; }
 
 @media (min-width: 64rem) and (max-width: 74.99rem) {
   .app-navigation .app-nav-link svg { display: none; }
   .app-header { gap: 0.375rem 0.75rem; }
+}
+
+@media (min-width: 64rem) {
+  .app-more-trigger, .app-more-menu { display: none; }
 }
 
 @media (max-width: 63.99rem) {
@@ -71,9 +72,7 @@ body:has(.app-shell) { margin: 0; }
   .app-shell .app-navigation .app-nav-link { flex-direction: column; gap: 0.25rem; min-inline-size: 0; min-block-size: max(44px, 3.25rem); padding: 0.25rem 0.125rem; font-size: 0.75rem; line-height: 1.25; }
   .app-nav-link svg { inline-size: 20px; block-size: 20px; }
   .app-nav-link > span { max-inline-size: 100%; white-space: normal; overflow-wrap: anywhere; line-height: 1.15; text-align: center; }
-  .app-more-trigger[data-overflow-selected] { border-color: var(--ks-rule); background: var(--app-accent-wash); color: var(--app-accent); }
   .app-desktop-destination, .app-footer { display: none; }
-  .app-mobile-destination { display: flex; }
   .app-content { padding: 1.5rem 1rem 2rem; }
   .app-section h1 { font-size: 1.5rem; }
 }

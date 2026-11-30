@@ -4,7 +4,6 @@ import { lazy, StrictMode, Suspense } from 'react'
 import { createRoot } from 'react-dom/client'
 import { AppShell } from './components/layout/app-shell'
 import { LoadingState, PageFailure } from './components/ui/generic-states'
-import { KitchenSinkPage } from './routes/kitchen-sink/page'
 import { SectionPage } from './routes/section-page'
 
 const MapPage = lazy(() => import('./routes/map/page'))
@@ -74,14 +73,9 @@ const analytics = createRoute({
   path: '/analytics',
   component: () => <SectionPage section="Analytics" />,
 })
-const kitchenSink = createRoute({
-  getParentRoute: () => appRoute,
-  path: '/kitchen-sink',
-  component: KitchenSinkPage,
-})
 const router = createRouter({
   routeTree: rootRoute.addChildren([
-    appRoute.addChildren([index, packets, channels, map, nodes, observers, analytics, kitchenSink]),
+    appRoute.addChildren([index, packets, channels, map, nodes, observers, analytics]),
   ]),
   scrollRestoration: true,
 })

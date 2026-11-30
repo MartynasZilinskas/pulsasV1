@@ -7,7 +7,11 @@
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
     "typecheck": "tsc --noEmit",
-    "test:browser": "node --test tests/*.browser.mjs"
+    "test:browser": "node --test tests/*.browser.mjs",
+    "storybook": "storybook dev --host 127.0.0.1 --port 6006 --no-open",
+    "build:storybook": "tsc --project tsconfig.storybook.json && storybook build --output-dir storybook-static",
+    "test:storybook": "vitest run --config vitest.storybook.config.ts",
+    "test:storybook:visual": "playwright test --config playwright.storybook.config.ts --update-snapshots=none"
   },
   "dependencies": {
     "@tanstack/react-query": "^5.106.1",
@@ -22,12 +26,18 @@
     "react-dom": "^19.3.1"
   },
   "devDependencies": {
+    "@storybook/addon-a11y": "10.6.9",
+    "@storybook/addon-vitest": "10.6.9",
+    "@storybook/react-vite": "10.6.9",
     "@types/node": "^24",
     "@types/react": "^19.3.0",
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^6.2.1",
+    "@vitest/browser-playwright": "4.1.11",
     "playwright": "^1.59.0",
+    "storybook": "10.6.9",
     "typescript": "^7.0.2",
-    "vite": "^8.3.6"
+    "vite": "^8.3.6",
+    "vitest": "4.1.11"
   }
 }

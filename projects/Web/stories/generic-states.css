@@ -1,0 +1,23 @@
+.generic-state-story { max-inline-size: 54rem; overflow-wrap: anywhere; }
+.generic-state-story > h1 { margin: 0; font-size: 1.25rem; }
+.generic-state-story > p { margin-block: 0.25rem 1rem; color: var(--ks-muted); }
+.generic-state-controls { display: flex; flex-wrap: wrap; gap: 0.5rem; margin-block-end: 1rem; }
+.generic-state-control { box-sizing: border-box; max-inline-size: 100%; min-block-size: 2.75rem; padding: 0.5rem 0.625rem; border: 1px solid var(--ks-control-edge); border-radius: var(--ks-radius); background: var(--ks-paper); color: var(--ks-ink); font: inherit; overflow-wrap: anywhere; cursor: pointer; }
+.generic-state-control:is(:hover, :active) { background: var(--ks-accent-wash); }
+.generic-state-control:focus-visible { outline: 2px solid var(--ks-focus); outline-offset: 2px; }
+.generic-state-workspace { border: 1px solid var(--ks-rule); border-radius: var(--ks-radius); background: var(--ks-paper); }
+.generic-state-shell { padding: 0.625rem 0.875rem; background: var(--ks-chrome); color: var(--ks-muted); font: 0.75rem/1.5 var(--ks-mono); }
+.generic-state-shell:first-child { border-block-end: 1px solid var(--ks-rule); }
+.generic-state-shell:last-child { border-block-start: 1px solid var(--ks-rule); }
+.generic-state-content { padding: 1rem; }
+.generic-state-content h2, .generic-state-content h3, .generic-state-empty h2 { margin: 0; font-size: 1rem; }
+.generic-state-content p, .generic-state-empty p { margin-block: 0.25rem 0.875rem; color: var(--ks-muted); }
+.generic-state-content > p { margin-block: 0.875rem 0; }
+.generic-state-section { border: 1px solid var(--ks-rule); }
+.generic-state-summary { padding: 1rem; }
+.generic-state-summary dl { display: flex; flex-wrap: wrap; gap: 0.5rem 2rem; margin: 0 0 1rem; }
+.generic-state-summary dt { color: var(--ks-muted); }
+.generic-state-summary dd { margin: 0; }
+.generic-state-first-load { block-size: 10rem; }
+.generic-state-empty { box-sizing: border-box; display: flex; flex-direction: column; justify-content: safe center; block-size: 100%; padding: 1rem; overflow: auto; }
+.generic-state-empty p { margin-block-end: 0; }

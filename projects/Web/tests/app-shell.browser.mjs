@@ -34,7 +34,7 @@ async function withShell(options, verify, useAgent = false) {
     if (useAgent && request.isNavigationRequest()) {
       const response = await route.fetch()
       const html = await response.text()
-      const body = html.replace(/src="\/src\/main\.tsx(?:\?[^"]*)?"/, 'src="/tests/kitchen-sink-agent.mjs"')
+      const body = html.replace(/src="\/src\/main\.tsx(?:\?[^"]*)?"/, 'src="/tests/app-agent.mjs"')
       assert.notEqual(body, html, 'Expected the Vite HTML to load /src/main.tsx')
       return route.fulfill({ response, body })
     }
@@ -69,6 +69,7 @@ async function assertSection(page, name) {
   }
   assert.match(await page.getByRole('main').innerText(), /not built yet/)
   assert.match(await page.getByRole('main').innerText(), /no live data connection/)
+  assert.equal(await page.getByRole('main').getByRole('link').count(), 0)
 }
 
 async function assertNoOverflow(page) {
@@ -78,6 +79,8 @@ async function assertNoOverflow(page) {
 test('desktop header reaches every section and keeps an understated footer at the bottom', async () => {
   await withShell({ viewport: { width: 1440, height: 900 } }, async (page) => {
     const nav = page.getByRole('navigation', { name: 'Main navigation' })
+    assert.deepEqual(await nav.getByRole('link').allTextContents(), [...primarySections, ...overflowSections])
+    assert.equal(await nav.getByRole('button', { name: 'More', exact: true }).count(), 0)
     for (const name of [...primarySections, ...overflowSections]) {
       const link = nav.getByRole('link', { name, exact: true })
       await link.click()
@@ -98,18 +101,8 @@ test('desktop header reaches every section and keeps an understated footer at th
     const paddingStart = await footer.evaluate((node) => parseFloat(getComputedStyle(node).paddingInlineStart))
     assert.ok(Math.abs(creditStart - bounds.x - paddingStart) < 0.1, 'Bottom-bar credit must be left aligned')
     await assertNoOverflow(page)
-    await nav.getByRole('button', { name: 'More', exact: true }).click()
-    const menu = page.getByRole('menu')
-    assert.deepEqual(await menu.getByRole('menuitem').allTextContents(), ['Kitchen Sink'])
-    await menu.getByRole('menuitem', { name: 'Kitchen Sink', exact: true }).click()
-    await page.getByRole('heading', { name: 'Kitchen Sink', level: 1 }).waitFor()
     assert.equal(await page.locator('.app-shell').count(), 1)
     assert.equal(await page.getByRole('main').count(), 1)
-    assert.equal(await nav.getByRole('button', { name: 'More', exact: true }).getAttribute('data-overflow-selected'), 'kitchen-sink')
-    await assertNoOverflow(page)
-    await nav.getByRole('button', { name: 'More', exact: true }).click()
-    assert.equal(await page.getByRole('menuitem', { name: 'Kitchen Sink', exact: true }).getAttribute('aria-current'), 'page')
-    await page.keyboard.press('Escape')
     await nav.getByRole('link', { name: 'Packets', exact: true }).click()
     await assertSection(page, 'Packets')
   })
@@ -129,16 +122,18 @@ test('navigation controls, icons, and labels stay stable between standard sectio
           }),
         })))
       const initial = await geometry()
-      for (const name of primarySections.filter(name => name !== 'Map')) {
+      const directSections = width === 390 ? primarySections : [...primarySections, ...overflowSections]
+      for (const name of directSections.filter(name => name !== 'Map')) {
         await nav.getByRole('link', { name, exact: true }).click()
         await assertSection(page, name)
         assert.deepEqual(await geometry(), initial, `${name} selection must not move navigation`)
       }
-      await nav.getByRole('button', { name: 'More', exact: true }).click()
-      await page.getByRole('menuitem', { name: width === 390 ? 'Observers' : 'Kitchen Sink', exact: true }).waitFor()
-      assert.deepEqual(await geometry(), initial, 'Opening More must not move navigation')
       if (width === 390) {
-        await page.getByRole('menuitem', { name: 'Observers', exact: true }).click()
+        await nav.getByRole('button', { name: 'More', exact: true }).click()
+        const observers = page.getByRole('menuitem', { name: 'Observers', exact: true })
+        await observers.waitFor()
+        assert.deepEqual(await geometry(), initial, 'Opening More must not move navigation')
+        await observers.click()
         await assertSection(page, 'Observers')
         assert.deepEqual(await geometry(), initial, 'Selecting an overflow destination must not move More')
       }
@@ -178,7 +173,7 @@ test('mobile touch navigation moves overflow destinations into More and marks th
       const link = nav.getByRole('link', { name, exact: true })
       await link.tap()
       await assertSection(page, name)
-       assert.ok(await nav.isVisible())
+      assert.ok(await nav.isVisible())
       assert.equal(await link.getAttribute('aria-current'), 'page')
       const bounds = await link.boundingBox()
       assert.ok(bounds.height >= 44 && bounds.width >= 44)
@@ -186,7 +181,7 @@ test('mobile touch navigation moves overflow destinations into More and marks th
     for (const name of overflowSections) {
       await more.tap()
       const menu = page.getByRole('menu')
-      assert.deepEqual(await menu.getByRole('menuitem').allTextContents(), [...overflowSections, 'Kitchen Sink'])
+      assert.deepEqual(await menu.getByRole('menuitem').allTextContents(), overflowSections)
       const bounds = await menu.boundingBox()
       assert.ok(bounds.x >= 0 && bounds.x + bounds.width <= 390)
       assert.ok(bounds.y >= 0 && bounds.y + bounds.height <= 844)
@@ -200,15 +195,11 @@ test('mobile touch navigation moves overflow destinations into More and marks th
       await menu.waitFor({ state: 'hidden' })
     }
     await assertNoOverflow(page)
-    await more.tap()
-    await page.getByRole('menuitem', { name: 'Kitchen Sink', exact: true }).tap()
-    await page.getByRole('heading', { name: 'Kitchen Sink', level: 1 }).waitFor()
     assert.equal(await page.locator('.app-shell').count(), 1)
     assert.equal(await page.getByRole('main').count(), 1)
-    assert.equal(await more.getAttribute('data-overflow-selected'), 'kitchen-sink')
-    await assertNoOverflow(page)
     await nav.getByRole('link', { name: 'Packets', exact: true }).tap()
     await assertSection(page, 'Packets')
+    assert.equal(await more.getAttribute('data-overflow-selected'), null)
   })
 })
 
@@ -227,9 +218,9 @@ test('skip link and keyboard More navigation preserve focus and dismissal', asyn
     await page.getByRole('menuitem', { name: 'Observers', exact: true }).waitFor()
     await page.waitForFunction(() => document.activeElement?.getAttribute('role') === 'menuitem')
     await page.keyboard.press('End')
-    assert.ok(await page.getByRole('menuitem', { name: 'Kitchen Sink', exact: true }).evaluate((node) => node === document.activeElement))
-    await page.keyboard.press('ArrowUp')
     assert.ok(await page.getByRole('menuitem', { name: 'Analytics', exact: true }).evaluate((node) => node === document.activeElement))
+    await page.keyboard.press('ArrowUp')
+    assert.ok(await page.getByRole('menuitem', { name: 'Observers', exact: true }).evaluate((node) => node === document.activeElement))
     await page.keyboard.press('Escape')
     await menu.waitFor({ state: 'hidden' })
     assert.ok(await more.evaluate((node) => node === document.activeElement))
@@ -260,14 +251,15 @@ test('small and enlarged-text layouts scroll content clear of the bottom navigat
         paragraph.textContent = 'Long content for shell scrolling verification. '.repeat(120)
         content.prepend(paragraph)
       })
-      await page.getByRole('link', { name: 'Explore the Kitchen Sink', exact: true }).scrollIntoViewIfNeeded()
+      const lastMessage = page.getByText('The Nodes view has no live data connection.', { exact: true })
+      await lastMessage.scrollIntoViewIfNeeded()
       await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight))
       await assertNoOverflow(page)
-      const link = await page.getByRole('link', { name: 'Explore the Kitchen Sink', exact: true }).boundingBox()
+      const message = await lastMessage.boundingBox()
       const nav = await page.getByRole('navigation', { name: 'Main navigation' }).boundingBox()
       const fixedNavigation = await page.getByRole('navigation', { name: 'Main navigation' }).evaluate((node) => getComputedStyle(node).position === 'fixed')
       if (fixedNavigation) {
-        assert.ok(link.y + link.height <= nav.y, 'The last content action must remain above mobile navigation')
+        assert.ok(message.y + message.height <= nav.y, 'The last message must remain above mobile navigation')
         for (const control of await page.getByRole('navigation').locator(':scope > a, :scope > button').all()) {
           if (!await control.isVisible()) continue
           const bounds = await control.boundingBox()
@@ -277,11 +269,11 @@ test('small and enlarged-text layouts scroll content clear of the bottom navigat
         }
       } else {
         const header = await page.getByRole('banner').boundingBox()
-        assert.ok(link.y >= header.y + header.height, 'The last content action must remain below the desktop header')
-        assert.ok(link.y + link.height <= 600)
+        assert.ok(message.y >= header.y + header.height, 'The last message must remain below the desktop header')
+        assert.ok(message.y + message.height <= 600)
         assert.ok(await page.getByRole('contentinfo').isVisible())
       }
-      assert.ok(link.y >= 0)
+      assert.ok(message.y >= 0)
     })
   }
 })
@@ -316,7 +308,7 @@ test('compact bottom navigation keeps visible labels, accessible names, and SDK 
       assert.equal(await nav.getByRole('link', { name: 'Channels', exact: true }).getAttribute('aria-current'), 'page')
       assert.deepEqual(await geometry(), before)
       const result = await page.evaluate(async () => {
-        const { agent } = await import('/tests/kitchen-sink-agent.mjs')
+        const { agent } = await import('/tests/app-agent.mjs')
         const labels = agent.snapshot().filter((entry) => !entry.offPage).map((entry) => entry.label)
         const action = await agent.act({ steps: [{ ref: 'More', action: 'press', args: ['Observers'] }] })
         return { labels, action }
@@ -333,22 +325,39 @@ test('compact bottom navigation keeps visible labels, accessible names, and SDK 
 test('SDK agents discover and operate shell navigation at desktop and mobile widths', async () => {
   for (const width of [1440, 390]) {
     await withShell({ viewport: { width, height: 900 } }, async (page) => {
-      const snapshot = await page.evaluate(async () => {
-        const { agent } = await import('/tests/kitchen-sink-agent.mjs')
+      const visibleSnapshot = () => page.evaluate(async () => {
+        const { agent } = await import('/tests/app-agent.mjs')
         return agent.snapshot().filter((entry) => !entry.offPage && entry.component !== 'more')
       })
-      console.log(JSON.stringify({ width, snapshot }, null, 2))
+      const snapshot = await visibleSnapshot()
       for (const entry of snapshot) assert.ok(entry.label, `${entry.component} ${entry.ref} has no name`)
       const labels = snapshot.map((entry) => entry.label)
-      for (const label of ['Pulsas home', 'Skip to content', ...primarySections, 'More', 'Search by packet code']) {
+      for (const label of ['Pulsas home', 'Skip to content', ...primarySections, 'Search by packet code']) {
         assert.ok(labels.includes(label), `${label} is missing from the SDK snapshot`)
       }
       if (width === 1440) {
+        assert.ok(!labels.includes('More'), 'More must not be discoverable on desktop')
         for (const label of overflowSections) assert.ok(labels.includes(label), `${label} is missing from the SDK snapshot`)
+        assert.ok(snapshot.some(entry => entry.component === 'resizable' && entry.label === 'Resize packet filters'), 'The desktop filter splitter must be discoverable')
+        const toggle = page.getByRole('button', { name: 'Hide filters', exact: true })
+        await toggle.press('Enter')
+        const showFilters = page.getByRole('button', { name: 'Show filters', exact: true })
+        assert.ok(await showFilters.evaluate(node => node === document.activeElement), 'Hiding filters must retain focus on the toggle')
+        const singlePane = await visibleSnapshot()
+        assert.ok(!singlePane.some(entry => entry.component === 'resizable'), 'With the desktop filters hidden, there is no splitter to operate')
+        const search = singlePane.find(entry => entry.label === 'Search by packet code')
+        assert.equal(search?.ref, snapshot.find(entry => entry.label === 'Search by packet code').ref, 'The packet search must stay mounted')
+        assert.ok(search.actions.includes('setValue'), 'The agent can still operate the packet search')
+        await showFilters.press('Enter')
+        assert.ok(await toggle.evaluate(node => node === document.activeElement), 'Showing filters must retain focus on the toggle')
+        assert.ok((await visibleSnapshot()).some(entry => entry.component === 'resizable' && entry.label === 'Resize packet filters'), 'Showing the filters restores the splitter')
+      } else {
+        assert.ok(labels.includes('More'), 'More must be discoverable on mobile')
+        assert.ok(!snapshot.some(entry => entry.component === 'resizable'), 'The compact packet layout has no splitter for the agent to operate')
       }
       const act = async (steps) => {
         const result = await page.evaluate(async (steps) => {
-          const { agent } = await import('/tests/kitchen-sink-agent.mjs')
+          const { agent } = await import('/tests/app-agent.mjs')
           const controls = agent.snapshot().filter(entry => !entry.offPage)
           return agent.act({ steps: steps.map(step => ({ ...step,
             ref: controls.find(entry => entry.label === step.ref)?.ref ?? step.ref })) })
@@ -369,10 +378,6 @@ test('SDK agents discover and operate shell navigation at desktop and mobile wid
       await assertSection(page, 'Packets')
       await act([{ ref: 'Skip to content', action: 'press' }])
       assert.ok(await page.getByRole('main').evaluate((node) => node === document.activeElement))
-      await act([{ ref: 'More', action: 'press', args: ['Kitchen Sink'] }])
-      await page.getByRole('heading', { name: 'Kitchen Sink', level: 1 }).waitFor()
-      await page.goto(`${origin}/packets`)
-      await page.getByRole('heading', { name: 'Packets', level: 1 }).waitFor()
       await act([{ ref: 'Search by packet code', action: 'setValue', args: ['a41000'] }])
       assert.equal(await page.getByRole('searchbox', { name: 'Search by packet code', exact: true }).inputValue(), 'a41000')
     }, true)

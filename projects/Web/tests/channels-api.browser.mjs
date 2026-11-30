@@ -14,10 +14,11 @@ const packet = (id = 'packet-a', routeType = 'FLOOD') => ({
   payload: { type: 5 }, pathPrefixWidth: 'ONE_BYTE', pathHops: [{ prefix: '4A' }, { prefix: 'B7' }],
 })
 const channel = (id = 'public', name = 'Public') => ({ __typename: 'MeshChannel', id, name, kind: id === 'field-test' ? 'UNKNOWN' : 'STANDARD_PUBLIC', latestMessage: { firstArrivedAt: instant(48) } })
+const diagnosticMessage = 'Packet text stays text: <img src=x onerror=alert(1)>'
 const message = index => ({
-  id: `message-${index}`, text: index === 47 ? 'Packet text stays text: <img src=x onerror=alert(1)>' : `Arrival message ${index}`,
+  id: `message-${index}`, text: index === 47 ? diagnosticMessage : `Arrival message ${index}`,
   claimedSenderName: index === 44 ? null : 'Claimed sender', sentAt: instant(48 - index),
-  firstArrivedAt: instant(index), lastArrivedAt: instant(index + 1), firstPacket: packet(),
+  firstArrivedAt: index === 47 ? '2026-11-20T10:47:00.123Z' : instant(index), lastArrivedAt: instant(index + 1), firstPacket: packet(),
 })
 const reception = index => ({
   id: `reception-${index}`, arrivedAt: instant(index), heardAt: index === 0 ? null : instant(index - 1),
@@ -76,7 +77,7 @@ async function withChannels(options, verify, search = '', scenario = {}) {
     if (scenario.agent && request.isNavigationRequest()) {
       const response = await route.fetch()
       const html = await response.text()
-      const body = html.replace(/src="\/src\/main\.tsx(?:\?[^"]*)?"/, 'src="/tests/kitchen-sink-agent.mjs"')
+      const body = html.replace(/src="\/src\/main\.tsx(?:\?[^"]*)?"/, 'src="/tests/app-agent.mjs"')
       assert.notEqual(body, html)
       return route.fulfill({ response, body })
     }
@@ -94,6 +95,7 @@ async function withChannels(options, verify, search = '', scenario = {}) {
 const timeline = page => page.getByLabel('Message timeline', { exact: true })
 const evidence = page => page.getByRole('region', { name: 'Packet evidence', exact: true })
 const rows = page => page.locator('[data-message-id]')
+const browseChannel = (page, name) => page.getByRole('button', { name: new RegExp(`^Browse ${RegExp.escape(name)} (?:Arrived |No messages$)`) })
 const settled = page => page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
 async function noOverflow(page) {
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth && document.documentElement.scrollHeight <= innerHeight), 'Only workspace panes scroll')
@@ -102,16 +104,19 @@ async function waitRows(page, count) { await page.waitForFunction(count => docum
 
 test('production channel directory uses read-only API data, URL selection and reachable paging', async () => {
   await withChannels({}, async (page, calls) => {
-    await page.getByRole('button', { name: 'Browse Public', exact: true }).waitFor()
+    await page.getByRole('button', { name: 'Browse Public Arrived 10:48 UTC', exact: true }).waitFor()
     assert.ok(await page.getByText('Select a channel', { exact: true }).isVisible())
     assert.equal(await page.getByText('Fixture', { exact: true }).count(), 0)
     await page.getByRole('button', { name: 'More channels', exact: true }).press('Enter')
-    await page.getByRole('button', { name: 'Browse #off-grid', exact: true }).waitFor()
-    await page.getByRole('button', { name: 'Browse Public', exact: true }).click()
+    await browseChannel(page, '#off-grid').waitFor()
+    await browseChannel(page, 'Public').click()
     await waitRows(page, 20)
     assert.equal(new URL(page.url()).searchParams.get('channel'), 'public')
     assert.equal(await rows(page).first().getAttribute('data-message-id'), 'message-28', 'First-arrival pages are reversed to chronological order, not sender time')
     assert.equal(await rows(page).last().getAttribute('data-message-id'), 'message-47')
+    const latest = rows(page).last().getByRole('button', { name: /^Inspect message from Claimed sender .+ Packet text stays text: <img / })
+    await latest.waitFor()
+    assert.equal(await latest.getAttribute('aria-description'), 'First arrived 2026-11-20T10:47:00.123Z')
     assert.equal(await page.locator('.channel-message-counts').count(), 0, 'No inferred variant or observer totals')
     assert.equal(await page.getByRole('textbox').count(), 0)
     assert.equal(await page.getByRole('button', { name: /^(send|send message)$/i }).count(), 0)
@@ -131,7 +136,7 @@ test('channel and evidence headings show focus outlines only for keyboard naviga
     const channelHeading = page.getByRole('heading', { name: 'Field test', exact: true })
     const evidenceHeading = evidence(page).getByRole('heading', { name: 'Packet evidence', exact: true })
 
-    await page.getByRole('button', { name: 'Browse Field test', exact: true }).click()
+    await browseChannel(page, 'Field test').click()
     await waitRows(page, 2)
     assert.deepEqual(await focusState(channelHeading), { focused: true, focusVisible: false, outlined: false }, 'Pointer channel selection moves focus without a heading outline')
     await rows(page).last().getByRole('button').click()
@@ -139,7 +144,7 @@ test('channel and evidence headings show focus outlines only for keyboard naviga
     assert.deepEqual(await focusState(evidenceHeading), { focused: true, focusVisible: false, outlined: false }, 'Pointer message inspection moves focus without a heading outline')
     await page.getByRole('button', { name: 'Close packet evidence', exact: true }).click()
 
-    const publicChannel = page.getByRole('button', { name: 'Browse Public', exact: true })
+    const publicChannel = browseChannel(page, 'Public')
     await publicChannel.focus()
     await page.keyboard.press('Enter')
     await waitRows(page, 20)
@@ -253,7 +258,7 @@ test('directory, message and evidence failures have bounded recovery', async () 
       await page.getByRole('button', { name: label, exact: true }).waitFor()
       scenario.fail = null
       await page.getByRole('button', { name: label, exact: true }).press('Enter')
-      if (kind === 'directory') await page.getByRole('button', { name: 'Browse Public', exact: true }).waitFor()
+      if (kind === 'directory') await browseChannel(page, 'Public').waitFor()
       else if (kind === 'messages') await waitRows(page, 20)
       else await evidence(page).getByRole('article').first().waitFor()
       await noOverflow(page)
@@ -266,9 +271,9 @@ test('empty channels, empty evidence and missing URL channel remain distinct', a
     await page.getByText('Channel unavailable', { exact: true }).waitFor()
     await page.getByRole('button', { name: 'Back to channels', exact: true }).click()
     await page.getByRole('button', { name: 'More channels', exact: true }).click()
-    await page.getByRole('button', { name: 'Browse #off-grid', exact: true }).click()
+    await browseChannel(page, '#off-grid').click()
     await page.getByText('No messages in this channel', { exact: true }).waitFor()
-    await page.getByRole('button', { name: 'Browse Field test', exact: true }).click()
+    await browseChannel(page, 'Field test').click()
     await waitRows(page, 2)
     await rows(page).last().getByRole('button').click()
     await page.getByText('No reception evidence available', { exact: true }).waitFor()
@@ -281,7 +286,7 @@ test('mobile drill-down, focus recovery, enlarged text and both themes', async (
     for (const colorScheme of ['light', 'dark']) {
       await withChannels({ viewport: { width, height: 900 }, colorScheme, isMobile: width < 1024, hasTouch: width < 1024 }, async page => {
         await page.evaluate(() => { document.documentElement.style.fontSize = '20px' })
-        await page.getByRole('button', { name: 'Browse Public', exact: true }).click()
+        await browseChannel(page, 'Public').click()
         await waitRows(page, 20)
         const trigger = rows(page).last().getByRole('button')
         await trigger.click()
@@ -292,7 +297,7 @@ test('mobile drill-down, focus recovery, enlarged text and both themes', async (
         assert.ok(await trigger.evaluate(node => node === document.activeElement))
         if (width < 768) {
           await page.getByRole('button', { name: 'Back to channels', exact: true }).click()
-          assert.ok(await page.getByRole('button', { name: 'Browse Public', exact: true }).evaluate(node => node === document.activeElement))
+          assert.ok(await browseChannel(page, 'Public').evaluate(node => node === document.activeElement))
           assert.ok(await page.getByRole('navigation', { name: 'Channel directory' }).isVisible())
         }
         await noOverflow(page)
@@ -303,26 +308,29 @@ test('mobile drill-down, focus recovery, enlarged text and both themes', async (
 
 test('SDK agent discovers and operates real channel browser controls', async () => {
   await withChannels({}, async page => {
-    await page.getByRole('button', { name: 'Browse Public', exact: true }).waitFor()
-    const snapshot = await page.evaluate(async () => (await import('/tests/kitchen-sink-agent.mjs')).agent.snapshot())
+    await browseChannel(page, 'Public').waitFor()
+    const snapshot = await page.evaluate(async () => (await import('/tests/app-agent.mjs')).agent.snapshot())
     const controls = snapshot.filter(entry => !entry.offPage && entry.component !== 'more')
     console.log(JSON.stringify(controls.map(({ component, label, actions }) => ({ component, label, actions }))))
     assert.ok(controls.every(entry => entry.label), JSON.stringify(controls.filter(entry => !entry.label)))
-    for (const label of ['Browse Public', 'More channels']) assert.ok(controls.some(entry => entry.label === label), `${label} must be discoverable`)
-    const act = steps => page.evaluate(async steps => (await import('/tests/kitchen-sink-agent.mjs')).agent.act({ steps }), steps)
+    assert.ok(controls.some(entry => entry.label === 'Browse Public Arrived 10:48 UTC'), 'The Public channel must be discoverable')
+    assert.ok(controls.some(entry => entry.label === 'More channels'), 'Directory paging must be discoverable')
+    const act = steps => page.evaluate(async steps => (await import('/tests/app-agent.mjs')).agent.act({ steps }), steps)
     assert.equal((await act([{ ref: 'Browse Public', action: 'press' }])).ok, true)
     await waitRows(page, 20)
-    const messages = await page.evaluate(async () => (await import('/tests/kitchen-sink-agent.mjs')).agent.snapshot())
-    const message = messages.find(entry => !entry.offPage && entry.label?.startsWith('Inspect message from'))
-    assert.ok(message)
-    assert.equal((await act([{ ref: message.ref, action: 'press' }])).ok, true)
+    const messages = await page.evaluate(async () => (await import('/tests/app-agent.mjs')).agent.snapshot())
+    const matched = messages.filter(entry => !entry.offPage && entry.label?.startsWith('Inspect message from Claimed sender ') && entry.label.endsWith(diagnosticMessage))
+    assert.equal(matched.length, 1, 'The diagnostic message must have one discoverable control')
+    assert.equal((await act([{ ref: matched[0].ref, action: 'press' }])).ok, true)
+    await evidence(page).getByText(diagnosticMessage, { exact: true }).waitFor()
+    assert.equal(await page.locator('[data-message-id="message-47"]').getByRole('button').getAttribute('aria-expanded'), 'true')
     await evidence(page).getByRole('button', { name: 'More receptions', exact: true }).waitFor()
     assert.equal((await act([{ ref: 'More receptions', action: 'press' }])).ok, true)
     await evidence(page).getByText('All receptions loaded', { exact: true }).waitFor()
     assert.equal((await act([{ ref: 'Close packet evidence', action: 'press' }])).ok, true)
     await evidence(page).waitFor({ state: 'hidden' })
     assert.equal((await act([{ ref: 'More channels', action: 'press' }])).ok, true)
-    await page.getByRole('button', { name: 'Browse #off-grid', exact: true }).waitFor()
+    await browseChannel(page, '#off-grid').waitFor()
     assert.equal((await act([{ ref: 'Browse #off-grid', action: 'press' }])).ok, true)
     await page.getByText('No messages in this channel', { exact: true }).waitFor()
   }, '', { agent: true })
@@ -359,7 +367,7 @@ test('partial directory and reception errors preserve loaded evidence and retry 
       await page.getByRole('button', { name: kind === 'directory' ? 'More channels' : 'More receptions', exact: true }).click()
       const retry = page.getByRole('button', { name: kind === 'directory' ? 'Retry channels' : 'Retry receptions', exact: true })
       await retry.waitFor()
-      if (kind === 'directory') assert.ok(await page.getByRole('button', { name: 'Browse Public', exact: true }).isVisible())
+      if (kind === 'directory') assert.ok(await browseChannel(page, 'Public').isVisible())
       else assert.equal(await page.locator('[data-reception-id]').count(), 3)
       const failedCount = calls.length
       await page.setViewportSize({ width: 1400, height: 920 })
@@ -367,7 +375,7 @@ test('partial directory and reception errors preserve loaded evidence and retry 
       assert.equal(calls.length, failedCount)
       scenario.fail = null
       await retry.press('Enter')
-      if (kind === 'directory') await page.getByRole('button', { name: 'Browse #off-grid', exact: true }).waitFor()
+      if (kind === 'directory') await browseChannel(page, '#off-grid').waitFor()
       else await page.waitForFunction(() => document.querySelectorAll('[data-reception-id]').length === 6)
       await noOverflow(page)
     }, kind === 'directory' ? '' : '?channel=public', scenario)
@@ -378,9 +386,10 @@ test('unknown channel kind stays distinct and final responsive evidence captures
   await mkdir(new URL('../../../.tmp/channels-ui/', import.meta.url), { recursive: true })
   for (const [width, colorScheme] of [[1440, 'light'], [390, 'dark']]) {
     await withChannels({ viewport: { width, height: 900 }, colorScheme, isMobile: width < 768, hasTouch: width < 768 }, async page => {
-      await page.getByRole('button', { name: 'Browse Field test', exact: true }).waitFor()
-      assert.equal(await page.getByRole('button', { name: 'Browse Field test', exact: true }).locator('[data-glyph="circle-question-mark"]').count(), 1)
-      await page.getByRole('button', { name: 'Browse Public', exact: true }).click()
+      const fieldTest = browseChannel(page, 'Field test')
+      await fieldTest.waitFor()
+      assert.equal(await fieldTest.locator('[data-glyph="circle-question-mark"]').count(), 1)
+      await browseChannel(page, 'Public').click()
       await waitRows(page, 20)
       await rows(page).last().getByRole('button').click()
       await evidence(page).getByRole('article').first().waitFor()

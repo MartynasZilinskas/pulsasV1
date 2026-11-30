@@ -5,10 +5,11 @@ import { NodeAvatar } from '../../components/nodes/node-avatar'
 import { nodeRoles } from '../../components/nodes/node-role'
 import type { PacketTableRow } from '../../components/packets/packet-table'
 import { ReceptionPacketOverview } from '../../components/packets/reception-packet-overview'
-import { MapNodeFinder } from '../kitchen-sink/map-node-finder'
-import { MapNodeList } from '../kitchen-sink/map-node-list'
-import { MapVisibleNodes } from '../kitchen-sink/map-visible-nodes'
-import { getPacketOverview } from './packet-overview-fixtures'
+import { PanelHeader } from '../../components/ui/panel'
+import { MapNodeFinder } from './map-node-finder'
+import { MapNodeList } from './map-node-list'
+import { MapVisibleNodes } from './map-visible-nodes'
+import { getPacketOverview } from '../packets/packet-overview-fixtures'
 
 export type ActiveMapContext =
   | { kind: 'visible' }
@@ -113,10 +114,11 @@ export function MapActivePanel({ anchors, viewportIds, active, headerRef, onSele
   }
 
   function renderHeader(count: string | null = null) {
-    return <header className="map-active-header" ref={headerRef}>
-      {node && <NodeAvatar role={node.role} size="marker" />}
-      <h2 ref={overviewHeading} tabIndex={-1} data-pointer-focus={pointerInteraction ? '' : undefined}>{title}{count !== null && <span className="map-active-count" aria-hidden="true">{count}</span>}</h2>
-      {active.kind === 'visible' && !searching ? <Button ref={findButton} className="map-preview-button map-active-action" aria-label="Find node" title="Find node" onClick={() => {
+    return <PanelHeader className="map-active-header" ref={headerRef}
+      leading={node && <NodeAvatar role={node.role} size="marker" />}
+      title={<h2 ref={overviewHeading} tabIndex={-1} data-pointer-focus={pointerInteraction ? '' : undefined}>{title}</h2>}
+      middle={count !== null && <span className="map-active-count" aria-hidden="true">{count}</span>}
+      trailing={active.kind === 'visible' && !searching ? <Button ref={findButton} className="map-preview-button map-active-action" aria-label="Find node" title="Find node" onClick={() => {
         setFinding(true)
         setFocusRequest(value => value + 1)
       }}>
@@ -127,8 +129,7 @@ export function MapActivePanel({ anchors, viewportIds, active, headerRef, onSele
         <svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round">
           <path d="m6 6 12 12M6 18 18 6" />
         </svg>
-      </Button>}
-    </header>
+      </Button>} />
   }
 
   const showingVisible = active.kind === 'visible' && !searching

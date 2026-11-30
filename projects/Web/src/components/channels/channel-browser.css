@@ -15,6 +15,7 @@
 .channel-message-counts { color: var(--ks-muted); font-size: 0.6875rem; }
 .channel-message-age { flex: none; margin-inline-start: auto; color: var(--ks-muted); font: 0.6875rem/1.5 var(--ks-mono); white-space: nowrap; }
 .channel-message-text { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.5; }
-.channel-directory-item:focus-visible, .channel-message-row:focus-visible { position: relative; outline: 2px solid var(--ks-focus); outline-offset: -3px; }
+:is(.channel-directory-item, .channel-message-row) { position: relative; }
+:is(.channel-directory-item, .channel-message-row):focus-visible { outline: 2px solid var(--ks-focus); outline-offset: -3px; }
 @media (pointer: coarse) { .channel-message-row { min-block-size: 3.75rem; } }
 @media (forced-colors: active) { .channel-directory-item[aria-current], .channel-message-row[aria-expanded='true'] { outline: 2px solid Highlight; outline-offset: -2px; } }

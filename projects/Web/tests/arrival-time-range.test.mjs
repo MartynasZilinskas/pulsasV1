@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { formatArrivalDateTime, formatArrivalTime, parseArrivalTime, withArrivalDate } from '../src/routes/kitchen-sink/arrival-time-range.ts'
+import { formatArrivalDateTime, formatArrivalTime, parseArrivalTime, withArrivalDate } from '../src/routes/packets/arrival-time-range.ts'
 
 const timeZone = 'Europe/Vilnius'
 

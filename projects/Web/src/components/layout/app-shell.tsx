@@ -27,10 +27,9 @@ const appearances = [
 export function AppShell() {
   const { appearance, setAppearance } = useAppearance()
   const pathname = useRouterState({ select: (state) => state.location.pathname })
-  const kitchenSinkSelected = pathname === '/kitchen-sink' || pathname.startsWith('/kitchen-sink/')
   const mapSelected = pathname === '/map' || pathname.startsWith('/map/')
   const workspaceSelected = mapSelected || ['/packets', '/channels'].some(to => pathname === to || pathname.startsWith(`${to}/`))
-  const overflowSelected = kitchenSinkSelected || sections.slice(4).some(({ to }) => pathname === to || pathname.startsWith(`${to}/`))
+  const overflowSelected = sections.slice(4).some(({ to }) => pathname === to || pathname.startsWith(`${to}/`))
 
   return (
     <div className={`app-shell${workspaceSelected ? ' app-shell-workspace' : ''}`}>
@@ -53,7 +52,7 @@ export function AppShell() {
             </Button>
           ))}
           <Menu>
-            <MenuTrigger className="app-nav-link app-more-trigger" aria-label="More" data-overflow-selected={kitchenSinkSelected ? 'kitchen-sink' : overflowSelected ? '' : undefined}>
+            <MenuTrigger className="app-nav-link app-more-trigger" aria-label="More" data-overflow-selected={overflowSelected ? '' : undefined}>
               <NavigationIcon name="more" />
               <span>More</span>
             </MenuTrigger>
@@ -62,17 +61,13 @@ export function AppShell() {
                 <MenuItem
                   key={to}
                   value={to}
-                  className="app-more-item app-mobile-destination"
+                  className="app-more-item"
                   render={<Link to={to} activeProps={{ 'aria-current': 'page' }} />}
                 >
                   <MenuItemIcon><NavigationIcon name={icon} /></MenuItemIcon>
                   {label}
                 </MenuItem>
               ))}
-              <MenuItem value="/kitchen-sink" className="app-more-item" render={<Link to="/kitchen-sink" />}>
-                <MenuItemIcon><NavigationIcon name="kitchen-sink" /></MenuItemIcon>
-                Kitchen Sink
-              </MenuItem>
             </MenuContent>
           </Menu>
         </nav>
@@ -100,7 +95,7 @@ export function AppShell() {
           </Select>
         </div>
       </header>
-      <main className={`app-content${kitchenSinkSelected ? ' app-content-showcase' : ''}${workspaceSelected ? ' app-content-workspace' : ''}`} id="app-content" tabIndex={-1}>
+      <main className={`app-content${workspaceSelected ? ' app-content-workspace' : ''}`} id="app-content" tabIndex={-1}>
         <Outlet />
       </main>
       {!mapSelected && <footer className="app-footer">Pulsas <span aria-hidden="true">·</span> Atviras Tinklas</footer>}

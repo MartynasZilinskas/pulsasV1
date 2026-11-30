@@ -4,7 +4,7 @@ import { Accordion, AccordionHeader, AccordionItem, AccordionPanel, AccordionTri
 import { Button } from '@ui-sdk/react/button'
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from '@ui-sdk/react/collapsible'
 import { useId } from 'react'
-import type { FixturePacketOverview } from '../../routes/map/packet-overview-fixtures'
+import type { FixturePacketOverview } from '../../routes/packets/packet-overview-fixtures'
 import { PacketTypeBadge } from './packet-type-badge'
 import type { PacketTableRow } from './packet-table'
 import { RouteBadge } from './route-badge'

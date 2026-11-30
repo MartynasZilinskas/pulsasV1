@@ -1,0 +1,12 @@
+.story-workspace {
+  block-size: 100vh;
+  block-size: 100dvh;
+  min-block-size: 0;
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+}
+
+:where(.story-workspace) *, :where(.story-workspace) *::before, :where(.story-workspace) *::after { box-sizing: border-box; }
+:where(.story-workspace) :where(h1, p) { margin: 0; }
+:where(.story-workspace) :where(a, button) { -webkit-tap-highlight-color: transparent; }
+:where(.story-workspace) :where(a, button):focus-visible { outline: 2px solid var(--ks-focus); outline-offset: 3px; }

@@ -65,42 +65,25 @@ Install its locked dependencies before starting Aspire; AppHost does not install
 
 Aspire starts `web` at `http://127.0.0.1:5173` in either run mode. The command above
 starts only Web and the Aspire dashboard, without PostgreSQL, migrations, or MQTT.
-Open [Kitchen Sink](http://127.0.0.1:5173/kitchen-sink) to try node roles and
-modifiers, compare compact packet and route badges, inspect packet paths with
-seven indicator styles, and browse channel icons and the mesh logo. In Packet
-traffic, open Arrival time to pick days on the calendar. Missing times default to
+Open [Packets](http://127.0.0.1:5173/packets) to explore sample receptions. Open
+Arrival time to pick days on the calendar. Missing times default to
 00:00 for From and 23:59:59 for To; you can edit either timestamp. Times use
 Europe/Vilnius, and the To time is exclusive. Choose Apply range, or drag
 across the histogram and choose Zoom. Both apply the same table filter and keep
-the full histogram visible. Try the standalone Searchable multi-select field,
-or use it in the Packet type, Scope, Observer, and Region filters. Search narrows
+the full histogram visible. Use Searchable multi-select in the Packet type,
+Scope, Observer, and Region filters. Search narrows
 the options without changing selections; Only replaces the selection in that
 section. The filter sidebar scrolls independently. Hide filters makes more room
 without clearing selections.
-Open a row to view its reception details, or scroll the table for older receptions.
+Open a row to view its reception details. Use the Up and Down buttons to browse
+loaded receptions, or choose View overview to inspect the exact packet, path
+evidence, and related hearings. Scroll the list for older receptions.
 The full-range table also demonstrates live feed markers with sample events.
-Map examples reproduce the legacy node states, path evidence, and packet flow
-using a 20 November 2026 [Beacon](https://beacon.atvirastinklas.lt) snapshot: the
-six nearest located KUN nodes within 100 km of the Kaunas showcase center, plus
-one node without a location. Node names, public keys, and advertised coordinates
-are preserved. Role specimens, candidate matches, and packet activity are
-generated examples, not reception evidence. The shared path renderer shows
-solid links between uniquely strong matches, dashed alternatives, and numbered
-schematic gaps without inventing node locations. The MapLibre map uses a bundled
-worker and loads the geographic background from [OpenFreeMap](https://openfreemap.org/)
-when the map opens: Positron for Light and the OpenFreeMap Dark style for Dark.
-If the provider is unavailable, the fixture overlays still work on a schematic
-background. The showcase does not connect to Gateway or a live node registry.
-Under **Map examples → Node states → 5,000 regional nodes**, the map uses a
-synthetic fixture spanning the Baltics, Nordic countries, and Poland. It starts
-with native clusters enabled; use **Clustering** to show individual nodes.
-Turn on **Simulated traffic** to watch several packets hop between random
-fixture nodes at once without moving the map. With reduced motion, two static
-routes update one at a time. This is synthetic traffic, not a live feed.
-Use **Fit all nodes** to return to the overview and **Find node** to search by
-name or ID. **Visible nodes** has its own search for the current map view,
-including nodes represented by a cluster or covered by another marker. The
-search stays above a continuously scrolling list.
+Open [Map](http://127.0.0.1:5173/map) for the regional sample scene, node finder,
+and packet overview. Receptions and regional nodes are sample data, not a live
+feed. The app loads the basemap from [OpenFreeMap](https://openfreemap.org/)
+when the map opens; if the provider is unavailable, the overlays still work on
+a schematic background.
 The local Web resource is not published.
 
 With the Web resource running, use `mise exec -- npm run test:browser` from
@@ -109,6 +92,54 @@ actions. The tests use local Chromium (`/usr/bin/chromium` by default, or
 `CHROMIUM_EXECUTABLE`), without downloading a browser. Set
 `PULSAS_WEB_TEST_PORT` to test an isolated Vite development instance on another
 loopback port.
+
+### Storybook and UI regression checks
+
+From `projects/Web`, with locked dependencies installed:
+
+```sh
+mise exec -- npm run storybook
+```
+
+Open [Storybook](http://127.0.0.1:6006) to browse the shipped components with
+example data. Use the sidebar to open a loading, failure, or map scenario, and
+the Controls panel to change the role and modifiers in **Nodes → Node Identity →
+Explorer** or the timing and reduced-motion settings in **Map → Packet flow**.
+Start or clear packet playback on the map itself. The theme toolbar switches
+between light and dark. Storybook does not need Aspire or Gateway and is not part
+of the production app bundle.
+Open **Shared → Panel** to compare **Desktop Sidebars**, **Floating Panel**, and
+**Mobile Drawer**. Drag either desktop divider or focus it and use the arrow keys.
+The mobile story opens the fullscreen drawer at a phone viewport; close it and
+use **Open saved notes** to try reopening it.
+Open **Packets → Packets Page → Workspace** or **Channels → Channels Page →
+Directory** for the full route contents without the app navigation. Packets uses
+its shipped sample receptions; Channels uses local fixtures for its read-only
+directory, message history, and packet evidence. Map regression scenarios use
+local inputs rather than live tiles.
+
+```sh
+mise exec -- ./node_modules/.bin/playwright install chromium
+mise exec -- npm run build:storybook
+mise exec -- npm run test:storybook
+mise exec -- npm run test:storybook:visual
+```
+
+The build writes `storybook-static/`. Vitest runs story interactions and axe
+checks in Chromium. The Playwright suite also tests real browser input and
+compares stable states against `stories/baselines/`. Use the Chromium revision
+from the lockfile. The visual runner uses Liberation 2 fonts through
+`.storybook/fonts.conf`; compare and update baselines in a consistent Linux
+environment.
+
+To update an intentional visual change, rebuild Storybook, then run:
+
+```sh
+mise exec -- npm run test:storybook:visual -- --update-snapshots=changed
+```
+
+Review the affected images before committing them and rerun the normal comparison
+without the update flag.
 
 ## Reception detail in GraphQL
 

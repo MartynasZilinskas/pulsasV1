@@ -21,8 +21,8 @@ test('fixture overview preserves reception, wire-packet and shared-payload bound
     const page = await context.newPage()
     assert.equal((await page.goto(`${origin}/health`)).status(), 200)
     const result = await page.evaluate(async () => {
-      const { getPacketOverview } = await import('/src/routes/map/packet-overview-fixtures.ts')
-      const { trafficRows } = await import('/src/routes/kitchen-sink/packet-traffic-fixtures.ts')
+      const { getPacketOverview } = await import('/src/routes/packets/packet-overview-fixtures.ts')
+      const { trafficRows } = await import('/src/routes/packets/packet-traffic-fixtures.ts')
       const failures = new Set()
       const packets = new Map()
       const coverage = new Set()

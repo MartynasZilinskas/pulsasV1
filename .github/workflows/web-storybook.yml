@@ -1,0 +1,37 @@
+name: Web Storybook
+
+on:
+  pull_request:
+    paths: ['projects/Web/**', 'mise.toml', '.github/workflows/web-storybook.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  storybook:
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: projects/Web
+    env:
+      STORYBOOK_DISABLE_TELEMETRY: '1'
+      PULSAS_WEB_TEST_PORT: '45173'
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24.22.1'
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - run: ./node_modules/.bin/playwright install --with-deps chromium
+      - run: npm run build
+      - name: Web unit and route tests
+        run: |
+          export CHROMIUM_EXECUTABLE="$(node --input-type=module -e 'import { chromium } from "playwright"; console.log(chromium.executablePath())')"
+          ./node_modules/.bin/vite --port "$PULSAS_WEB_TEST_PORT" &
+          server=$!
+          trap 'kill "$server"' EXIT
+          curl --fail --retry 30 --retry-connrefused --retry-delay 1 "http://127.0.0.1:$PULSAS_WEB_TEST_PORT/health"
+          node --test --test-concurrency=2 tests/*.test.mjs tests/*.browser.mjs
+      - run: npm run build:storybook
+      - run: npm run test:storybook
+      - run: npm run test:storybook:visual -- --workers=2

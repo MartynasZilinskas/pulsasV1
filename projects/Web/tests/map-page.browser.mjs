@@ -295,22 +295,35 @@ test('overlapping nodes use a readable finder and return to global search with k
       await page.keyboard.press('Enter')
       await all.waitFor()
       const results = finder.getByRole('listbox', { name: 'Nodes in cluster', exact: true })
+      const readRows = () => results.evaluate(list => [...list.querySelectorAll('[role="option"]')]
+        .map(row => row.getBoundingClientRect().toJSON()))
+      const clusterSize = 36
       assert.ok(await results.getByRole('option').count() > 0)
-      assert.equal(Number(await results.getByRole('option').first().getAttribute('aria-setsize')), 36)
+      assert.equal(Number(await results.getByRole('option').first().getAttribute('aria-setsize')), clusterSize)
       const resultBounds = await results.boundingBox()
-      const rows = await results.getByRole('option').evaluateAll(nodes => nodes.map(node => node.getBoundingClientRect().toJSON()))
-      assert.ok(rows.filter(row => row.y >= resultBounds.y && row.y + row.height <= resultBounds.y + resultBounds.height).length >= 3,
+      const rows = await readRows()
+      assert.ok(rows.filter(row => row.width > 0 && row.height > 0
+        && row.y >= resultBounds.y && row.y + row.height <= resultBounds.y + resultBounds.height).length >= 3,
         'at least three complete candidates fit without scrolling')
       const searchBounds = await search.boundingBox()
       await results.evaluate(node => { node.scrollTop = node.scrollHeight })
+      // Wait for virtualization to render the new range; evaluateAll can measure rows after they detach.
+      const lastCandidate = results.locator(`[role="option"][aria-posinset="${clusterSize}"]`)
+      await lastCandidate.waitFor()
+      const lastBounds = await lastCandidate.boundingBox()
+      assert.ok(lastBounds.y >= resultBounds.y && lastBounds.y + lastBounds.height <= resultBounds.y + resultBounds.height + 1,
+        'scrolling to the bottom exposes the last candidate')
+      assert.ok(await results.evaluate(node => node.scrollTop > 0), 'the results list actually scrolled')
       assert.deepEqual(await search.boundingBox(), searchBounds, 'results scroll without moving the search field')
+      assert.ok(await search.evaluate(node => node === document.activeElement), 'scrolling keeps focus in the search field')
       const panel = await page.locator('.map-workspace-node-panel').boundingBox()
       for (const control of [search, all]) {
         const bounds = await control.boundingBox()
         assert.ok(bounds.x >= panel.x && bounds.x + bounds.width <= panel.x + panel.width + 1)
       }
-      const renderedRows = await results.getByRole('option').evaluateAll(nodes => nodes.map(node => node.getBoundingClientRect().toJSON()))
-      assert.ok(renderedRows.every(bounds => bounds.x >= panel.x && bounds.x + bounds.width <= panel.x + panel.width + 1),
+      const renderedRows = await readRows()
+      assert.ok(renderedRows.length > 0 && renderedRows.every(bounds => bounds.width > 0 && bounds.height > 0
+        && bounds.x >= panel.x && bounds.x + bounds.width <= panel.x + panel.width + 1),
         JSON.stringify({ width, panel, renderedRows }))
       assert.equal(await finder.evaluate(node => node.scrollWidth > node.clientWidth), false)
       await all.click()
@@ -751,8 +764,8 @@ test('incoming fixture receptions activate packet overview in the side panel and
 
 async function overviewExamples(page) {
   return page.evaluate(async () => {
-    const { trafficRows } = await import('/src/routes/kitchen-sink/packet-traffic-fixtures.ts')
-    const { getPacketOverview } = await import('/src/routes/map/packet-overview-fixtures.ts')
+    const { trafficRows } = await import('/src/routes/packets/packet-traffic-fixtures.ts')
+    const { getPacketOverview } = await import('/src/routes/packets/packet-overview-fixtures.ts')
     const ids = new Set([...document.querySelectorAll('tr[data-reception-id]')].map(row => row.dataset.receptionId))
     return trafficRows.filter(row => ids.has(row.id)).map(getPacketOverview)
   })
@@ -883,7 +896,7 @@ test('SDK agents discover prefix evidence and hearing navigation by their access
     const example = (await overviewExamples(page)).find(item => item.packet?.path.hops.length === 3 && item.otherHearings.length)
     await openOverview(page, example.reception.row.id)
     const result = await page.evaluate(async () => {
-      const { agent } = await import('/tests/kitchen-sink-agent.mjs')
+      const { agent } = await import('/tests/app-agent.mjs')
       const snapshot = () => agent.snapshot().filter(entry => !entry.offPage && entry.component !== 'more')
       const controls = snapshot()
       const evidence = controls.find(entry => entry.label === 'Packet prefix evidence')
@@ -905,7 +918,7 @@ test('SDK agents discover prefix evidence and hearing navigation by their access
     const destination = example.otherHearings.find(other => hearing.label === `Open hearing at ${other.observer}: ${other.row.code}, ${other.row.arrivedAt}`)
     assert.ok(destination)
     const switched = await page.evaluate(async ref => {
-      const { agent } = await import('/tests/kitchen-sink-agent.mjs')
+      const { agent } = await import('/tests/app-agent.mjs')
       return agent.act({ steps: [{ ref, action: 'press' }] })
     }, hearing.ref)
     assert.equal(switched.ok, true, switched.error?.message)
@@ -915,7 +928,7 @@ test('SDK agents discover prefix evidence and hearing navigation by their access
     await page.route(`${origin}/map?mapDiagnostics`, async route => {
       const response = await route.fetch()
       const html = await response.text()
-      const body = html.replace(/src="\/src\/main\.tsx(?:\?[^\"]*)?"/, 'src="/tests/kitchen-sink-agent.mjs"')
+      const body = html.replace(/src="\/src\/main\.tsx(?:\?[^\"]*)?"/, 'src="/tests/app-agent.mjs"')
       assert.notEqual(body, html)
       await route.fulfill({ response, body })
     })
@@ -1170,7 +1183,7 @@ test('SDK agents can discover and operate the map workspace controls', async () 
   await withMap({ viewport: { width: 1440, height: 1000 } }, async page => {
     await page.getByRole('button', { name: 'Find node', exact: true }).click()
     const result = await page.evaluate(async () => {
-      const { agent } = await import('/tests/kitchen-sink-agent.mjs')
+      const { agent } = await import('/tests/app-agent.mjs')
       const controls = agent.snapshot().filter(entry => !entry.offPage && entry.component !== 'more')
       const unnamed = controls.filter(entry => !entry.label).map(entry => entry.component)
       const find = label => {
@@ -1188,7 +1201,7 @@ test('SDK agents can discover and operate the map workspace controls', async () 
     await page.getByRole('option', { name: /Klaipėda 0001/ }).waitFor()
     await page.getByRole('button', { name: 'Map settings', exact: true }).click()
     const settingsResult = await page.evaluate(async () => {
-      const { agent } = await import('/tests/kitchen-sink-agent.mjs')
+      const { agent } = await import('/tests/app-agent.mjs')
       const controls = agent.snapshot().filter(entry => !entry.offPage && entry.component !== 'more')
       const required = ['Map settings', 'Close map settings', 'Map theme', 'Clustering', 'Fit all nodes', 'Zoom in', 'Zoom out']
       const missing = required.filter(label => !controls.some(entry => entry.label === label))
@@ -1210,7 +1223,7 @@ test('SDK agents can discover and operate the map workspace controls', async () 
     assert.equal(await page.getByRole('radiogroup', { name: 'Clustering', exact: true }).getByRole('radio', { name: 'On', exact: true }).getAttribute('aria-checked'), 'true')
     await page.getByRole('button', { name: 'Map layers', exact: true }).click()
     const layerControls = await page.evaluate(async () => {
-      const { agent } = await import('/tests/kitchen-sink-agent.mjs')
+      const { agent } = await import('/tests/app-agent.mjs')
       const controls = agent.snapshot().filter(entry => !entry.offPage && entry.component !== 'more')
       return { unnamed: controls.filter(entry => !entry.label).map(entry => entry.component),
         meshMapper: controls.find(entry => entry.label === 'MeshMapper')?.component }
@@ -1221,7 +1234,7 @@ test('SDK agents can discover and operate the map workspace controls', async () 
     await page.route(`${origin}/map?mapDiagnostics`, async route => {
       const response = await route.fetch()
       const html = await response.text()
-      const body = html.replace(/src="\/src\/main\.tsx(?:\?[^"]*)?"/, 'src="/tests/kitchen-sink-agent.mjs"')
+      const body = html.replace(/src="\/src\/main\.tsx(?:\?[^"]*)?"/, 'src="/tests/app-agent.mjs"')
       assert.notEqual(body, html)
       await route.fulfill({ response, body })
     })

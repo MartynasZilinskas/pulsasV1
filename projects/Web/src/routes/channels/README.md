@@ -1,7 +1,7 @@
 # Read-only Channels workspace
 
 Normal `/channels` uses `channel-data.ts` queries against same-origin `/graphql`.
-Synthetic `channel-fixtures.ts` examples are confined to Kitchen Sink specimens;
+Synthetic `channel-fixtures.ts` examples are confined to [Storybook](../../../stories/channels/);
 request failures never fall back to them. There are no sending mutations or
 subscriptions.
 
@@ -46,10 +46,11 @@ Focused checks from `projects/Web`:
 
 ```sh
 mise exec -- node --test tests/channel-proxy.test.mjs
-PULSAS_WEB_TEST_PORT=5179 mise exec -- node --test tests/channels-api.browser.mjs tests/channels-page.browser.mjs
+PULSAS_WEB_TEST_PORT=5179 mise exec -- node --test tests/channels-api.browser.mjs
+mise exec -- npm run test:storybook -- stories/channels/channels.stories.tsx
 ```
 
-The browser suites above intercept GraphQL and do not establish live integration.
+The route suite intercepts GraphQL and does not establish live integration.
 The provider-backed channel test in `Pulsas.Worker.Tests` exercises ingestion,
 projection, Gateway reads, visibility, direct evidence, and paging against the
 approved disposable test database.

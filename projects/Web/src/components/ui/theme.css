@@ -27,7 +27,6 @@
   --ks-error: light-dark(#a02e3b, #ffadb7);
   --ks-shadow: light-dark(rgb(26 32 41 / 12%), rgb(0 0 0 / 32%));
   --ks-grain: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160' viewBox='0 0 160 160'%3E%3Cfilter id='grain'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.82' numOctaves='3' stitchTiles='stitch'/%3E%3CfeColorMatrix type='saturate' values='0'/%3E%3C/filter%3E%3Cpath fill='%23808080' opacity='.13' filter='url(%23grain)' d='M0 0h160v160H0z'/%3E%3C/svg%3E");
-  --ks-drafting-line: light-dark(rgb(35 42 48 / 5%), rgb(232 235 239 / 5%));
   --ks-blue-fill: light-dark(#e7f0fa, #293d55);
   --ks-green-fill: light-dark(#e5f4eb, #233f34);
   --ks-violet-fill: light-dark(#f0eaf9, #3a2e50);
@@ -63,5 +62,5 @@
 }
 
 @media (forced-colors: active), print {
-  :root { --ks-grain: none; --ks-drafting-line: transparent; }
+  :root { --ks-grain: none; }
 }
