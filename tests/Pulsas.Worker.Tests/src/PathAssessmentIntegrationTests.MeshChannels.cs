@@ -128,73 +128,32 @@ public partial class PathAssessmentIntegrationTests
         Guid firstPacket;
         await using (var project = database.CreateDbContext())
         {
-            var packetIds = await project
-                .MeshPacketReceptions.Where(row =>
-                    new[]
-                    {
-                        firstReception,
-                        secondReception,
-                        thirdReception,
-                        olderReception,
-                    }.Contains(row.Id)
-                )
-                .Select(row => row.PacketId!.Value)
-                .Distinct()
-                .ToArrayAsync(token);
             firstPacket = await project
                 .MeshPacketReceptions.Where(row => row.Id == firstReception)
                 .Select(row => row.PacketId!.Value)
                 .SingleAsync(token);
             await using var transaction = await project.Database.BeginTransactionAsync(token);
-            foreach (var packetId in packetIds)
+            foreach (
+                var receptionId in new[]
+                {
+                    firstReception,
+                    secondReception,
+                    thirdReception,
+                    olderReception,
+                }
+            )
             {
                 var result = await new GroupTextManager(
                     project,
                     configuration.Channels,
                     SystemClock.Instance
-                ).ProcessGroupTextAsync(new(packetId), token);
+                ).ProcessGroupTextAsync(new(receptionId), token);
                 result.Switch(
                     left: error => Assert.Fail($"Expected successful projection, got {error}."),
                     right: _ => { }
                 );
             }
             await transaction.CommitAsync(token);
-            // Public visibility is independent of ingestion's Active flag.
-            await project
-                .Channels.Where(row => row.Id == channelId)
-                .ExecuteUpdateAsync(
-                    setters => setters.SetProperty(row => row.Active, false),
-                    token
-                );
-        }
-
-        // A later unlinked wire sibling shares this encrypted payload, not message evidence.
-        var siblingReception = await ReceiveAndProcessAsync(
-            database,
-            observer,
-            PacketCodec.Encode(
-                PacketCodec.Create(RouteType.Flood, PacketType.GroupText, payload, path: [0x33])
-            ),
-            at.AddSeconds(10),
-            token
-        );
-        Guid otherPacket;
-        await using (var evidence = database.CreateDbContext())
-        {
-            var sibling = await evidence
-                .MeshPacketReceptions.Where(row => row.Id == siblingReception)
-                .Select(row => row.Packet!)
-                .SingleAsync(token);
-            var original = await evidence.MeshPackets.SingleAsync(
-                row => row.Id == firstPacket,
-                token
-            );
-            Assert.Equal(original.ContentId, sibling.ContentId);
-            Assert.Null(sibling.ChatMessageId);
-            otherPacket = await evidence
-                .MeshPacketReceptions.Where(row => row.Id == thirdReception)
-                .Select(row => row.PacketId!.Value)
-                .SingleAsync(token);
         }
 
         var commands = new TrafficReadInterceptor();
@@ -251,7 +210,7 @@ public partial class PathAssessmentIntegrationTests
         var countedSeek = seek with { IncludeTotalCount = true };
         var orphan = new ReceptionPage(orphanId, 2, null, null, true);
         var beforeCounts = commands.Count;
-        // Commit an unlink after the page statement acquired its snapshot, before the count reads.
+        // Change channel visibility after the page acquired its snapshot, before the count reads.
         commands.BeforeRead = async (number, cancellationToken) =>
         {
             if (number == beforeCounts + 2)
@@ -260,9 +219,9 @@ public partial class PathAssessmentIntegrationTests
                 Assert.Equal(
                     1,
                     await writer
-                        .MeshPackets.Where(row => row.Id == otherPacket)
+                        .Channels.Where(row => row.Id == channelId)
                         .ExecuteUpdateAsync(
-                            setters => setters.SetProperty(row => row.ChatMessageId, (Guid?)null),
+                            setters => setters.SetProperty(row => row.Active, false),
                             cancellationToken
                         )
                 );
@@ -281,8 +240,8 @@ public partial class PathAssessmentIntegrationTests
         Assert.Equal(0L, counts[orphan].TotalCount.ToNullable());
         Assert.Null(counts[other].TotalCount.ToNullable());
         var fresh = (await queryReads.ReadReceptionsAsync([counted], token))[counted];
-        Assert.Equal(secondReception, Assert.Single(fresh.Receptions).Id);
-        Assert.Equal(2L, fresh.TotalCount.ToNullable());
+        Assert.Empty(fresh.Receptions);
+        Assert.Equal(0L, fresh.TotalCount.ToNullable());
 
         // Restore the fixture for the existing GraphQL, visibility, and tie-break checks below.
         await using (var writer = database.CreateDbContext())
@@ -290,9 +249,9 @@ public partial class PathAssessmentIntegrationTests
             Assert.Equal(
                 1,
                 await writer
-                    .MeshPackets.Where(row => row.Id == otherPacket)
+                    .Channels.Where(row => row.Id == channelId)
                     .ExecuteUpdateAsync(
-                        setters => setters.SetProperty(row => row.ChatMessageId, newestRow.Id),
+                        setters => setters.SetProperty(row => row.Active, true),
                         token
                     )
             );
@@ -320,7 +279,7 @@ public partial class PathAssessmentIntegrationTests
                 } } }
               } }
               hidden: meshChannelById(id: $private) { __typename }
-              empty: meshChannelById(id: $empty) { ... on MeshChannel { latestMessage { id } messages { edges { node { id } } } } }
+              empty: meshChannelById(id: $empty) { __typename ... on MeshChannel { latestMessage { id } messages { edges { node { id } } } } }
             }
             """;
         var data = await PostChannelQueryAsync(
@@ -334,14 +293,14 @@ public partial class PathAssessmentIntegrationTests
             },
             token
         );
-        Assert.Equal(2, data.GetProperty("meshChannels").GetProperty("edges").GetArrayLength());
+        Assert.Single(data.GetProperty("meshChannels").GetProperty("edges").EnumerateArray());
         Assert.Equal(
             "MeshChannelNotFoundError",
             data.GetProperty("hidden").GetProperty("__typename").GetString()
         );
         Assert.Equal(
-            JsonValueKind.Null,
-            data.GetProperty("empty").GetProperty("latestMessage").ValueKind
+            "MeshChannelNotFoundError",
+            data.GetProperty("empty").GetProperty("__typename").GetString()
         );
         var message = data.GetProperty("meshChannelById")
             .GetProperty("messages")
@@ -420,6 +379,12 @@ public partial class PathAssessmentIntegrationTests
         );
         var newestPage = newestHistory.GetProperty("meshChannelById").GetProperty("messages");
         Assert.True(newestPage.GetProperty("pageInfo").GetProperty("hasNextPage").GetBoolean());
+        await using (var visibility = database.CreateDbContext())
+        {
+            await visibility
+                .Channels.Where(row => row.Id == emptyId)
+                .ExecuteUpdateAsync(setters => setters.SetProperty(row => row.Active, true), token);
+        }
         var wrongParent = await PostGraphqlQueryAsync(
             client,
             historyPageQuery,
@@ -551,6 +516,15 @@ public partial class PathAssessmentIntegrationTests
               payload { ... on GroupTextPayload { chatMessage { id } } }
             } } }
             """;
+        await using (var visibility = database.CreateDbContext())
+        {
+            await visibility
+                .Channels.Where(row => row.Id == channelId)
+                .ExecuteUpdateAsync(
+                    setters => setters.SetProperty(row => row.Active, false),
+                    token
+                );
+        }
         var inactiveBacklink = await PostChannelQueryAsync(
             client,
             backlinkQuery,
@@ -567,6 +541,9 @@ public partial class PathAssessmentIntegrationTests
         );
         await using (var visibility = database.CreateDbContext())
         {
+            await visibility
+                .Channels.Where(row => row.Id == channelId)
+                .ExecuteUpdateAsync(setters => setters.SetProperty(row => row.Active, true), token);
             await visibility
                 .ChatMessages.Where(row => row.Id == messageId)
                 .ExecuteUpdateAsync(

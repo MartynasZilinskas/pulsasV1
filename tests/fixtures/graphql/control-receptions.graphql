@@ -1,0 +1,25 @@
+query ControlReceptions($after: Cursor) {
+  meshPacketReceptions(first: 20, after: $after, filter: { packetTypes: [CONTROL] }) {
+    edges { node {
+      id arrivedAt heardAt rssi snr observer { name publicKey } region { code }
+      packet {
+        __typename
+        ... on MeshPacket {
+          id shortHash
+          payload {
+            __typename
+            ... on ControlPayload {
+              subtype subtypeCode
+              discovery {
+                __typename
+                ... on ControlDiscoveryRequest { roleFilter prefixOnly tag since }
+                ... on ControlDiscoveryResponse { claimedRoleCode reportedSnrDb tag publicKey publicKeyPrefix }
+              }
+            }
+          }
+        }
+      }
+    } }
+    pageInfo { hasNextPage endCursor }
+  }
+}

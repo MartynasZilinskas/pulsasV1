@@ -166,6 +166,7 @@ public class PgmqIntegrationTests
             {
                 var reception = await verified
                     .MeshPacketReceptions.Include(r => r.Packet)
+                        .ThenInclude(packet => packet!.Content)
                     .SingleAsync(cancellationToken);
                 Assert.Equal(receptionId, reception.Id);
                 Assert.Equal(now, reception.ArrivedAt);
@@ -173,13 +174,13 @@ public class PgmqIntegrationTests
                 Assert.Equal(PacketAssociation.PublisherAssertedRx, reception.Association);
                 Assert.Equal(
                     AdvertSignatureStatus.InvalidSignature,
-                    reception.Packet!.SignatureVerification.Status
+                    reception.Packet!.Content.SignatureVerification.Status
                 );
                 Assert.Equal(
                     AdvertSignatureErrorKind.SignatureMismatch,
-                    reception.Packet.SignatureVerification.FailureReason
+                    reception.Packet.Content.SignatureVerification.FailureReason
                 );
-                Assert.Equal(now, reception.Packet.SignatureVerification.CheckedAt);
+                Assert.Equal(now, reception.Packet.Content.SignatureVerification.CheckedAt);
             }
         }
         Assert.Empty(
@@ -227,6 +228,12 @@ public class PgmqIntegrationTests
             PayloadVersion = 0,
             Payload = payload,
             PayloadHash = SHA256.HashData(payload),
+            SignatureVerification = new()
+            {
+                Status = AdvertSignatureStatus.InvalidSignature,
+                FailureReason = AdvertSignatureErrorKind.SignatureMismatch,
+                CheckedAt = now,
+            },
         };
         var packet = new MeshPacket
         {
@@ -240,12 +247,6 @@ public class PgmqIntegrationTests
             PacketHash = SHA256.HashData(raw),
             PayloadHash = content.PayloadHash,
             ShortHash = "testhash",
-            SignatureVerification = new()
-            {
-                Status = AdvertSignatureStatus.InvalidSignature,
-                FailureReason = AdvertSignatureErrorKind.SignatureMismatch,
-                CheckedAt = now,
-            },
         };
         var observer = new StoredObserver
         {

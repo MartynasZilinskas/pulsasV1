@@ -1,5 +1,7 @@
+using System.Buffers.Binary;
 using System.Diagnostics.CodeAnalysis;
 using Funcky.Monads;
+using Pulsas.MeshCore.Nodes;
 using Pulsas.MeshCore.Packets;
 
 namespace Pulsas.MeshCore.Payloads.Control;
@@ -23,6 +25,27 @@ public static class ControlCodec
         }
 
         return new ControlPayload((ControlSubtype)payload[0], [.. payload[1..]]);
+    }
+
+    internal static ControlDiscovery? DecodeDiscovery(ControlPayload control)
+    {
+        var body = control.Body.AsSpan();
+        return control.WireSubtype switch
+        {
+            ControlSubtype.DiscoveryRequest when body.Length is 5 or 9 => new DiscoveryRequest(
+                BinaryPrimitives.ReadUInt32LittleEndian(body[1..]),
+                body[0],
+                (control.SubtypeCode & 1) != 0,
+                body.Length == 9 ? BinaryPrimitives.ReadUInt32LittleEndian(body[5..]) : null
+            ),
+            ControlSubtype.DiscoveryResponse when body.Length is 13 or 37 => new DiscoveryResponse(
+                BinaryPrimitives.ReadUInt32LittleEndian(body[1..]),
+                (NodeRole)(control.SubtypeCode & 0x0F),
+                unchecked((sbyte)body[0]) / 4.0,
+                control.Body[5..]
+            ),
+            _ => null,
+        };
     }
 
     public static Either<ControlEncodeError, byte[]> Encode(ControlPayload control)

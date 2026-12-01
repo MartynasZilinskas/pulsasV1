@@ -41,6 +41,8 @@ public static class ReceptionBrowserRegistration
             .AddType<TracePayload>()
             .AddType<MultipartPayload>()
             .AddType<ControlPayload>()
+            .AddType<ControlDiscoveryRequest>()
+            .AddType<ControlDiscoveryResponse>()
             .AddType<Reserved12Payload>()
             .AddType<Reserved13Payload>()
             .AddType<Reserved14Payload>()

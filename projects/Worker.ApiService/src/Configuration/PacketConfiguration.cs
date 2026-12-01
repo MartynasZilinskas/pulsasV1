@@ -8,6 +8,7 @@ public class PacketConfiguration
 {
     private PacketConfiguration(
         ImmutableArray<ConfiguredChannel> channels,
+        string? explicitKeyRevision,
         ImmutableArray<ConfiguredTransportScope> scopes,
         ImmutableDictionary<string, ConfiguredRegion> regions,
         ImmutableDictionary<string, ConfiguredRegionGroup> regionGroups,
@@ -15,6 +16,7 @@ public class PacketConfiguration
     )
     {
         Channels = channels;
+        ExplicitKeyRevision = explicitKeyRevision;
         Scopes = scopes;
         Regions = regions;
         RegionGroups = regionGroups;
@@ -22,6 +24,7 @@ public class PacketConfiguration
     }
 
     public ImmutableArray<ConfiguredChannel> Channels { get; }
+    public string? ExplicitKeyRevision { get; }
     public ImmutableArray<ConfiguredTransportScope> Scopes { get; }
     public ImmutableDictionary<string, ConfiguredRegion> Regions { get; }
     public ImmutableDictionary<string, ConfiguredRegionGroup> RegionGroups { get; }
@@ -34,6 +37,7 @@ public class PacketConfiguration
         var groups = GeographyConfiguration.ReadGroups(snapshot, regions);
         return new(
             ChatConfiguration.Read(snapshot),
+            ChatConfiguration.ReadExplicitKeyRevision(snapshot),
             ScopeConfiguration.Read(snapshot),
             regions,
             groups,

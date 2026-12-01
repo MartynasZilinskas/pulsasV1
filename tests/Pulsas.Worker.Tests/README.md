@@ -3,7 +3,7 @@
 ## Broker-free path assessment
 
 `Mesh_channels_read_real_projected_messages_and_direct_receptions` also covers
-public (including inactive) channel reads, private/empty lookups, encrypted
+active public channel reads, inactive/private lookups, encrypted
 GroupText ingestion and projection, required first-packet evidence, and direct
 reception counts/paging. It uses the same disposable database setup below.
 Add `PULSAS_CHANNEL_WEB_SMOKE=1` to run its opt-in real browser → Vite → Gateway
@@ -23,6 +23,18 @@ different receptions before and after evidence changes. It also runs the unchang
 reception-browser operations copied from the old client into
 `tests/fixtures/graphql/reception-browser.graphql`. Do not set a retained database
 connection for this suite.
+
+For the narrow packet cutover smoke test, start with
+`Recorded_control_receptions_are_read_from_durable_ingestion` on the authorized
+disposable database. It applies the migrations to an empty database and reads a
+captured CONTROL frame through Gateway before and after production content work.
+The other content-cutover cases cover real enqueue success and failure at the
+MQTT callback, ADVERT verdict reuse and quarantine rollback, shallow/opaque
+payload reads, and shared chat evidence across channel key changes and removal.
+The queue-history cases exercise the three retention limits under concurrent
+completion and verify archive ordering when workers finish out of start order.
+The broker-backed Worker executable test below separately checks MQTT transport
+and hosted delivery.
 
 The `Mesh_traffic_` Gateway tests cover the summary, trend, and distributions.
 The summary fixture checks that two observers hearing the same frame in different
@@ -291,7 +303,7 @@ and removes its own generated entities. It does not drain or purge production qu
 The GroupText cases in the same fixture use synthetic in-memory channel
 configuration, test-owned channel rows and the real encryption codec. They exercise
 configured matching, canonical message deduplication across attempts/paths, packet
-and reception links, transaction rollback and retries. The reception race test seeds
+links through shared encoded content, transaction rollback and retries. The reception race test seeds
 the observer, broker and packet first, synchronizes two inserts, then asserts that
 the exact `ux_receptions_identity` conflict is retried without duplicate content work.
 Tests never read operator key files.

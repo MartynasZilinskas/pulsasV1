@@ -103,7 +103,7 @@ public partial class AdvertIntegrationTestsDelivery
                     Assert.False(
                         await rolledBack
                             .MeshPacketReceptions.Where(row => ids.Contains(row.Id))
-                            .AnyAsync(row => row.Packet!.ChatMessageId != null)
+                            .AnyAsync(row => row.Packet!.Content.ChatMessageId != null)
                     );
                 }
 
@@ -136,27 +136,28 @@ public partial class AdvertIntegrationTestsDelivery
                 var receptions = await check
                     .MeshPacketReceptions.Where(row => ids.Contains(row.Id))
                     .Include(row => row.Packet)
+                        .ThenInclude(packet => packet!.Content)
                     .ToListAsync();
                 Assert.Equal(ids.Length, receptions.Count);
                 receptions = ids.Select(id => receptions.Single(row => row.Id == id)).ToList();
                 Assert.All(receptions, reception =>
-                    Assert.NotNull(reception.Packet!.ChatMessageId)
+                    Assert.NotNull(reception.Packet!.Content.ChatMessageId)
                 );
                 Assert.Equal(
                     messages.Single(message => message.SentAt == Instant.FromUnixTimeSeconds(1)).Id,
-                    receptions[0].Packet!.ChatMessageId
+                    receptions[0].Packet!.Content.ChatMessageId
                 );
                 Assert.Equal(
-                    receptions[0].Packet!.ChatMessageId,
-                    receptions[1].Packet!.ChatMessageId
+                    receptions[0].Packet!.Content.ChatMessageId,
+                    receptions[1].Packet!.Content.ChatMessageId
                 );
                 Assert.NotEqual(
-                    receptions[0].Packet!.ChatMessageId,
-                    receptions[2].Packet!.ChatMessageId
+                    receptions[0].Packet!.Content.ChatMessageId,
+                    receptions[2].Packet!.Content.ChatMessageId
                 );
                 Assert.Equal(
-                    receptions[0].Packet!.ChatMessageId,
-                    receptions[3].Packet!.ChatMessageId
+                    receptions[0].Packet!.Content.ChatMessageId,
+                    receptions[3].Packet!.Content.ChatMessageId
                 );
             }
         }
@@ -168,11 +169,12 @@ public partial class AdvertIntegrationTestsDelivery
                 .Select(row => row.Id)
                 .ToListAsync();
             await cleanup
-                .MeshPackets.Where(packet =>
-                    packet.ChatMessageId != null && messageIds.Contains(packet.ChatMessageId.Value)
+                .PacketContents.Where(content =>
+                    content.ChatMessageId != null
+                    && messageIds.Contains(content.ChatMessageId.Value)
                 )
                 .ExecuteUpdateAsync(update =>
-                    update.SetProperty(packet => packet.ChatMessageId, (Guid?)null)
+                    update.SetProperty(content => content.ChatMessageId, (Guid?)null)
                 );
             await cleanup
                 .ChatMessages.Where(row => row.ChannelId == channelId)

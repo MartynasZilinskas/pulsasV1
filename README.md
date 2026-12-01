@@ -206,6 +206,14 @@ include packet/payload, observer, broker and region summaries. Broker labels omi
 URL paths and query strings. GroupText links include only the ID of a message in
 an active public channel.
 
+GraphQL exposes decoded `CONTROL` discovery through `ControlPayload.discovery`,
+a nullable union of `ControlDiscoveryRequest` and `ControlDiscoveryResponse`.
+Discovery responses are unsigned, and responder-reported request SNR is separate
+from the observer's SNR for the response. The Worker decodes payloads and GraphQL
+only reads stored results. A captured frame remains browseable with a null decoded
+payload while interpretation is pending. Apply the tracking schema migration and
+cut over Worker and Gateway together; there is no read-time decode or backfill.
+
 GraphQL region codes are plain strings. If a client declares region-code
 variables with the old `IATA` scalar, change them to `String`, preserving any
 list and non-null modifiers (for example, `[IATA!]` becomes `[String!]`). Region
@@ -468,7 +476,7 @@ acceptance into PGMQ `ingestion`. An ingestion consumer validates observer/topic
 consistency and stores deduplicated packets/content plus a distinct reception for
 each accepted report. In the same transaction it enqueues `packet_content` work
 and archives ingestion. Content work groups by type, payload version and full
-payload hash; node projection and work completion commit together.
+payload hash; stored content results, derived writes and work completion commit together.
 Status messages remain receipt-only; observer claims are not authenticated.
 Invalid reports and exhausted retries go to `ingestion_quarantine` with their
 original envelopes and reasons. Malformed packets remain reception evidence;
@@ -486,9 +494,15 @@ GroupText uses configured channel keys; exactly one successful channel decode is
 required. Unknown, malformed and ambiguous matches stay opaque. Chat messages
 deduplicate by channel, message timestamp and exact decoded text, excluding the
 attempt counter and packet path; all packets/receptions remain separate evidence.
+An exact encoding keeps its first successful association across key changes for the
+same configured channel identity. All receptions of those encoded bytes share the
+link, including those captured before a match. A new handoff can reconsider a prior
+no-match under changed configuration; no archived content is replayed automatically.
 Sender prefixes remain unverified text, not authenticated node identities.
 Logs omit raw report bytes and chat text. Queue archives/quarantine contain report data
-and require database-level access protection; no automated retention or replay is provided.
+and require database-level access protection. On each history write, the Worker trims
+that history to the newest 5,000 entries per source archive or 500 terminal failures
+in quarantine by default. Quarantine is diagnostic history, not a replay queue.
 It requests QoS 1, retries connection/subscription failures every five seconds,
 and resubscribes after disconnects. Messages sent while disconnected can be lost;
 QoS 1 can deliver duplicates. Worker `/health` is unhealthy until subscribed.
@@ -498,10 +512,10 @@ Aspire supplies `DummyMqtt__Endpoint`. For standalone development it defaults to
 generator region, set the Worker region to match. No consumer runs in Production.
 Standalone Worker also requires `ConnectionStrings:pulsas` for the migrated database;
 Aspire injects it and waits for migrations before starting Worker.
-`ReportDelivery` configures `MaximumAttempts` (5), `RetryDelaySeconds` (5) and
-`PollDelayMilliseconds` (250). Queue names are fixed to the migration-provisioned
-topology; application configuration does not override them. Tests explicitly inject
-isolated queues. No per-node ADVERT queue is used.
+`ReportDelivery` configures attempts, retry and poll delays, content concurrency,
+`ArchiveRetentionCount`, and `QuarantineRetentionCount`. Queue names are fixed to
+the migration-provisioned topology; application configuration does not override
+them. Tests explicitly inject isolated queues. No per-node ADVERT queue is used.
 
 Before consumers start, Worker atomically reconciles configured channels. Removed
 channels become inactive and non-public; historical messages and links remain.
@@ -512,11 +526,19 @@ No channels are enabled by default: select a channel configuration through
 `PULSAS_SECRETS_PATH` as described in [configuration](configuration/README.md).
 
 The read-only [Channels workspace](projects/Web/src/routes/channels/README.md)
-uses `MeshChannel` and `MeshChannelMessage` GraphQL reads for public channels,
-including inactive public channels. History follows server arrival, with separate
+uses `MeshChannel` and `MeshChannelMessage` GraphQL reads for active public channels.
+History follows server arrival, with separate
 sender timestamps; evidence exposes direct receptions and their exact total.
 The existing payload-browser backlink still requires Public and Active.
 Stored-message lifecycle cleanup remains deferred.
+
+For the pre-release content migration, stop Worker and Gateway and apply the
+migration before starting the matching versions together. Use one authoritative
+configuration across Workers; stop all old-configuration consumers before reconciling
+changed channel keys. There is no historical backfill or legacy payload read.
+Captured frames can be read immediately; payload interpretation remains null until
+the Worker commits a stored result. If cutover fails, stop the affected services,
+retain captured work and queues, and fix forward rather than restoring wire decoding.
 
 ## MQTT and MeshCore
 

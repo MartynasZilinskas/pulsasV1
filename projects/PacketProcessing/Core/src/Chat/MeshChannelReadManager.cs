@@ -25,7 +25,7 @@ public class MeshChannelReadManager(IDbContextFactory<TrackingDbContext> dbFacto
     )
     {
         await using var db = await dbFactory.CreateDbContextAsync(cancellationToken);
-        var query = db.Channels.AsNoTracking().Where(channel => channel.Public);
+        var query = db.Channels.AsNoTracking().Where(channel => channel.Public && channel.Active);
         if (after is { } id)
         {
             query = query.Where(channel => channel.Id.CompareTo(id) > 0);
@@ -51,7 +51,7 @@ public class MeshChannelReadManager(IDbContextFactory<TrackingDbContext> dbFacto
         [
             .. await db
                 .Channels.AsNoTracking()
-                .Where(channel => keys.Contains(channel.Id) && channel.Public)
+                .Where(channel => keys.Contains(channel.Id) && channel.Public && channel.Active)
                 .Select(channel => new ChannelRow(channel.Id, channel.Name, channel.Kind))
                 .ToArrayAsync(cancellationToken),
         ];
@@ -148,30 +148,21 @@ public class MeshChannelReadManager(IDbContextFactory<TrackingDbContext> dbFacto
         IQueryable<ChatMessage> messages
     )
     {
-        var receptions =
-            from packet in db.MeshPackets
-            join reception in db.MeshPacketReceptions on packet.Id equals reception.PacketId
-            select new
-            {
-                packet.ChatMessageId,
-                PacketId = packet.Id,
-                reception.Id,
-                reception.ArrivedAt,
-            };
+        var receptions = db.MeshPacketReceptions.Where(reception => reception.PacketId != null);
         return from message in messages.AsNoTracking()
-            where message.Channel.Public
+            where message.Channel.Public && message.Channel.Active
             // The inner top-one join excludes orphans and supplies both the packet and first arrival.
             from first in receptions
-                .Where(row => row.ChatMessageId == message.Id)
+                .Where(row => row.Packet!.Content.ChatMessageId == message.Id)
                 .OrderBy(row => row.ArrivedAt)
                 .ThenBy(row => row.PacketId)
                 .ThenBy(row => row.Id)
                 .Select(row => new
                 {
-                    row.PacketId,
+                    PacketId = row.PacketId!.Value,
                     row.ArrivedAt,
                     LastArrivedAt = receptions
-                        .Where(other => other.ChatMessageId == message.Id)
+                        .Where(other => other.Packet!.Content.ChatMessageId == message.Id)
                         .Max(other => other.ArrivedAt),
                 })
                 .Take(1)
@@ -241,15 +232,16 @@ public class MeshChannelReadManager(IDbContextFactory<TrackingDbContext> dbFacto
             .MeshPacketReceptions.AsNoTracking()
             .Where(reception =>
                 reception.PacketId != null
-                && reception.Packet!.ChatMessageId != null
-                && reception.Packet.ChatMessage!.Channel.Public
+                && reception.Packet!.Content.ChatMessage != null
+                && reception.Packet.Content.ChatMessage.Channel.Public
+                && reception.Packet.Content.ChatMessage.Channel.Active
             );
         var branches = requests
             .Select(
                 (page, pageIndex) =>
                 {
                     var query = linked.Where(reception =>
-                        reception.Packet!.ChatMessageId == page.MessageId
+                        reception.Packet!.Content.ChatMessageId == page.MessageId
                     );
                     if (page.AfterTime is { } time && page.AfterId is { } id)
                     {
@@ -285,8 +277,10 @@ public class MeshChannelReadManager(IDbContextFactory<TrackingDbContext> dbFacto
         var totals = transaction is null
             ? []
             : await linked
-                .Where(reception => countedIds.Contains(reception.Packet!.ChatMessageId!.Value))
-                .GroupBy(reception => reception.Packet!.ChatMessageId!.Value)
+                .Where(reception =>
+                    countedIds.Contains(reception.Packet!.Content.ChatMessageId!.Value)
+                )
+                .GroupBy(reception => reception.Packet!.Content.ChatMessageId!.Value)
                 .Select(group => new { MessageId = group.Key, Count = group.LongCount() })
                 .ToArrayAsync(cancellationToken);
         if (transaction is not null)

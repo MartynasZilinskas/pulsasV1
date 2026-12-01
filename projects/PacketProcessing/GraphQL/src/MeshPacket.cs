@@ -26,49 +26,23 @@ public record MeshPacket(
 {
     internal static IPacketResult From(PacketRow? row)
     {
-        return row is not null && PacketCodec.TryDecode(row.Raw, out var packet)
-            ? Project(row, packet)
+        return row is not null
+            ? FromStored(row)
             : new PacketDecodeError("No decoded packet is available for this reception.");
     }
 
     internal static MeshPacket FromStored(PacketRow row) =>
-        PacketCodec.TryDecode(row.Raw, out var packet)
-            ? Project(row, packet)
-            : throw new InvalidOperationException("A stored wire packet could not be decoded.");
-
-    private static MeshPacket Project(PacketRow row, MeshCorePacket packet) =>
         new(
             row.Id,
             row.ShortHash,
             Convert.ToHexStringLower(row.PacketHash),
-            packet.RouteType,
-            (PathPrefixWidth)packet.PathWidth,
-            Hops(packet),
-            PacketPayloadProjection.Read(packet, row),
+            row.RouteType,
+            (PathPrefixWidth)row.PathPrefixWidth,
+            row.PathPrefixes?.Select(prefix => new PacketPathHop(prefix)).ToImmutableArray(),
+            PacketPayloadProjection.Read(row),
             row.ContentId,
             row.Stats
         );
-
-    internal static IReadOnlyList<PacketPathHop>? Hops(MeshCorePacket packet)
-    {
-        if (
-            packet.PacketType == PacketType.Trace
-            || !packet.IsSupportedPathWidth
-            || !packet.IsSupportedVersion
-        )
-        {
-            return null;
-        }
-
-        return Enumerable
-            .Range(0, packet.PathCount)
-            .Select(position => new PacketPathHop(
-                Convert.ToHexStringLower(
-                    packet.Path.AsSpan(position * packet.PathWidth, packet.PathWidth)
-                )
-            ))
-            .ToImmutableArray();
-    }
 }
 
 [GraphQLName("MeshPacketPathHop")]

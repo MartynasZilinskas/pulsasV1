@@ -11,11 +11,17 @@ public interface IAdvertNodeManager
     enum ProcessAdvertError
     {
         InvalidSignature,
+        MissingVerifiedAdvert,
         ConcurrentNodeCreation,
     }
 
     Task<Either<ProcessAdvertError, Unit>> ProcessAdvertAsync(
         ProcessAdvertInput input,
+        CancellationToken cancellationToken
+    );
+
+    Task<Either<ProcessAdvertError, Unit>> ProcessStoredAdvertAsync(
+        Guid receptionId,
         CancellationToken cancellationToken
     );
 }

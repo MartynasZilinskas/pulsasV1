@@ -5,13 +5,12 @@ namespace Pulsas.PacketProcessing.Contracts.Chat;
 
 public interface IGroupTextManager
 {
-    record ProcessGroupTextInput(Guid PacketId);
+    record ProcessGroupTextInput(Guid ReceptionId);
 
     enum ProcessGroupTextError
     {
-        PacketNotFound,
+        ReceptionPacketNotFound,
         MissingChannel,
-        ConflictingPacketLink,
         ConcurrentCreation,
     }
 

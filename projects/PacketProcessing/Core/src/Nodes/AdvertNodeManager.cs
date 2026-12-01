@@ -5,11 +5,13 @@ using NetTopologySuite.Geometries;
 using NodaTime;
 using Pulsas.Core.Geography;
 using Pulsas.MeshCore.Nodes;
+using Pulsas.MeshCore.Packets;
 using Pulsas.MeshCore.Payloads.Adverts;
 using Pulsas.PacketProcessing.Contracts.Nodes;
 using Pulsas.Persistence;
 using Pulsas.Persistence.Nodes;
 using static Pulsas.PacketProcessing.Contracts.Nodes.IAdvertNodeManager;
+using AdvertSignatureStatus = Pulsas.Persistence.Packets.AdvertSignatureStatus;
 
 namespace Pulsas.PacketProcessing.Core.Nodes;
 
@@ -27,32 +29,84 @@ public class AdvertNodeManager(TrackingDbContext database, IClock clock) : IAdve
         // Interpretation records are constructible by callers; verify the signed bytes here.
         return await AdvertCodec
             .ValidateSignature(input.Advert)
-            .Select(_ => ReadAcceptedMetadata(input))
+            .Select(_ =>
+                ReadAcceptedMetadata(
+                    AdvertAppDataCodec
+                        .Decode(input.Advert.AppData.AsSpan())
+                        .RightOrNone()
+                        .Flatten(),
+                    input.Advert.Timestamp,
+                    input.ArrivedAt
+                )
+            )
             .Match(
                 left: _ =>
                     Task.FromResult(
                         Either<ProcessAdvertError, Unit>.Left(ProcessAdvertError.InvalidSignature)
                     ),
-                right: metadata => PersistAsync(input, metadata, cancellationToken)
+                right: metadata =>
+                    PersistAsync(
+                        input.Advert.PublicKey.ToArray(),
+                        input.Advert.Timestamp,
+                        metadata,
+                        cancellationToken
+                    )
             );
     }
 
+    public async Task<Either<ProcessAdvertError, Unit>> ProcessStoredAdvertAsync(
+        Guid receptionId,
+        CancellationToken cancellationToken
+    )
+    {
+        var stored = await database
+            .MeshPacketReceptions.Where(row =>
+                row.Id == receptionId
+                && row.Packet != null
+                && row.Packet.Content.Type == PacketType.Advert
+                && row.Packet.Content.PayloadVersion == MeshCorePacket.SupportedPayloadVersion
+                && row.Packet.Content.SignatureVerification.Status == AdvertSignatureStatus.Verified
+            )
+            .Select(row => new { row.ArrivedAt, row.Packet!.Content.PayloadFacts })
+            .SingleOrDefaultAsync(cancellationToken);
+        if (stored?.PayloadFacts is not { PublicKey: { } key, Advert: { } advert })
+        {
+            return Either<ProcessAdvertError, Unit>.Left(ProcessAdvertError.MissingVerifiedAdvert);
+        }
+
+        var claims = advert.RoleCode is { } role
+            ? Option.Some(
+                new AdvertAppData(
+                    (NodeRole)role,
+                    advert.LatitudeMicrodegrees,
+                    advert.LongitudeMicrodegrees,
+                    Name: advert.Name
+                )
+            )
+            : Option<AdvertAppData>.None;
+        return await PersistAsync(
+            Convert.FromHexString(key),
+            advert.Timestamp,
+            ReadAcceptedMetadata(claims, advert.Timestamp, stored.ArrivedAt.ToDateTimeOffset()),
+            cancellationToken
+        );
+    }
+
     private async Task<Either<ProcessAdvertError, Unit>> PersistAsync(
-        ProcessAdvertInput input,
+        byte[] key,
+        uint timestamp,
         Option<Metadata> metadata,
         CancellationToken cancellationToken
     )
     {
-        var advert = input.Advert;
         var now = clock.GetCurrentInstant();
-        var key = advert.PublicKey.ToArray();
         if (await database.MeshNodes.AnyAsync(node => node.PublicKey == key, cancellationToken))
         {
-            await UpdateMetadataAsync(key, metadata, advert.Timestamp, now, cancellationToken);
+            await UpdateMetadataAsync(key, metadata, timestamp, now, cancellationToken);
             return Unit.Value;
         }
 
-        return await CreateNodeAsync(key, metadata, advert.Timestamp, now, cancellationToken);
+        return await CreateNodeAsync(key, metadata, timestamp, now, cancellationToken);
     }
 
     private async Task<Either<ProcessAdvertError, Unit>> CreateNodeAsync(
@@ -96,17 +150,15 @@ public class AdvertNodeManager(TrackingDbContext database, IClock clock) : IAdve
         }
     }
 
-    private static Option<Metadata> ReadAcceptedMetadata(ProcessAdvertInput input) =>
-        AdvertAppDataCodec
-            .Decode(input.Advert.AppData.AsSpan())
-            .RightOrNone()
-            .Flatten()
-            .Where(_ => IsWithinClockTolerance(input))
+    private static Option<Metadata> ReadAcceptedMetadata(
+        Option<AdvertAppData> claims,
+        uint timestamp,
+        DateTimeOffset arrivedAt
+    ) =>
+        claims
+            .Where(_ => timestamp <= arrivedAt.ToUnixTimeSeconds() + MaximumFutureSkewSeconds)
             .Where(HasStorableName)
             .SelectMany(ResolveMetadataLocation);
-
-    private static bool IsWithinClockTolerance(ProcessAdvertInput input) =>
-        input.Advert.Timestamp <= input.ArrivedAt.ToUnixTimeSeconds() + MaximumFutureSkewSeconds;
 
     // PostgreSQL text cannot contain NUL; do not partially apply this advert.
     private static bool HasStorableName(AdvertAppData claims) =>

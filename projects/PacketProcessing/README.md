@@ -1,7 +1,8 @@
 # Packet processing
 
-Interprets observer packet reports in memory: packet decoding, ADVERT signatures and
-application data. Retains malformed/unsupported content and partial metadata.
+Ingestion validates observer reports, captures outer-frame and reception evidence,
+and hands off content work. The asynchronous Worker interprets payloads, including
+shallow and opaque types, and reuses committed results for identical encoded content.
 Core owns packet interpretation, ingestion, ADVERT node projection, chat projection,
 channel reconciliation, and path-assessment policy. Worker durably queues reports
 and invokes those operations inside its delivery and startup transactions. Domain
@@ -12,12 +13,19 @@ subscriptions are not wired yet.
 | Contracts | Shared data and operation interfaces |
 | Core | Packet processing operations and reception, packet/payload, and traffic reads |
 | [Persistence](../Persistence/) | EF Core context, storage models, mappings, and migrations |
-| GraphQL | Queries and subscriptions for processed results |
+| GraphQL | Queries over stored results; no packet or payload wire decoding |
 
 Worker owns MQTT input, configuration loading, queue ordering, transactions,
 retries, and archival. It passes the same validated channel snapshot to both chat
 managers and commits catalogue reconciliation before starting queue consumers.
 Gateway hosts GraphQL. Notifications for affected packets are not implemented yet.
+
+The content queue groups work by payload type, version and digest. Content facts,
+derived writes and archival commit together. Malformed or invalid ADVERT payloads
+retain the finished interpretation with quarantine evidence and source archival,
+without admitting node or path evidence. Transient failures roll back the work and
+retain the capture for bounded retry. Shared ADVERT verdicts authenticate only the
+signed payload; node metadata and path-evidence admission remain per reception.
 
 Gateway wires the read managers from `Core/src/Paths` to the interfaces in
 `Contracts/src/Paths`. The managers query `TrackingDbContext` directly; GraphQL

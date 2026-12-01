@@ -24,6 +24,7 @@ using Pulsas.PacketProcessing.Contracts.Chat;
 using Pulsas.PacketProcessing.Contracts.Paths;
 using Pulsas.PacketProcessing.Core.Chat;
 using Pulsas.PacketProcessing.Core.Ingestion;
+using Pulsas.PacketProcessing.Core.Interpretation;
 using Pulsas.PacketProcessing.Core.Nodes;
 using Pulsas.PacketProcessing.Core.Paths;
 using Pulsas.Persistence;
@@ -93,7 +94,8 @@ public partial class PathAssessmentIntegrationTests
                 new GroupTextManager(db, [], SystemClock.Instance),
                 Options.Create(settings),
                 NullLogger<ReportQueueProcessor>.Instance,
-                new PathAssessmentManager(db, SystemClock.Instance)
+                new PathAssessmentManager(db, SystemClock.Instance),
+                new PacketPayloadManager(SystemClock.Instance)
             );
             Assert.True(
                 await processor.ProcessNextAsync(settings.IngestionQueue, cancellationToken)
@@ -1513,6 +1515,7 @@ public partial class PathAssessmentIntegrationTests
         var reception = await db
             .MeshPacketReceptions.Include(row => row.Broker)
             .Include(row => row.Packet)
+                .ThenInclude(packet => packet!.Content)
             .SingleAsync(row => row.Id == id, token);
         const string endpoint = "ws://synthetic.invalid:8080/mqtt?token=fixture-only";
         reception.Broker.Endpoint = endpoint;
@@ -1534,7 +1537,7 @@ public partial class PathAssessmentIntegrationTests
             PayloadHash = new byte[32],
             SentAt = SystemClock.Instance.GetCurrentInstant(),
         };
-        reception.Packet!.ChatMessage = message;
+        reception.Packet!.Content.ChatMessage = message;
         await db.SaveChangesAsync(token);
 
         var visible = await ReadAsync();
@@ -2230,6 +2233,9 @@ public partial class PathAssessmentIntegrationTests
             Assert.True(await processor.ProcessNextAsync(database.Options.ContentQueue, token));
         }
         await using var verified = database.CreateDbContext();
+        Assert.Null(
+            await verified.PacketContents.Select(row => row.PayloadFacts).SingleAsync(token)
+        );
         Assert.False(
             await verified.ReceptionPathAssessments.AnyAsync(
                 row => row.ReceptionId == receptionId,
@@ -2846,13 +2852,15 @@ public partial class PathAssessmentIntegrationTests
         TrackingDbContext db,
         bool failAfterAssessment = false,
         CancellationTokenSource? cancelAfterAssessment = null,
-        Guid? cancelOnlyForReception = null
+        Guid? cancelOnlyForReception = null,
+        IGroupTextManager? chat = null,
+        IPacketPayloadManager? payloads = null
     ) =>
         new(
             db,
             new ReportIngestionManager(db, SystemClock.Instance),
             new AdvertNodeManager(db, SystemClock.Instance),
-            new GroupTextManager(db, [], SystemClock.Instance),
+            chat ?? new GroupTextManager(db, [], SystemClock.Instance),
             Options.Create(database.Options),
             NullLogger<ReportQueueProcessor>.Instance,
             cancelAfterAssessment is not null
@@ -2865,7 +2873,8 @@ public partial class PathAssessmentIntegrationTests
                     ? new FailingAfterAssessment(
                         new PathAssessmentManager(db, SystemClock.Instance)
                     )
-                : new PathAssessmentManager(db, SystemClock.Instance)
+                : new PathAssessmentManager(db, SystemClock.Instance),
+            payloads ?? new PacketPayloadManager(SystemClock.Instance)
         );
 
     private static async Task ReceiveAsync(

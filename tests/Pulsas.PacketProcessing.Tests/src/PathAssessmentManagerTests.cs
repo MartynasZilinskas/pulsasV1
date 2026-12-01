@@ -1,9 +1,13 @@
 using System.Collections.Immutable;
+using System.Security.Cryptography;
+using NodaTime;
 using Pulsas.MeshCore.Cryptography;
 using Pulsas.MeshCore.Packets;
 using Pulsas.MeshCore.Payloads.Adverts;
 using Pulsas.PacketProcessing.Contracts.Paths;
+using Pulsas.PacketProcessing.Core.Interpretation;
 using Pulsas.PacketProcessing.Core.Paths;
+using Pulsas.Persistence.Packets;
 using Xunit;
 
 namespace Pulsas.PacketProcessing.Tests;
@@ -32,9 +36,7 @@ public class PathAssessmentManagerTests
         {
             payload[36] ^= 1;
         }
-        var frame = PacketCodec.Create(RouteType.Flood, packetType, payload);
-
-        var result = PathAssessmentManager.VerifiedAdvertiser(frame);
+        var result = PathAssessmentManager.VerifiedAdvertiser(Interpret(packetType, payload));
 
         Assert.Equal(expectedVerified, result.Match(none: () => false, some: _ => true));
         if (expectedVerified)
@@ -52,11 +54,22 @@ public class PathAssessmentManagerTests
     [Fact]
     public void Malformed_advert_has_no_verified_advertiser()
     {
-        var frame = PacketCodec.Create(RouteType.Flood, PacketType.Advert, [1]);
-
-        var result = PathAssessmentManager.VerifiedAdvertiser(frame);
+        var result = PathAssessmentManager.VerifiedAdvertiser(Interpret(PacketType.Advert, [1]));
 
         Assert.True(result.Match(none: () => true, some: _ => false));
+    }
+
+    private static StoredPacketContent Interpret(PacketType type, byte[] payload)
+    {
+        var content = new StoredPacketContent
+        {
+            Id = Guid.NewGuid(),
+            Type = type,
+            Payload = payload,
+            PayloadHash = SHA256.HashData(payload),
+        };
+        new PacketPayloadManager(SystemClock.Instance).Interpret(content, CancellationToken.None);
+        return content;
     }
 
     [Theory]

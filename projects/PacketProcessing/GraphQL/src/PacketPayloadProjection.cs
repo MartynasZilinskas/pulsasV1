@@ -1,19 +1,15 @@
-using System.Buffers.Binary;
 using NodaTime;
 using Pulsas.MeshCore.Packets;
-using Pulsas.MeshCore.Payloads.Acks;
-using Pulsas.MeshCore.Payloads.Adverts;
-using Pulsas.MeshCore.Payloads.Control;
-using Pulsas.MeshCore.Payloads.Multipart;
 using Pulsas.PacketProcessing.Contracts.Paths;
+using Pulsas.PacketProcessing.Contracts.Processing;
 using WireControlSubtype = Pulsas.MeshCore.Payloads.Control.ControlSubtype;
 
 namespace Pulsas.PacketProcessing.GraphQL;
 
 internal static class PacketPayloadProjection
 {
-    internal static IPacketPayload? Read(MeshCorePacket packet, PacketRow row) =>
-        Decode(packet.PacketType, packet.IsSupportedVersion ? packet.Payload.AsSpan() : []) switch
+    internal static IPacketPayload? Read(PacketRow row) =>
+        Project(row) switch
         {
             DecodedAdvertPayload advert => new AdvertPayload(
                 advert.Type,
@@ -32,39 +28,50 @@ internal static class PacketPayloadProjection
             _ => null,
         };
 
-    internal static IDecodedPayload? ReadShared(
-        PacketType type,
-        short version,
-        ReadOnlySpan<byte> bytes
-    ) => version == MeshCorePacket.SupportedPayloadVersion ? Decode(type, bytes) : null;
+    internal static IDecodedPayload? ReadShared(PacketRow row) =>
+        row.PayloadVersion == MeshCorePacket.SupportedPayloadVersion ? Project(row) : null;
 
-    private static IDecodedPayload? Decode(PacketType packetType, ReadOnlySpan<byte> body)
+    private static IDecodedPayload? Project(PacketRow row)
     {
-        var type = (int)packetType;
-        var destination = body.Length > 0 ? Convert.ToHexStringLower(body[..1]) : null;
-        var source = body.Length > 1 ? Convert.ToHexStringLower(body[1..2]) : null;
-        return packetType switch
+        if (row.PayloadFacts is not { } facts)
         {
-            PacketType.Request => new RequestPayload(type, destination, source),
-            PacketType.Response => new ResponsePayload(type, destination, source),
-            PacketType.Text => new TextPayload(type, destination, source),
-            PacketType.Ack => new AckPayload(type, AckChecksum(body)),
-            PacketType.Advert => Advert(type, body),
-            PacketType.GroupText => new DecodedGroupTextPayload(type, destination),
-            PacketType.GroupData => new GroupDataPayload(type, destination),
+            return null;
+        }
+
+        var type = (int)row.Type;
+        return row.Type switch
+        {
+            PacketType.Request => new RequestPayload(type, facts.DestinationHash, facts.SourceHash),
+            PacketType.Response => new ResponsePayload(
+                type,
+                facts.DestinationHash,
+                facts.SourceHash
+            ),
+            PacketType.Text => new TextPayload(type, facts.DestinationHash, facts.SourceHash),
+            PacketType.Ack => new AckPayload(type, facts.ChecksumHex),
+            PacketType.Advert => new DecodedAdvertPayload(
+                type,
+                facts.PublicKey,
+                facts.Advert?.Name,
+                (LegacyNodeRole?)facts.Advert?.RoleCode,
+                facts.Advert is { } advert ? Instant.FromUnixTimeSeconds(advert.Timestamp) : null
+            ),
+            PacketType.GroupText => new DecodedGroupTextPayload(type, facts.DestinationHash),
+            PacketType.GroupData => new GroupDataPayload(type, facts.DestinationHash),
             PacketType.AnonymousRequest => new AnonymousRequestPayload(
                 type,
-                destination,
-                body.Length >= 33 ? Convert.ToHexStringLower(body[1..33]) : null
+                facts.DestinationHash,
+                facts.PublicKey
             ),
-            PacketType.Path => new PathPayload(type, destination, source),
-            PacketType.Trace => new TracePayload(
+            PacketType.Path => new PathPayload(type, facts.DestinationHash, facts.SourceHash),
+            PacketType.Trace => new TracePayload(type, facts.Trace?.Tag, facts.Trace?.Flags),
+            PacketType.Multipart => new MultipartPayload(
                 type,
-                body.Length >= 4 ? BinaryPrimitives.ReadUInt32LittleEndian(body) : null,
-                body.Length >= 9 ? body[8] : null
+                facts.Multipart?.Remaining,
+                facts.Multipart?.PayloadType,
+                facts.Multipart?.ChecksumHex
             ),
-            PacketType.Multipart => Multipart(type, body),
-            PacketType.Control => Control(type, body),
+            PacketType.Control => Control(type, facts.Control),
             (PacketType)12 => new Reserved12Payload(type),
             (PacketType)13 => new Reserved13Payload(type),
             (PacketType)14 => new Reserved14Payload(type),
@@ -73,57 +80,36 @@ internal static class PacketPayloadProjection
         };
     }
 
-    private static DecodedAdvertPayload Advert(int type, ReadOnlySpan<byte> bytes)
+    private static ControlPayload Control(int type, ControlPayloadFacts? facts)
     {
-        if (!AdvertCodec.TryDecode(bytes, out var advert))
+        if (facts is null)
         {
-            return new(
-                type,
-                bytes.Length >= 32 ? Convert.ToHexStringLower(bytes[..32]) : null,
-                null,
-                null,
-                null
-            );
+            return new(type, null, null);
         }
 
-        AdvertAppDataCodec.TryDecode(advert.AppData.AsSpan(), out var metadata);
-        return new(
-            type,
-            Convert.ToHexStringLower(advert.PublicKey.AsSpan()),
-            metadata?.Name,
-            metadata is null ? null : (LegacyNodeRole)metadata.RoleCode,
-            Instant.FromUnixTimeSeconds(advert.Timestamp)
-        );
+        var subtype = facts.Subtype switch
+        {
+            WireControlSubtype.DiscoveryRequest => ControlSubtype.DiscoveryRequest,
+            WireControlSubtype.DiscoveryResponse => ControlSubtype.DiscoveryResponse,
+            _ => ControlSubtype.Unknown,
+        };
+        IControlDiscovery? discovery = facts switch
+        {
+            { Request: { } request } => new ControlDiscoveryRequest(
+                request.Tag,
+                request.RoleFilter,
+                request.PrefixOnly,
+                request.Since is { } since ? Instant.FromUnixTimeSeconds(since) : null
+            ),
+            { Response: { } response } => new ControlDiscoveryResponse(
+                response.Tag,
+                response.ClaimedRoleCode,
+                response.ReportedSnrDb,
+                response.IsKeyPrefix ? null : response.Key,
+                response.IsKeyPrefix ? response.Key : null
+            ),
+            _ => null,
+        };
+        return new(type, subtype, facts.SubtypeCode, discovery);
     }
-
-    private static MultipartPayload Multipart(int type, ReadOnlySpan<byte> bytes) =>
-        MultipartCodec.TryDecode(bytes, out var multipart)
-            ? new(
-                type,
-                multipart.Remaining,
-                (int)multipart.PayloadType,
-                multipart.PayloadType == PacketType.Ack
-                    ? AckChecksum(multipart.Body.AsSpan())
-                    : null
-            )
-            : new(type, null, null, null);
-
-    private static ControlPayload Control(int type, ReadOnlySpan<byte> bytes) =>
-        ControlCodec.TryDecode(bytes, out var control)
-            ? new(
-                type,
-                control.Subtype switch
-                {
-                    WireControlSubtype.DiscoveryRequest => ControlSubtype.DiscoveryRequest,
-                    WireControlSubtype.DiscoveryResponse => ControlSubtype.DiscoveryResponse,
-                    _ => ControlSubtype.Unknown,
-                },
-                control.SubtypeCode
-            )
-            : new(type, null, null);
-
-    private static string? AckChecksum(ReadOnlySpan<byte> bytes) =>
-        AckCodec.TryDecode(bytes, out var ack)
-            ? Convert.ToHexStringLower(ack.Checksum.AsSpan())
-            : null;
 }

@@ -87,13 +87,18 @@ public class PathAssessmentMigrationTests
         db
             .Database.SqlQueryRaw<string>(
                 """
+                -- Compare fields retained by both the assessment and packet-content cutovers.
                 SELECT jsonb_build_object(
                     'receptions',(SELECT jsonb_agg(to_jsonb(r) ORDER BY r."Id") FROM packet_receptions r),
                     'observers',(SELECT jsonb_agg(to_jsonb(r) ORDER BY r."Id") FROM observers r),
                     'brokers',(SELECT jsonb_agg(to_jsonb(r) ORDER BY r."Id") FROM brokers r),
                     'regions',(SELECT jsonb_agg(to_jsonb(r) ORDER BY r."Id") FROM regions r),
-                    'contents',(SELECT jsonb_agg(to_jsonb(r) ORDER BY r."Id") FROM packet_contents r),
-                    'packets',(SELECT jsonb_agg(to_jsonb(r) ORDER BY r."Id") FROM packets r),
+                    'contents',(SELECT jsonb_agg(to_jsonb(r) - ARRAY[
+                        'AdvertRejection','ChatMessageId','GroupTextNoMatchRevision','PayloadFacts',
+                        'SignatureCheckedAt','SignatureFailureReason','SignatureStatus'] ORDER BY r."Id") FROM packet_contents r),
+                    'packets',(SELECT jsonb_agg(to_jsonb(r) - ARRAY[
+                        'ChatMessageId','DecodedPayload','DecoderRevision','PathPrefixes',
+                        'SignatureCheckedAt','SignatureFailureReason','SignatureStatus'] ORDER BY r."Id") FROM packets r),
                     'hops',(SELECT jsonb_agg(to_jsonb(r) ORDER BY r."Id") FROM path_segments r),
                     'steps',(SELECT jsonb_agg(to_jsonb(r) - 'CandidateCatalogueFingerprint' - 'CandidateNodeIds' ORDER BY r."Id") FROM path_steps r))::text AS "Value"
                 """

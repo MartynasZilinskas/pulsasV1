@@ -1,6 +1,8 @@
+using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Metadata;
 using NodaTime;
+using Pulsas.PacketProcessing.Contracts.Processing;
 using Pulsas.Persistence.Analytics;
 using Pulsas.Persistence.Brokers;
 using Pulsas.Persistence.Nodes;
@@ -105,7 +107,8 @@ public class TrackingDbContext(DbContextOptions<TrackingDbContext> options) : Db
         packet.HasIndex(x => x.ShortHash).IsUnique().HasDatabaseName("ux_packets_short_hash");
         packet.Property(x => x.Type).HasConversion<short>().HasColumnType("smallint");
         packet.Property(x => x.RouteType).HasConversion<short>().HasColumnType("smallint");
-        packet.ComplexProperty(
+        var content = model.Entity<StoredPacketContent>();
+        content.ComplexProperty(
             x => x.SignatureVerification,
             verification =>
             {
@@ -126,19 +129,12 @@ public class TrackingDbContext(DbContextOptions<TrackingDbContext> options) : Db
         );
         packet.Property(x => x.ScopeResolutionStatus).HasColumnType("scope_resolution_status");
         packet.HasIndex(x => new { x.Type, x.PayloadHash });
-        packet.Property(x => x.DecodedPayload).HasColumnType("jsonb");
-        packet
-            .HasOne(x => x.ChatMessage)
-            .WithMany()
-            .HasForeignKey(x => x.ChatMessageId)
-            .OnDelete(DeleteBehavior.Restrict);
         packet
             .HasOne(x => x.Scope)
             .WithMany()
             .HasForeignKey(x => x.ScopeId)
             .OnDelete(DeleteBehavior.Restrict);
 
-        var content = model.Entity<StoredPacketContent>();
         content.ToTable("packet_contents", table =>
         {
             table.HasCheckConstraint("ck_content_hash", "octet_length(\"PayloadHash\") = 32");
@@ -150,6 +146,23 @@ public class TrackingDbContext(DbContextOptions<TrackingDbContext> options) : Db
         content.HasKey(x => x.Id);
         content.Property(x => x.Id).ValueGeneratedNever();
         content.Property(x => x.Type).HasConversion<short>().HasColumnType("smallint");
+        content
+            .Property(x => x.PayloadFacts)
+            .HasConversion(
+                facts => JsonSerializer.Serialize(facts, (JsonSerializerOptions?)null),
+                json =>
+                    JsonSerializer.Deserialize<PacketPayloadFactsDto>(
+                        json,
+                        (JsonSerializerOptions?)null
+                    )
+            )
+            // json preserves escaped NUL in advertised names; jsonb rejects it.
+            .HasColumnType("json");
+        content
+            .HasOne(x => x.ChatMessage)
+            .WithMany()
+            .HasForeignKey(x => x.ChatMessageId)
+            .OnDelete(DeleteBehavior.Restrict);
         content
             .HasIndex(x => new
             {

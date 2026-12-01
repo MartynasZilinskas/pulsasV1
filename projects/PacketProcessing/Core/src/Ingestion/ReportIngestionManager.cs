@@ -2,6 +2,7 @@ using System.Security.Cryptography;
 using Funcky.Monads;
 using Microsoft.EntityFrameworkCore;
 using NodaTime;
+using Pulsas.MeshCore.Packets;
 using Pulsas.PacketProcessing.Contracts.Ingestion;
 using Pulsas.PacketProcessing.Contracts.Processing;
 using Pulsas.PacketProcessing.Core.Processing;
@@ -11,7 +12,6 @@ using Pulsas.Persistence.Observers;
 using Pulsas.Persistence.Packets;
 using Pulsas.Persistence.Receptions;
 using static Pulsas.PacketProcessing.Contracts.Ingestion.IReportIngestionManager;
-using AdvertSignatureStatus = Pulsas.Persistence.Packets.AdvertSignatureStatus;
 
 namespace Pulsas.PacketProcessing.Core.Ingestion;
 
@@ -45,7 +45,8 @@ public class ReportIngestionManager(TrackingDbContext database, IClock clock)
         {
             PacketOutcome.Decoded decoded => [.. decoded.Raw],
             PacketOutcome.Malformed malformed => [.. malformed.Raw],
-            _ => null,
+            PacketOutcome.Absent or PacketOutcome.InvalidHex => null,
+            null => throw new InvalidOperationException("Uninitialized packet outcome."),
         };
         var identity = raw is null ? null : ReceptionIdentity.Create(interpreted.Report, raw);
         if (identity is not null)
@@ -56,11 +57,7 @@ public class ReportIngestionManager(TrackingDbContext database, IClock clock)
             );
             if (existing is not null)
             {
-                return new IngestReportResult(
-                    existing.Id,
-                    IsDuplicate: true,
-                    Option<PacketContentIdentity>.None
-                );
+                return new IngestReportResult(new IngestReportResult.Duplicate(existing.Id));
             }
         }
         var region = await database.Regions.SingleOrDefaultAsync(
@@ -109,7 +106,8 @@ public class ReportIngestionManager(TrackingDbContext database, IClock clock)
             PacketOutcome.Absent => "absent",
             PacketOutcome.InvalidHex => "invalid_hex",
             PacketOutcome.Malformed malformed => $"malformed:{malformed.Error}",
-            _ => null,
+            PacketOutcome.Decoded => null,
+            null => throw new InvalidOperationException("Uninitialized packet outcome."),
         };
 
         if (outcome is PacketOutcome.Decoded decodedPacket)
@@ -166,9 +164,9 @@ public class ReportIngestionManager(TrackingDbContext database, IClock clock)
                         ? corePacket.TransportCodes.ToArray()
                         : null,
                     PathPrefixWidth = (short)corePacket.PathWidth,
+                    PathPrefixes = CapturePathPrefixes(corePacket),
                     RawPacket = raw!,
                     LastPathStepId = null,
-                    SignatureVerification = SignatureVerification(decodedPacket),
                 };
                 database.MeshPackets.Add(packet);
             }
@@ -228,7 +226,9 @@ public class ReportIngestionManager(TrackingDbContext database, IClock clock)
                     storedPacket.Content.PayloadVersion,
                     [.. storedPacket.Content.PayloadHash]
                 ));
-            return new IngestReportResult(reception.Id, IsDuplicate: false, contentIdentity);
+            return new IngestReportResult(
+                new IngestReportResult.Captured(reception.Id, contentIdentity)
+            );
         }
         catch (DbUpdateException exception) when (IsConcurrentCreation(exception))
         {
@@ -238,28 +238,19 @@ public class ReportIngestionManager(TrackingDbContext database, IClock clock)
         }
     }
 
-    private AdvertSignatureVerification SignatureVerification(PacketOutcome.Decoded decoded)
-    {
-        if (decoded.Interpretation is not PayloadInterpretation.Advert advert)
-        {
-            return new AdvertSignatureVerification();
-        }
-
-        var checkedAt = clock.GetCurrentInstant();
-        return advert.SignatureValidation.Match(
-            left: error => new AdvertSignatureVerification
-            {
-                Status = AdvertSignatureStatus.InvalidSignature,
-                FailureReason = error.Kind,
-                CheckedAt = checkedAt,
-            },
-            right: _ => new AdvertSignatureVerification
-            {
-                Status = AdvertSignatureStatus.Verified,
-                CheckedAt = checkedAt,
-            }
-        );
-    }
+    private static string[]? CapturePathPrefixes(MeshCorePacket packet) =>
+        packet.IsSupportedVersion
+        && packet.IsSupportedPathWidth
+        && packet.PacketType != PacketType.Trace
+            ? Enumerable
+                .Range(0, packet.PathCount)
+                .Select(index =>
+                    Convert.ToHexStringLower(
+                        packet.Path.AsSpan(index * packet.PathWidth, packet.PathWidth)
+                    )
+                )
+                .ToArray()
+            : null;
 
     private static bool IsConcurrentCreation(DbUpdateException exception) =>
         PostgresWriteErrors.PublicUniqueViolation(exception)

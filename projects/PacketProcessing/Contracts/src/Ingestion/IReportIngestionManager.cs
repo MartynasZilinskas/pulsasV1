@@ -14,11 +14,12 @@ public interface IReportIngestionManager
         IPacketProcessingManager.Input Report
     );
 
-    record IngestReportResult(
-        Guid ReceptionId,
-        bool IsDuplicate,
-        Option<PacketContentIdentity> Content
-    );
+    union IngestReportResult(IngestReportResult.Duplicate, IngestReportResult.Captured)
+    {
+        public record Duplicate(Guid ReceptionId);
+
+        public record Captured(Guid ReceptionId, Option<PacketContentIdentity> Content);
+    }
 
     record PacketContentIdentity(
         PacketType Type,

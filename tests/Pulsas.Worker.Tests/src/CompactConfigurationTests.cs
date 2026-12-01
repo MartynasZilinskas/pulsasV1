@@ -29,13 +29,15 @@ public class CompactConfigurationTests
         Assert.Empty(PacketConfiguration.Read(empty).Channels);
         using var configuration = Build(
             """
-            {"chat":{"standard_public":false,"hashtags":["Test","#test"],"explicit":{
+            {"chat":{"standard_public":false,"hashtags":["Test","#test"],"explicit_key_revision":"v1","explicit":{
               "team":{"name":"Team","key":"AAAAAAAAAAAAAAAAAAAAAA=="},
               "private":{"name":"Private","key":"AAAAAAAAAAAAAAAAAAAAAA==","public":false}
             }}}
             """
         );
-        var channels = PacketConfiguration.Read(configuration).Channels;
+        var snapshot = PacketConfiguration.Read(configuration);
+        Assert.Equal("v1", snapshot.ExplicitKeyRevision);
+        var channels = snapshot.Channels;
         Assert.Equal(new[] { "#Test", "#test" }, channels.Take(2).Select(c => c.Name));
         Assert.DoesNotContain(channels, c => c.Kind == ChannelKind.StandardPublic);
         Assert.All(channels.Where(c => c.ConfigurationId != "private"), c => Assert.True(c.Public));
@@ -110,6 +112,7 @@ public class CompactConfigurationTests
     [InlineData("""{"region_groups":{"group":{"name":"Group","regions":[]}}}""")]
     [InlineData("""{"chat":{"standard_public":{}}}""")]
     [InlineData("""{"chat":{"standard_public":null}}""")]
+    [InlineData("""{"chat":{"explicit_key_revision":" "}}""")]
     [InlineData("""{"chat":{"active":true}}""")]
     [InlineData("""{"chat":{"hashtags":[""]}}""")]
     [InlineData("""{"chat":{"hashtags":["#"]}}""")]

@@ -3,17 +3,18 @@ using Pulsas.MeshCore.Packets;
 
 namespace Pulsas.PacketProcessing.Contracts.Processing;
 
-public abstract record PacketOutcome
+public union PacketOutcome(
+    PacketOutcome.Absent,
+    PacketOutcome.InvalidHex,
+    PacketOutcome.Malformed,
+    PacketOutcome.Decoded
+)
 {
-    public record Absent : PacketOutcome;
+    public record Absent;
 
-    public record InvalidHex : PacketOutcome;
+    public record InvalidHex;
 
-    public record Malformed(ImmutableArray<byte> Raw, PacketDecodeError Error) : PacketOutcome;
+    public record Malformed(ImmutableArray<byte> Raw, PacketDecodeError Error);
 
-    public record Decoded(
-        ImmutableArray<byte> Raw,
-        MeshCorePacket Packet,
-        PayloadInterpretation Interpretation
-    ) : PacketOutcome;
+    public record Decoded(ImmutableArray<byte> Raw, MeshCorePacket Packet);
 }

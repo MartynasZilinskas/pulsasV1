@@ -1,4 +1,5 @@
 using System.Runtime.CompilerServices;
+using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Metadata;
@@ -7,7 +8,9 @@ using NodaTime;
 using Pulsas.MeshCore.Nodes;
 using Pulsas.MeshCore.Packets;
 using Pulsas.MeshCore.Payloads.Adverts;
+using Pulsas.MeshCore.Payloads.Control;
 using Pulsas.PacketProcessing.Contracts.Chat;
+using Pulsas.PacketProcessing.Contracts.Processing;
 using Pulsas.Persistence;
 using Pulsas.Persistence.Chat;
 using Pulsas.Persistence.Nodes;
@@ -16,6 +19,7 @@ using Pulsas.Persistence.Paths;
 using Pulsas.Persistence.Receptions;
 using Pulsas.Persistence.Scopes;
 using Xunit;
+using AdvertSignatureStatus = Pulsas.Persistence.Packets.AdvertSignatureStatus;
 
 namespace Pulsas.Worker.Tests;
 
@@ -98,9 +102,6 @@ public class PersistenceModelTests
             ShortHash = "example1",
             RawPacket = [1, 0, 1],
         };
-        Assert.Equal(AdvertSignatureStatus.NotChecked, packet.SignatureVerification.Status);
-        Assert.Null(packet.SignatureVerification.FailureReason);
-        Assert.Null(packet.SignatureVerification.CheckedAt);
         Assert.Null(packet.ScopeId);
         Assert.Equal(ScopeResolutionStatus.NotAssessed, packet.ScopeResolutionStatus);
         var channel = new Channel { Id = GuidV7.Create(new FixedClock()), Name = "Public" };
@@ -128,14 +129,60 @@ public class PersistenceModelTests
         );
 
     [Fact]
-    public void Signature_verification_keeps_existing_columns_without_an_extra_entity()
+    public void Only_shared_encoded_content_has_a_chat_message_link()
     {
         using var db = CreateContext();
-        var packet = db.Model.FindEntityType(typeof(MeshPacket))!;
-        var verification = packet.FindComplexProperty(nameof(MeshPacket.SignatureVerification))!;
+        var link = Assert.Single(
+            db.Model.GetEntityTypes().SelectMany(entity => entity.GetForeignKeys()),
+            foreignKey => foreignKey.PrincipalEntityType.ClrType == typeof(ChatMessage)
+        );
+        Assert.Equal(typeof(StoredPacketContent), link.DeclaringEntityType.ClrType);
+        Assert.Equal(
+            nameof(StoredPacketContent.ChatMessageId),
+            Assert.Single(link.Properties).Name
+        );
+    }
+
+    [Fact]
+    public void Renamed_payload_facts_dto_preserves_stored_json_shape()
+    {
+        using var db = CreateContext();
+        var property = db
+            .Model.FindEntityType(typeof(StoredPacketContent))!
+            .FindProperty(nameof(StoredPacketContent.PayloadFacts))!;
+        Assert.Equal("json", property.GetColumnType());
+        var converter = property.GetTypeMapping().Converter!;
+        const string existingJson = """
+            {"DestinationHash":null,"SourceHash":null,"ChecksumHex":null,"PublicKey":null,
+             "Advert":null,"Trace":null,"Multipart":null,
+             "Control":{"SubtypeCode":129,"Subtype":8,"Request":{"Tag":42,"RoleFilter":4,
+             "PrefixOnly":true,"Since":null},"Response":null}}
+            """;
+        var facts = Assert.IsType<PacketPayloadFactsDto>(
+            converter.ConvertFromProvider(existingJson)
+        );
+        Assert.Equal(
+            new ControlPayloadFacts(129, ControlSubtype.DiscoveryRequest, new(42, 4, true, null)),
+            facts.Control
+        );
+        using var expected = JsonDocument.Parse(existingJson);
+        using var actual = JsonDocument.Parse(
+            Assert.IsType<string>(converter.ConvertToProvider(facts))
+        );
+        Assert.True(JsonElement.DeepEquals(expected.RootElement, actual.RootElement));
+    }
+
+    [Fact]
+    public void Signature_verification_belongs_to_shared_content_without_an_extra_entity()
+    {
+        using var db = CreateContext();
+        var content = db.Model.FindEntityType(typeof(StoredPacketContent))!;
+        var verification = content.FindComplexProperty(
+            nameof(StoredPacketContent.SignatureVerification)
+        )!;
         Assert.False(verification.IsNullable);
         Assert.Null(db.Model.FindEntityType(typeof(AdvertSignatureVerification)));
-        var table = StoreObjectIdentifier.Table("packets", null);
+        var table = StoreObjectIdentifier.Table("packet_contents", null);
         foreach (
             var (member, column, storeType, nullable) in new[]
             {
@@ -166,7 +213,7 @@ public class PersistenceModelTests
         using var db = CreateContext();
         var checkedAt = new FixedClock().GetCurrentInstant();
         var sql = db
-            .MeshPackets.Where(packet =>
+            .PacketContents.Where(packet =>
                 packet.SignatureVerification.Status == AdvertSignatureStatus.InvalidSignature
                 && packet.SignatureVerification.FailureReason
                     == AdvertSignatureErrorKind.SignatureMismatch
@@ -189,13 +236,11 @@ public class PersistenceModelTests
     public void Replacing_signature_verification_is_tracked_without_a_separate_entity()
     {
         using var db = CreateContext();
-        var packet = new MeshPacket
+        var packet = new StoredPacketContent
         {
             Id = GuidV7.Create(new FixedClock()),
-            PacketHash = new byte[32],
             PayloadHash = new byte[32],
-            ShortHash = "example1",
-            RawPacket = [1, 0, 1],
+            Payload = [1],
         };
         db.Attach(packet);
         var original = packet.SignatureVerification;

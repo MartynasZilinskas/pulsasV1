@@ -77,10 +77,6 @@ public record MultipartPayload(int Type, int? Remaining, int? PayloadType, strin
     : IPacketPayload,
         IDecodedPayload;
 
-public record ControlPayload(int Type, ControlSubtype? Subtype, int? SubtypeCode)
-    : IPacketPayload,
-        IDecodedPayload;
-
 [GraphQLName("Reserved12Payload")]
 public record Reserved12Payload(int Type) : IPacketPayload, IDecodedPayload;
 

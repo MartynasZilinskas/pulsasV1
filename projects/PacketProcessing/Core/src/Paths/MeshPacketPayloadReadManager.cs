@@ -99,7 +99,6 @@ public class MeshPacketPayloadReadManager(IDbContextFactory<TrackingDbContext> d
                 content.Id,
                 (short)content.Type,
                 content.PayloadVersion,
-                content.Payload,
                 db.MeshPackets.LongCount(sibling => sibling.ContentId == payload.Id),
                 stats.Count,
                 payload.First,
@@ -108,12 +107,17 @@ public class MeshPacketPayloadReadManager(IDbContextFactory<TrackingDbContext> d
                     packet.Id,
                     packet.ShortHash,
                     packet.PacketHash,
-                    packet.RawPacket,
-                    ReceptionReadManager.ReadSignature(packet.SignatureVerification.Status),
-                    packet.ChatMessage != null
-                    && packet.ChatMessage.Channel.Public
-                    && packet.ChatMessage.Channel.Active
-                        ? packet.ChatMessageId
+                    packet.Type,
+                    packet.RouteType,
+                    packet.PathPrefixWidth,
+                    packet.PathPrefixes,
+                    content.PayloadVersion,
+                    content.PayloadFacts,
+                    ReceptionReadManager.ReadSignature(content.SignatureVerification.Status),
+                    content.ChatMessage != null
+                    && content.ChatMessage.Channel.Public
+                    && content.ChatMessage.Channel.Active
+                        ? content.ChatMessageId
                         : null,
                     packet.ContentId,
                     new(stats.FirstPacketCount, payload.First, stats.FirstPacketLast)
@@ -171,12 +175,17 @@ public class MeshPacketPayloadReadManager(IDbContextFactory<TrackingDbContext> d
                     packet.Id,
                     packet.ShortHash,
                     packet.PacketHash,
-                    packet.RawPacket,
-                    ReceptionReadManager.ReadSignature(packet.SignatureVerification.Status),
-                    packet.ChatMessage != null
-                    && packet.ChatMessage.Channel.Public
-                    && packet.ChatMessage.Channel.Active
-                        ? packet.ChatMessageId
+                    packet.Type,
+                    packet.RouteType,
+                    packet.PathPrefixWidth,
+                    packet.PathPrefixes,
+                    packet.Content.PayloadVersion,
+                    packet.Content.PayloadFacts,
+                    ReceptionReadManager.ReadSignature(packet.Content.SignatureVerification.Status),
+                    packet.Content.ChatMessage != null
+                    && packet.Content.ChatMessage.Channel.Public
+                    && packet.Content.ChatMessage.Channel.Active
+                        ? packet.Content.ChatMessageId
                         : null,
                     packet.ContentId,
                     new(stats!.Count ?? 0, stats.First, stats.Last)
@@ -210,12 +219,17 @@ public class MeshPacketPayloadReadManager(IDbContextFactory<TrackingDbContext> d
                     packet.Id,
                     packet.ShortHash,
                     packet.PacketHash,
-                    packet.RawPacket,
-                    ReceptionReadManager.ReadSignature(packet.SignatureVerification.Status),
-                    packet.ChatMessage != null
-                    && packet.ChatMessage.Channel.Public
-                    && packet.ChatMessage.Channel.Active
-                        ? packet.ChatMessageId
+                    packet.Type,
+                    packet.RouteType,
+                    packet.PathPrefixWidth,
+                    packet.PathPrefixes,
+                    packet.Content.PayloadVersion,
+                    packet.Content.PayloadFacts,
+                    ReceptionReadManager.ReadSignature(packet.Content.SignatureVerification.Status),
+                    packet.Content.ChatMessage != null
+                    && packet.Content.ChatMessage.Channel.Public
+                    && packet.Content.ChatMessage.Channel.Active
+                        ? packet.Content.ChatMessageId
                         : null,
                     packet.ContentId,
                     null

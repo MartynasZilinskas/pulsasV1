@@ -7,6 +7,7 @@ using Pulsas.MeshCore.Packets;
 using Pulsas.MeshCore.Payloads.Adverts;
 using Pulsas.PacketProcessing.Contracts.Processing;
 using Pulsas.PacketProcessing.Contracts.Reports;
+using Pulsas.PacketProcessing.Core.Interpretation;
 using Pulsas.PacketProcessing.Core.Processing;
 using Pulsas.TrafficGenerator;
 using Xunit;
@@ -29,8 +30,8 @@ public class PacketProcessingTests
         var bytes = ObserverReports.Packet(new(Observer, "observer"), raw, reportedAt);
         var input = Input(bytes);
         var result = Success(manager.Process(input));
-        var packet = Assert.IsType<PacketOutcome.Decoded>(result.Packet);
-        var advert = Assert.IsType<PayloadInterpretation.Advert>(packet.Interpretation);
+        var packet = AssertDecoded(result.Packet);
+        var advert = Assert.IsType<PayloadInterpretation.Advert>(Interpret(packet));
         Assert.Equal(Observer, result.Report.Observer);
         Assert.NotEqual(Observer, Convert.ToHexStringLower(advert.Payload.PublicKey.AsSpan()));
         Assert.Equal(AdvertSignatureStatus.Verified, advert.Signature);
@@ -169,11 +170,11 @@ public class PacketProcessingTests
     public void Preserves_valid_reports_with_unusable_or_opaque_packets(string? raw, Type expected)
     {
         var result = Process(raw);
-        Assert.IsType(expected, result.Packet);
+        Assert.IsType(expected, result.Packet.Value);
         Assert.Equal(raw, result.Report.RawHex);
         if (result.Packet is PacketOutcome.Decoded packet)
         {
-            Assert.IsType<PayloadInterpretation.Opaque>(packet.Interpretation);
+            Assert.Equal(PacketType.Response, packet.Packet.PacketType);
         }
     }
 
@@ -203,8 +204,8 @@ public class PacketProcessingTests
         using var sender = AdvertSigningKey.Generate();
         var raw = Convert.FromHexString(ObserverReports.CreateAdvert(sender, 1, Arrival));
         raw[38] ^= 1;
-        var packet = Assert.IsType<PacketOutcome.Decoded>(Process(Convert.ToHexString(raw)).Packet);
-        var advert = Assert.IsType<PayloadInterpretation.Advert>(packet.Interpretation);
+        var packet = AssertDecoded(Process(Convert.ToHexString(raw)).Packet);
+        var advert = Assert.IsType<PayloadInterpretation.Advert>(Interpret(packet));
         Assert.Equal(AdvertSignatureStatus.Invalid, advert.Signature);
         Assert.Equal(
             "synthetic-1",
@@ -234,8 +235,8 @@ public class PacketProcessingTests
         var raw = PacketCodec.Encode(
             PacketCodec.Create(RouteType.Flood, PacketType.Advert, payload)
         );
-        var packet = Assert.IsType<PacketOutcome.Decoded>(Process(Convert.ToHexString(raw)).Packet);
-        var interpretation = Assert.IsType<PayloadInterpretation.Advert>(packet.Interpretation);
+        var packet = AssertDecoded(Process(Convert.ToHexString(raw)).Packet);
+        var interpretation = Assert.IsType<PayloadInterpretation.Advert>(Interpret(packet));
         Assert.Equal(AdvertSignatureStatus.Verified, interpretation.Signature);
         Assert.Equal(
             new AdvertAppDataDecodeError(kind, hasPartialData ? new(NodeRole.Repeater) : null),
@@ -255,8 +256,8 @@ public class PacketProcessingTests
         var raw = PacketCodec.Encode(
             PacketCodec.Create(RouteType.Flood, PacketType.Advert, payload)
         );
-        var packet = Assert.IsType<PacketOutcome.Decoded>(Process(Convert.ToHexString(raw)).Packet);
-        var interpretation = Assert.IsType<PayloadInterpretation.Advert>(packet.Interpretation);
+        var packet = AssertDecoded(Process(Convert.ToHexString(raw)).Packet);
+        var interpretation = Assert.IsType<PayloadInterpretation.Advert>(Interpret(packet));
         Assert.Equal(AdvertSignatureStatus.Verified, interpretation.Signature);
         Assert.Equal(
             Option<AdvertAppData>.None,
@@ -270,15 +271,15 @@ public class PacketProcessingTests
         using var sender = AdvertSigningKey.Generate();
         var raw = Convert.FromHexString(ObserverReports.CreateAdvert(sender, 1, Arrival));
         raw[0] |= 0x40;
-        var packet = Assert.IsType<PacketOutcome.Decoded>(Process(Convert.ToHexString(raw)).Packet);
-        Assert.IsType<PayloadInterpretation.UnsupportedVersion>(packet.Interpretation);
+        var packet = AssertDecoded(Process(Convert.ToHexString(raw)).Packet);
+        Assert.False(packet.Packet.IsSupportedVersion);
         Assert.Equal(raw, packet.Raw.ToArray());
     }
 
     [Fact]
     public void Width_four_is_preserved_without_path_qualification()
     {
-        var packet = Assert.IsType<PacketOutcome.Decoded>(Process("05C10102030401").Packet);
+        var packet = AssertDecoded(Process("05C10102030401").Packet);
         Assert.Equal(4, packet.Packet.PathWidth);
         Assert.False(packet.Packet.IsSupportedPathWidth);
     }
@@ -286,9 +287,17 @@ public class PacketProcessingTests
     [Fact]
     public void Malformed_advert_is_an_interpretation_not_report_rejection()
     {
-        var packet = Assert.IsType<PacketOutcome.Decoded>(Process("110001").Packet);
-        Assert.IsType<PayloadInterpretation.MalformedAdvert>(packet.Interpretation);
+        var packet = AssertDecoded(Process("110001").Packet);
+        Assert.IsType<AdvertDecodeError>(Interpret(packet));
     }
+
+    private static PacketOutcome.Decoded AssertDecoded(PacketOutcome outcome) =>
+        Assert.IsType<PacketOutcome.Decoded>(outcome.Value);
+
+    private static object Interpret(PacketOutcome.Decoded packet) =>
+        AdvertInterpreter
+            .Interpret(packet.Packet.Payload.AsSpan())
+            .Match<object>(left: error => error, right: advert => advert);
 
     [Fact]
     public void Numeric_strings_are_read_but_nonfinite_snr_is_not_promoted()

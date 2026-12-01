@@ -246,6 +246,7 @@ public class WorkerPipelineIntegrationTests
                 .MeshPacketReceptions.AsNoTracking()
                 .Include(row => row.Observer)
                 .Include(row => row.Packet)
+                    .ThenInclude(packet => packet!.Content)
                 .ToListAsync(token);
             Assert.Equal(4, receptions.Count);
             Assert.All(receptions, row =>
@@ -261,7 +262,10 @@ public class WorkerPipelineIntegrationTests
             var message = await database.ChatMessages.SingleAsync(token);
             Assert.Equal(text, message.Text);
             Assert.Null(message.ClaimedSenderName);
-            Assert.Equal(2, receptions.Count(row => row.Packet!.ChatMessageId == message.Id));
+            Assert.Equal(
+                2,
+                receptions.Count(row => row.Packet!.Content.ChatMessageId == message.Id)
+            );
             Assert.Equal(
                 2,
                 output.Count(line => line.Contains("Duplicate reception", StringComparison.Ordinal))

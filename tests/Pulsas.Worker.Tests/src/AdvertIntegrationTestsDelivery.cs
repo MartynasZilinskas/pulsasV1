@@ -21,6 +21,7 @@ using Pulsas.PacketProcessing.Contracts.Ingestion;
 using Pulsas.PacketProcessing.Contracts.Nodes;
 using Pulsas.PacketProcessing.Core.Chat;
 using Pulsas.PacketProcessing.Core.Ingestion;
+using Pulsas.PacketProcessing.Core.Interpretation;
 using Pulsas.PacketProcessing.Core.Nodes;
 using Pulsas.PacketProcessing.Core.Paths;
 using Pulsas.Persistence;
@@ -207,7 +208,8 @@ public partial class AdvertIntegrationTestsDelivery : IAsyncLifetime
                 ),
             Options.Create(settings),
             logger ?? NullLogger<ReportQueueProcessor>.Instance,
-            new PathAssessmentManager(database, SystemClock.Instance)
+            new PathAssessmentManager(database, SystemClock.Instance),
+            new PacketPayloadManager(SystemClock.Instance)
         );
 
     private async Task<bool> Process(
@@ -234,12 +236,17 @@ public partial class AdvertIntegrationTestsDelivery : IAsyncLifetime
 
     private class FailingAfterWrite(IAdvertNodeManager inner) : IAdvertNodeManager
     {
-        public async Task<Either<ProcessAdvertError, Unit>> ProcessAdvertAsync(
+        public Task<Either<ProcessAdvertError, Unit>> ProcessAdvertAsync(
             ProcessAdvertInput input,
+            CancellationToken cancellationToken
+        ) => inner.ProcessAdvertAsync(input, cancellationToken);
+
+        public async Task<Either<ProcessAdvertError, Unit>> ProcessStoredAdvertAsync(
+            Guid receptionId,
             CancellationToken cancellationToken
         )
         {
-            await inner.ProcessAdvertAsync(input, cancellationToken);
+            await inner.ProcessStoredAdvertAsync(receptionId, cancellationToken);
             throw new InvalidOperationException("synthetic failure after node write");
         }
     }
@@ -250,12 +257,17 @@ public partial class AdvertIntegrationTestsDelivery : IAsyncLifetime
         Task release
     ) : IAdvertNodeManager
     {
-        public async Task<Either<ProcessAdvertError, Unit>> ProcessAdvertAsync(
+        public Task<Either<ProcessAdvertError, Unit>> ProcessAdvertAsync(
             ProcessAdvertInput input,
+            CancellationToken cancellationToken
+        ) => inner.ProcessAdvertAsync(input, cancellationToken);
+
+        public async Task<Either<ProcessAdvertError, Unit>> ProcessStoredAdvertAsync(
+            Guid receptionId,
             CancellationToken cancellationToken
         )
         {
-            var result = await inner.ProcessAdvertAsync(input, cancellationToken);
+            var result = await inner.ProcessStoredAdvertAsync(receptionId, cancellationToken);
             entered.TrySetResult();
             await release.WaitAsync(cancellationToken);
             return result;
@@ -907,11 +919,11 @@ public partial class AdvertIntegrationTestsDelivery : IAsyncLifetime
                     .ThenInclude(packet => packet!.Content)
                 .SingleAsync(row => row.Id == scenario.Receptions[0]);
             Assert.Equal(
-                AdvertSignatureStatus.Verified,
-                reception.Packet!.SignatureVerification.Status
+                AdvertSignatureStatus.NotChecked,
+                reception.Packet!.Content.SignatureVerification.Status
             );
-            Assert.Null(reception.Packet.SignatureVerification.FailureReason);
-            Assert.NotNull(reception.Packet.SignatureVerification.CheckedAt);
+            Assert.Null(reception.Packet.Content.SignatureVerification.CheckedAt);
+            Assert.Null(reception.Packet.Content.PayloadFacts);
             var payload = Assert.IsType<AdvertPayload>(
                 AdvertCodec
                     .Decode(reception.Packet.Content.Payload)
@@ -924,6 +936,13 @@ public partial class AdvertIntegrationTestsDelivery : IAsyncLifetime
         }
         Assert.True(await Process(ReportQueues.Content));
         await using var projected = new DeliveryDatabaseFactory().CreateDbContext();
+        var stored = await projected
+            .MeshPacketReceptions.Where(row => row.Id == scenario.Receptions[0])
+            .Select(row => row.Packet!.Content)
+            .SingleAsync();
+        Assert.Equal(AdvertSignatureStatus.Verified, stored.SignatureVerification.Status);
+        Assert.Null(stored.SignatureVerification.FailureReason);
+        Assert.NotNull(stored.SignatureVerification.CheckedAt);
         var node = await projected.MeshNodes.SingleAsync(item =>
             item.PublicKey == key.PublicKey.ToArray()
         );
@@ -935,7 +954,7 @@ public partial class AdvertIntegrationTestsDelivery : IAsyncLifetime
 
     [GeographyTheory]
     [InlineData("invalid", "InvalidSignature", AdvertSignatureStatus.InvalidSignature)]
-    [InlineData("malformed", "MalformedAdvert:", AdvertSignatureStatus.NotChecked)]
+    [InlineData("malformed", "MalformedAdvert:", AdvertSignatureStatus.Malformed)]
     [InlineData("unsupported", null, AdvertSignatureStatus.NotChecked)]
     public async Task Unverified_adverts_preserve_signature_fields_and_delivery(
         string kind,
@@ -972,10 +991,11 @@ public partial class AdvertIntegrationTestsDelivery : IAsyncLifetime
         var receptionId = scenario.Receptions[0];
         var reception = await database
             .MeshPacketReceptions.Include(row => row.Packet)
+                .ThenInclude(packet => packet!.Content)
             .SingleAsync(row => row.Id == receptionId);
         Assert.Null(reception.DecodeError);
         Assert.Equal(raw, reception.Packet!.RawPacket);
-        var signature = reception.Packet.SignatureVerification;
+        var signature = reception.Packet.Content.SignatureVerification;
         Assert.Equal(expectedStatus, signature.Status);
         if (expectedStatus == AdvertSignatureStatus.InvalidSignature)
         {

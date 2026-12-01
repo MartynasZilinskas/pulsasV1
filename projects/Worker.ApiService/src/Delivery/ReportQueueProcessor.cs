@@ -1,15 +1,16 @@
+using System.Data;
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
 using Npgmq;
 using Npgsql;
 using Pulsas.MeshCore.Packets;
-using Pulsas.MeshCore.Payloads.Adverts;
 using Pulsas.PacketProcessing.Contracts.Chat;
 using Pulsas.PacketProcessing.Contracts.Ingestion;
 using Pulsas.PacketProcessing.Contracts.Nodes;
 using Pulsas.PacketProcessing.Contracts.Paths;
 using Pulsas.PacketProcessing.Contracts.Reports;
+using Pulsas.PacketProcessing.Core.Interpretation;
 using Pulsas.Persistence;
 using static Pulsas.PacketProcessing.Contracts.Chat.IGroupTextManager;
 using static Pulsas.PacketProcessing.Contracts.Ingestion.IReportIngestionManager;
@@ -26,10 +27,22 @@ public class ReportQueueProcessor(
     IGroupTextManager groupText,
     IOptions<ReportDeliveryOptions> options,
     ILogger<ReportQueueProcessor> logger,
-    IPathAssessmentManager paths
+    IPathAssessmentManager paths,
+    IPacketPayloadManager payloads
 ) : IReportQueueProcessor
 {
-    private record Failure(string Reason, bool Retryable);
+    private union WorkIssue(
+        WorkIssue.RetryableFailure,
+        WorkIssue.TerminalFailure,
+        WorkIssue.CompletedAdvertRejection
+    )
+    {
+        public record RetryableFailure(string Reason);
+
+        public record TerminalFailure(string Reason);
+
+        public record CompletedAdvertRejection(string Reason);
+    }
 
     public async Task<bool> ProcessNextAsync(string queueName, CancellationToken cancellationToken)
     {
@@ -39,9 +52,12 @@ public class ReportQueueProcessor(
         }
         await database.Database.OpenConnectionAsync(cancellationToken);
         await using var transaction = await database.Database.BeginTransactionAsync(
+            IsolationLevel.ReadCommitted,
             cancellationToken
         );
-        var queue = new NpgmqClient((NpgsqlConnection)database.Database.GetDbConnection());
+        var connection = (NpgsqlConnection)database.Database.GetDbConnection();
+        var queue = new NpgmqClient(connection);
+        var history = new ReportQueueHistory(connection, queue, options.Value);
         var message =
             queueName == options.Value.ContentQueue
                 ? (
@@ -55,90 +71,115 @@ public class ReportQueueProcessor(
 
         // Claim/read count survives work rollback, so poison messages cannot retry forever.
         await transaction.CreateSavepointAsync("delivery_work", cancellationToken);
-        Failure? failure;
+        string? quarantinedReason = null;
+        var completingAdvertRejection = false;
+        WorkIssue? issue;
         try
         {
-            failure =
+            issue =
                 queueName == options.Value.IngestionQueue
                     ? await IngestAsync(queue, message.Message!, cancellationToken)
                     : await ProcessContentAsync(message.Message!, cancellationToken);
-            if (failure is null)
+            switch (issue)
             {
-                await ArchiveAsync(queue, queueName, message.MsgId, cancellationToken);
+                case WorkIssue.CompletedAdvertRejection rejection:
+                    completingAdvertRejection = true;
+                    await database.SaveChangesAsync(cancellationToken);
+                    await CompleteAsync(rejection.Reason);
+                    issue = null;
+                    break;
+                case null:
+                    await CompleteAsync(null);
+                    break;
             }
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
             throw;
         }
-        catch (JsonException)
-        {
-            failure = new("InvalidQueueEnvelope", false);
-        }
+        // If terminalization still cannot commit at the attempt limit, leave the source pending.
+        // Archiving a completed rejection without its verdict would lose evidence.
         catch (Exception exception)
+            when (!completingAdvertRejection || message.ReadCt < options.Value.MaximumAttempts)
         {
             // Do not log exception messages: providers may include raw report/metadata values.
-            failure = new(exception.GetType().Name, true);
+            issue = new WorkIssue(new WorkIssue.RetryableFailure(exception.GetType().Name));
         }
 
-        if (failure is not null)
+        if (issue is WorkIssue.TerminalFailure or WorkIssue.RetryableFailure)
         {
             cancellationToken.ThrowIfCancellationRequested();
             // Independent cancellation is retryable only if the savepoint can be restored.
             await transaction.RollbackToSavepointAsync("delivery_work", cancellationToken);
             database.ChangeTracker.Clear();
-            if (!failure.Retryable || message.ReadCt >= options.Value.MaximumAttempts)
+            switch (issue)
             {
-                await queue.SendAsync(
-                    options.Value.QuarantineQueue,
+                case WorkIssue.TerminalFailure terminal:
+                    await CompleteAsync(terminal.Reason);
+                    break;
+                case WorkIssue.RetryableFailure retryable
+                    when message.ReadCt >= options.Value.MaximumAttempts:
+                    await CompleteAsync(retryable.Reason);
+                    break;
+                case WorkIssue.RetryableFailure retryable:
+                    await queue.SetVtAsync(
+                        queueName,
+                        message.MsgId,
+                        options.Value.RetryDelaySeconds,
+                        cancellationToken
+                    );
+                    logger.LogWarning(
+                        "Queue {Queue} message {MessageId} retry {Attempt}: {Reason}",
+                        queueName,
+                        message.MsgId,
+                        message.ReadCt,
+                        retryable.Reason
+                    );
+                    break;
+            }
+        }
+        cancellationToken.ThrowIfCancellationRequested();
+        await transaction.CommitAsync(cancellationToken);
+        if (quarantinedReason is not null)
+        {
+            logger.LogWarning(
+                "Queue {Queue} message {MessageId} quarantined after {Attempts} attempts: {Reason}",
+                queueName,
+                message.MsgId,
+                message.ReadCt,
+                quarantinedReason
+            );
+        }
+        return true;
+
+        async Task CompleteAsync(string? rejectionReason)
+        {
+            if (rejectionReason is not null)
+            {
+                await history.AddQuarantineAsync(
                     new QuarantinedReport(
                         queueName,
                         message.MsgId,
                         message.ReadCt,
-                        failure.Reason,
+                        rejectionReason,
                         message.Message ?? "null",
                         DateTimeOffset.UtcNow
                     ),
                     cancellationToken
                 );
-                await ArchiveAsync(queue, queueName, message.MsgId, cancellationToken);
-                logger.LogWarning(
-                    "Queue {Queue} message {MessageId} quarantined after {Attempts} attempts: {Reason}",
-                    queueName,
-                    message.MsgId,
-                    message.ReadCt,
-                    failure.Reason
-                );
             }
-            else
-            {
-                await queue.SetVtAsync(
-                    queueName,
-                    message.MsgId,
-                    options.Value.RetryDelaySeconds,
-                    cancellationToken
-                );
-                logger.LogWarning(
-                    "Queue {Queue} message {MessageId} retry {Attempt}: {Reason}",
-                    queueName,
-                    message.MsgId,
-                    message.ReadCt,
-                    failure.Reason
-                );
-            }
+            await history.ArchiveAsync(queueName, message.MsgId, cancellationToken);
+            quarantinedReason = rejectionReason;
         }
-        cancellationToken.ThrowIfCancellationRequested();
-        await transaction.CommitAsync(cancellationToken);
-        return true;
     }
 
-    private async Task<Failure?> IngestAsync(
+    private async Task<WorkIssue?> IngestAsync(
         NpgmqClient queue,
         string envelope,
         CancellationToken cancellationToken
     )
     {
-        var input = JsonSerializer.Deserialize<ReceiveReportInput>(envelope);
+        var input = ReadEnvelope<ReceiveReportInput>(envelope);
         if (
             input is null
             || input.ReceptionId == Guid.Empty
@@ -149,7 +190,7 @@ public class ReportQueueProcessor(
             || !string.IsNullOrEmpty(broker.UserInfo)
         )
         {
-            return new("InvalidQueueEnvelope", false);
+            return new WorkIssue(new WorkIssue.TerminalFailure("InvalidQueueEnvelope"));
         }
         var parts = input.Topic.Split('/');
         if (
@@ -162,7 +203,7 @@ public class ReportQueueProcessor(
             || !parts[2].All(char.IsAsciiHexDigit)
         )
         {
-            return new("InvalidTopic", false);
+            return new WorkIssue(new WorkIssue.TerminalFailure("InvalidTopic"));
         }
         var stored = await ingestion.IngestReportAsync(
             new(
@@ -177,20 +218,19 @@ public class ReportQueueProcessor(
         );
         return await stored.Match(
             left: error =>
-                Task.FromResult<Failure?>(
+                Task.FromResult<WorkIssue?>(
                     error switch
                     {
-                        IngestReportError.InvalidReport invalid => new(
-                            invalid.Cause.ToString(),
-                            false
+                        IngestReportError.InvalidReport invalid => new WorkIssue(
+                            new WorkIssue.TerminalFailure(invalid.Cause.ToString())
                         ),
-                        IngestReportError.UnknownRegion => new(
-                            nameof(IngestReportError.UnknownRegion),
-                            false
+                        IngestReportError.UnknownRegion => new WorkIssue(
+                            new WorkIssue.TerminalFailure(nameof(IngestReportError.UnknownRegion))
                         ),
-                        IngestReportError.ConcurrentCreation => new(
-                            nameof(IngestReportError.ConcurrentCreation),
-                            true
+                        IngestReportError.ConcurrentCreation => new WorkIssue(
+                            new WorkIssue.RetryableFailure(
+                                nameof(IngestReportError.ConcurrentCreation)
+                            )
                         ),
                         null => throw new InvalidOperationException(
                             "Uninitialized ingestion error."
@@ -199,54 +239,57 @@ public class ReportQueueProcessor(
                 ),
             right: async result =>
             {
-                if (result.IsDuplicate)
+                switch (result)
                 {
-                    logger.LogInformation(
-                        "Duplicate reception {ReceptionId} from observer {Observer} via broker {Broker} arriving at {ArrivedAt}",
-                        result.ReceptionId,
-                        parts[2].ToLowerInvariant(),
-                        input.BrokerEndpoint,
-                        input.ArrivedAt
-                    );
-                    return null;
-                }
-                await result.Content.Match(
-                    none: () => Task.CompletedTask,
-                    some: async content =>
-                    {
-                        var group =
-                            $"{(byte)content.Type}:{content.PayloadVersion}:{Convert.ToHexStringLower(content.PayloadHash.AsSpan())}";
-                        await queue.SendAsync(
-                            options.Value.ContentQueue,
-                            new ContentWork(result.ReceptionId),
-                            new Dictionary<string, object> { ["x-pgmq-group"] = group },
-                            cancellationToken
+                    case IngestReportResult.Duplicate duplicate:
+                        logger.LogInformation(
+                            "Duplicate reception {ReceptionId} from observer {Observer} via broker {Broker} arriving at {ArrivedAt}",
+                            duplicate.ReceptionId,
+                            parts[2].ToLowerInvariant(),
+                            input.BrokerEndpoint,
+                            input.ArrivedAt
                         );
-                    }
-                );
-                return null;
+                        return null;
+                    case IngestReportResult.Captured capture:
+                        await capture.Content.Match(
+                            none: () => Task.CompletedTask,
+                            some: async content =>
+                            {
+                                var group =
+                                    $"{(byte)content.Type}:{content.PayloadVersion}:{Convert.ToHexStringLower(content.PayloadHash.AsSpan())}";
+                                await queue.SendAsync(
+                                    options.Value.ContentQueue,
+                                    new ContentWork(capture.ReceptionId),
+                                    new Dictionary<string, object> { ["x-pgmq-group"] = group },
+                                    cancellationToken
+                                );
+                            }
+                        );
+                        return null;
+                    default:
+                        throw new InvalidOperationException("Uninitialized ingestion result.");
+                }
             }
         );
     }
 
-    private async Task<Failure?> ProcessContentAsync(
+    private async Task<WorkIssue?> ProcessContentAsync(
         string envelope,
         CancellationToken cancellationToken
     )
     {
-        var work = JsonSerializer.Deserialize<ContentWork>(envelope);
+        var work = ReadEnvelope<ContentWork>(envelope);
         if (work is null || work.ReceptionId == Guid.Empty)
         {
-            return new("InvalidQueueEnvelope", false);
+            return new WorkIssue(new WorkIssue.TerminalFailure("InvalidQueueEnvelope"));
         }
         var reception = await database
-            .MeshPacketReceptions.AsNoTracking()
-            .Include(row => row.Packet)
+            .MeshPacketReceptions.Include(row => row.Packet)
                 .ThenInclude(packet => packet!.Content)
             .SingleOrDefaultAsync(row => row.Id == work.ReceptionId, cancellationToken);
         if (reception?.Packet is not { } packet)
         {
-            return new("MissingReceptionPacket", false);
+            return new WorkIssue(new WorkIssue.TerminalFailure("MissingReceptionPacket"));
         }
         if (
             await database.ReceptionPathAssessments.AnyAsync(
@@ -257,39 +300,46 @@ public class ReportQueueProcessor(
         {
             return null;
         }
-        if (packet.Content.PayloadVersion != 0)
+        var content = packet.Content;
+        var wasPending = content.PayloadFacts is null;
+        payloads.Interpret(content, cancellationToken);
+        if (content.AdvertRejection is { } reason)
+        {
+            return new WorkIssue(new WorkIssue.CompletedAdvertRejection(reason));
+        }
+        if (wasPending)
+        {
+            await database.SaveChangesAsync(cancellationToken);
+        }
+        if (content.PayloadVersion != MeshCorePacket.SupportedPayloadVersion)
         {
             // Opaque/future content is preserved; no unsupported domain effect is invented.
             return await AssessPathAsync(work.ReceptionId, cancellationToken);
         }
         var failure = packet.Type switch
         {
-            PacketType.GroupText => await ProcessGroupTextAsync(packet.Id, cancellationToken),
-            PacketType.Advert => await ProcessAdvertAsync(
-                packet.Content.Payload,
-                reception.ArrivedAt.ToDateTimeOffset(),
+            PacketType.GroupText => await ProcessGroupTextAsync(
+                work.ReceptionId,
                 cancellationToken
             ),
+            PacketType.Advert => await ProcessAdvertAsync(work.ReceptionId, cancellationToken),
             _ => null,
         };
         return failure ?? await AssessPathAsync(work.ReceptionId, cancellationToken);
     }
 
-    private async Task<Failure?> AssessPathAsync(
+    private async Task<WorkIssue?> AssessPathAsync(
         Guid receptionId,
         CancellationToken cancellationToken
     ) =>
-        (await paths.AssessReceptionAsync(new(receptionId), cancellationToken)).Match<Failure?>(
+        (await paths.AssessReceptionAsync(new(receptionId), cancellationToken)).Match<WorkIssue?>(
             left: error =>
                 error switch
                 {
-                    IPathAssessmentManager.AssessReceptionError.MissingReceptionPacket => new(
-                        "MissingReceptionPacket",
-                        false
-                    ),
-                    IPathAssessmentManager.AssessReceptionError.SaveFailed => new(
-                        "PathAssessmentSaveFailed",
-                        true
+                    IPathAssessmentManager.AssessReceptionError.MissingReceptionPacket =>
+                        new WorkIssue(new WorkIssue.TerminalFailure("MissingReceptionPacket")),
+                    IPathAssessmentManager.AssessReceptionError.SaveFailed => new WorkIssue(
+                        new WorkIssue.RetryableFailure("PathAssessmentSaveFailed")
                     ),
                     null => throw new InvalidOperationException(
                         "Uninitialized path assessment error."
@@ -298,47 +348,42 @@ public class ReportQueueProcessor(
             right: _ => null
         );
 
-    private async Task<Failure?> ProcessGroupTextAsync(
-        Guid packetId,
+    private async Task<WorkIssue?> ProcessGroupTextAsync(
+        Guid receptionId,
         CancellationToken cancellationToken
     ) =>
-        (await groupText.ProcessGroupTextAsync(new(packetId), cancellationToken)).Match<Failure?>(
-            left: error => new(error.ToString(), error == ProcessGroupTextError.ConcurrentCreation),
+        (
+            await groupText.ProcessGroupTextAsync(new(receptionId), cancellationToken)
+        ).Match<WorkIssue?>(
+            left: error =>
+                error == ProcessGroupTextError.ConcurrentCreation
+                    ? new WorkIssue(new WorkIssue.RetryableFailure(error.ToString()))
+                    : new WorkIssue(new WorkIssue.TerminalFailure(error.ToString())),
             right: _ => null
         );
 
-    private Task<Failure?> ProcessAdvertAsync(
-        byte[] payload,
-        DateTimeOffset arrivedAt,
+    private async Task<WorkIssue?> ProcessAdvertAsync(
+        Guid receptionId,
         CancellationToken cancellationToken
     ) =>
-        AdvertCodec
-            .Decode(payload)
-            .Match(
-                left: error => Task.FromResult<Failure?>(new($"MalformedAdvert:{error}", false)),
-                right: async advert =>
-                    (
-                        await nodes.ProcessAdvertAsync(new(advert, arrivedAt), cancellationToken)
-                    ).Match<Failure?>(
-                        left: error =>
-                            new(
-                                error.ToString(),
-                                error == ProcessAdvertError.ConcurrentNodeCreation
-                            ),
-                        right: _ => null
-                    )
-            );
+        (await nodes.ProcessStoredAdvertAsync(receptionId, cancellationToken)).Match<WorkIssue?>(
+            left: error =>
+                error == ProcessAdvertError.ConcurrentNodeCreation
+                    ? new WorkIssue(new WorkIssue.RetryableFailure(error.ToString()))
+                    : new WorkIssue(new WorkIssue.TerminalFailure(error.ToString())),
+            right: _ => null
+        );
 
-    private static async Task ArchiveAsync(
-        NpgmqClient queue,
-        string queueName,
-        long id,
-        CancellationToken cancellationToken
-    )
+    private static T? ReadEnvelope<T>(string envelope)
+        where T : class
     {
-        if (!await queue.ArchiveAsync(queueName, id, cancellationToken))
+        try
         {
-            throw new InvalidOperationException("Claimed queue message was not archived.");
+            return JsonSerializer.Deserialize<T>(envelope);
+        }
+        catch (JsonException)
+        {
+            return null;
         }
     }
 }

@@ -3,7 +3,6 @@ using Funcky.Monads;
 using Pulsas.MeshCore.Packets;
 using Pulsas.PacketProcessing.Contracts.Processing;
 using Pulsas.PacketProcessing.Contracts.Reports;
-using Pulsas.PacketProcessing.Core.Interpretation;
 using Pulsas.PacketProcessing.Core.Reports;
 
 namespace Pulsas.PacketProcessing.Core.Processing;
@@ -46,11 +45,7 @@ public class PacketProcessingManager : IPacketProcessingManager
             .Decode(raw.AsSpan())
             .Match<PacketOutcome>(
                 left: error => new PacketOutcome.Malformed(raw, error),
-                right: packet => new PacketOutcome.Decoded(
-                    raw,
-                    packet,
-                    AdvertInterpreter.Interpret(packet)
-                )
+                right: packet => new PacketOutcome.Decoded(raw, packet)
             );
     }
 }

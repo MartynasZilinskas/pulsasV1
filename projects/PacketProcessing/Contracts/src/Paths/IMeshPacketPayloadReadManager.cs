@@ -37,7 +37,6 @@ public interface IMeshPacketPayloadReadManager
         Guid Id,
         short Type,
         short PayloadVersion,
-        byte[] Payload,
         long PacketCount,
         long ReceptionCount,
         Instant FirstArrivedAt,

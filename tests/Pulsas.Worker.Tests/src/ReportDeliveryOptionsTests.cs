@@ -45,8 +45,11 @@ public class ReportDeliveryOptionsTests
     [Fact]
     public void Defaults_and_distinct_isolated_names_are_valid()
     {
-        Assert.Equal(4, new ReportDeliveryOptions().ContentConcurrency);
-        Assert.True(new ReportDeliveryOptions().IsValid());
+        var defaults = new ReportDeliveryOptions();
+        Assert.Equal(4, defaults.ContentConcurrency);
+        Assert.Equal(5_000, defaults.ArchiveRetentionCount);
+        Assert.Equal(500, defaults.QuarantineRetentionCount);
+        Assert.True(defaults.IsValid());
         Assert.True(
             new ReportDeliveryOptions
             {
@@ -67,5 +70,17 @@ public class ReportDeliveryOptionsTests
         Assert.Equal(
             valid,
             new ReportDeliveryOptions { ContentConcurrency = concurrency }.IsValid()
+        );
+
+    [Theory]
+    [InlineData(0, 500)]
+    [InlineData(5_000, -1)]
+    public void Rejects_nonpositive_retention(int archive, int quarantine) =>
+        Assert.False(
+            new ReportDeliveryOptions
+            {
+                ArchiveRetentionCount = archive,
+                QuarantineRetentionCount = quarantine,
+            }.IsValid()
         );
 }

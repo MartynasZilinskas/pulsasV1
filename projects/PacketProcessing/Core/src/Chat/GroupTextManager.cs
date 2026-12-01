@@ -2,6 +2,7 @@ using System.Buffers.Binary;
 using System.Collections.Immutable;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
 using Funcky;
 using Funcky.Monads;
 using Microsoft.EntityFrameworkCore;
@@ -18,22 +19,44 @@ namespace Pulsas.PacketProcessing.Core.Chat;
 public class GroupTextManager(
     TrackingDbContext database,
     ImmutableArray<ConfiguredChannel> channels,
-    IClock clock
+    IClock clock,
+    string? explicitKeyRevision = null
 ) : IGroupTextManager
 {
+    private readonly string? matchingRevision = MatchRevision(channels, explicitKeyRevision);
+
     public async Task<Either<ProcessGroupTextError, Unit>> ProcessGroupTextAsync(
         ProcessGroupTextInput input,
         CancellationToken cancellationToken
     )
     {
-        var packet = await database
-            .MeshPackets.Include(item => item.Content)
-            .SingleOrDefaultAsync(item => item.Id == input.PacketId, cancellationToken);
-        if (packet is null)
+        var reception = await database
+            .MeshPacketReceptions.Include(item => item.Packet)
+                .ThenInclude(packet => packet!.Content)
+            .SingleOrDefaultAsync(item => item.Id == input.ReceptionId, cancellationToken);
+        if (reception?.Packet is not { } packet)
         {
-            return Either<ProcessGroupTextError, Unit>.Left(ProcessGroupTextError.PacketNotFound);
+            return Either<ProcessGroupTextError, Unit>.Left(
+                ProcessGroupTextError.ReceptionPacketNotFound
+            );
         }
-        if (packet.Type != PacketType.GroupText || packet.Content.PayloadVersion != 0)
+        if (
+            packet.Type != PacketType.GroupText
+            || packet.Content.PayloadVersion != MeshCorePacket.SupportedPayloadVersion
+        )
+        {
+            return Unit.Value;
+        }
+        // A successful match belongs to this exact encoding and its original channel.
+        // A miss has no association to retain and may be reconsidered on a new handoff.
+        if (packet.Content.ChatMessageId is not null)
+        {
+            return Unit.Value;
+        }
+        if (
+            matchingRevision is not null
+            && packet.Content.GroupTextNoMatchRevision == matchingRevision
+        )
         {
             return Unit.Value;
         }
@@ -49,6 +72,11 @@ public class GroupTextManager(
         // Multiple successful descriptors are ambiguous, even if they share a key.
         if (decoded.Count != 1)
         {
+            if (matchingRevision is not null)
+            {
+                packet.Content.GroupTextNoMatchRevision = matchingRevision;
+                await database.SaveChangesAsync(cancellationToken);
+            }
             return Unit.Value;
         }
 
@@ -89,13 +117,6 @@ public class GroupTextManager(
             cancellationToken
         );
         var messageId = existing?.Id ?? GuidV7.Create(clock);
-        if (packet.ChatMessageId is Guid linkedId && linkedId != messageId)
-        {
-            return Either<ProcessGroupTextError, Unit>.Left(
-                ProcessGroupTextError.ConflictingPacketLink
-            );
-        }
-
         if (existing is null)
         {
             database.ChatMessages.Add(
@@ -110,39 +131,55 @@ public class GroupTextManager(
                     SentAt = Instant.FromUnixTimeSeconds(text.Timestamp),
                 }
             );
-            try
-            {
-                await database.SaveChangesAsync(cancellationToken);
-            }
-            catch (DbUpdateException exception)
-                when (PostgresWriteErrors.PublicUniqueViolation(exception)
-                        is ("chat_messages", "IX_chat_messages_ChannelId_PayloadHash")
-                )
-            {
-                return Either<ProcessGroupTextError, Unit>.Left(
-                    ProcessGroupTextError.ConcurrentCreation
-                );
-            }
         }
 
-        var updated = await database
-            .MeshPackets.Where(row =>
-                row.Id == input.PacketId
-                && (row.ChatMessageId == null || row.ChatMessageId == messageId)
+        packet.Content.ChatMessageId = messageId;
+        packet.Content.GroupTextNoMatchRevision = null;
+        try
+        {
+            await database.SaveChangesAsync(cancellationToken);
+        }
+        catch (DbUpdateException exception)
+            when (PostgresWriteErrors.PublicUniqueViolation(exception)
+                    is ("chat_messages", "IX_chat_messages_ChannelId_PayloadHash")
             )
-            .ExecuteUpdateAsync(
-                setters => setters.SetProperty(row => row.ChatMessageId, messageId),
-                cancellationToken
-            );
-        if (updated != 1)
         {
             return Either<ProcessGroupTextError, Unit>.Left(
-                ProcessGroupTextError.ConflictingPacketLink
+                ProcessGroupTextError.ConcurrentCreation
             );
         }
-        packet.ChatMessageId = messageId;
-        packet.ChatMessage = existing
-            ?? database.ChatMessages.Local.Single(message => message.Id == messageId);
         return Unit.Value;
+    }
+
+    private static string? MatchRevision(
+        ImmutableArray<ConfiguredChannel> channels,
+        string? explicitKeyRevision
+    )
+    {
+        if (
+            explicitKeyRevision is null
+            && channels.Any(channel => channel.Kind == ChannelKind.ExplicitKey)
+        )
+        {
+            // Without a non-secret key revision, do not persist a miss that could hide a later match.
+            return null;
+        }
+
+        var descriptors = channels
+            .Select(channel =>
+                JsonSerializer.Serialize(
+                    new
+                    {
+                        channel.Kind,
+                        channel.Name,
+                        channel.ConfigurationId,
+                    }
+                )
+            )
+            .Order(StringComparer.Ordinal);
+        var revision = JsonSerializer.Serialize(
+            new { ExplicitKeyRevision = explicitKeyRevision, Channels = descriptors }
+        );
+        return Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(revision)));
     }
 }

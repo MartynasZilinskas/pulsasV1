@@ -8,7 +8,7 @@ and **Funcky 3.8.0**. No MQTT, hosting, or database dependencies.
 - Packet encoding/decoding, preserving paths and unknown wire codes.
 - ADVERT encoding, decoding, Ed25519 signing/verification, and application data.
 - Group text encryption/decryption and four-byte ACK checksums.
-- Multipart/control wrapper headers with opaque bodies.
+- Multipart wrapper headers and CONTROL discovery request/response decoding.
 
 TRACE interpretation, addressed-message cryptography, forwarding, and RF
 simulation are not implemented.
@@ -54,8 +54,12 @@ Console.WriteLine(outcome);
 - Group text supports attempt bits 0–3 and up to 171 UTF-8 bytes, further limited
   by packet space. Encoding rejects embedded NUL; decoding follows wire NUL
   termination.
-- ACK bytes do not prove acknowledgment. Multipart/control decoding does not
-  validate inner bodies, perform assembly, or imply forwarding.
+- ACK bytes do not prove acknowledgment. Multipart decoding does not validate
+  inner bodies, perform assembly, or imply forwarding.
+- CONTROL preserves the flags byte (`SubtypeCode`) and raw body. `WireSubtype`
+  reads the flags' upper nibble; `Discovery` is null for unknown subtypes or
+  invalid discovery lengths. Discovery response keys, roles, and reported
+  request SNR are unsigned claims, not verified node identity or observer SNR.
 
 ## Tests
 

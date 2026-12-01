@@ -8,10 +8,10 @@ using Microsoft.EntityFrameworkCore;
 using NodaTime;
 using Pulsas.MeshCore.Nodes;
 using Pulsas.MeshCore.Packets;
-using Pulsas.MeshCore.Payloads.Adverts;
 using Pulsas.PacketProcessing.Contracts.Paths;
 using Pulsas.PacketProcessing.Core.Composition;
 using Pulsas.Persistence;
+using Pulsas.Persistence.Packets;
 using Pulsas.Persistence.Paths;
 using Pulsas.Persistence.Receptions;
 using static Pulsas.PacketProcessing.Contracts.Paths.IPathAssessmentManager;
@@ -74,6 +74,7 @@ public class PathAssessmentManager(TrackingDbContext database, IClock clock)
                 .MeshPacketReceptions.AsNoTracking()
                 .Include(row => row.Observer)
                 .Include(row => row.Packet)
+                    .ThenInclude(packet => packet!.Content)
                 .SingleOrDefaultAsync(row => row.Id == receptionId, cancellationToken)
         );
 
@@ -117,7 +118,7 @@ public class PathAssessmentManager(TrackingDbContext database, IClock clock)
         var assessedAt = clock.GetCurrentInstant();
         var advertiser =
             packet.HasRecordedAssociation && isSupported
-                ? VerifiedAdvertiser(frame)
+                ? VerifiedAdvertiser(reception.Packet!.Content)
                 : Option<string>.None;
         var hops =
             isSupported && frame.PathCount > 0
@@ -579,18 +580,12 @@ public class PathAssessmentManager(TrackingDbContext database, IClock clock)
             side
         );
 
-    internal static Option<string> VerifiedAdvertiser(MeshCorePacket frame) =>
-        frame.PacketType != PacketType.Advert
-            ? Option<string>.None
-            : AdvertCodec
-                .Decode(frame.Payload.AsSpan())
-                .RightOrNone()
-                .SelectMany(advert =>
-                    AdvertCodec
-                        .ValidateSignature(advert)
-                        .RightOrNone()
-                        .Select(_ => Convert.ToHexStringLower(advert.PublicKey.AsSpan()))
-                );
+    internal static Option<string> VerifiedAdvertiser(StoredPacketContent content) =>
+        content.Type == PacketType.Advert
+        && content.PayloadVersion == MeshCorePacket.SupportedPayloadVersion
+        && content.SignatureVerification.Status == AdvertSignatureStatus.Verified
+            ? Option.FromNullable(content.PayloadFacts?.PublicKey)
+            : Option<string>.None;
 
     private record DirectedObservation(Observation Source, string To);
 

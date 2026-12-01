@@ -7,6 +7,7 @@ using Pulsas.PacketProcessing.Contracts.Nodes;
 using Pulsas.PacketProcessing.Contracts.Paths;
 using Pulsas.PacketProcessing.Core.Chat;
 using Pulsas.PacketProcessing.Core.Ingestion;
+using Pulsas.PacketProcessing.Core.Interpretation;
 using Pulsas.PacketProcessing.Core.Nodes;
 using Pulsas.PacketProcessing.Core.Paths;
 using Pulsas.Persistence;
@@ -36,10 +37,12 @@ if (builder.Environment.IsDevelopment())
     builder.Services.AddSingleton<IReportReceiver, ReportReceiver>();
     builder.Services.AddScoped<IReportIngestionManager, ReportIngestionManager>();
     builder.Services.AddScoped<IReportQueueProcessor, ReportQueueProcessor>();
+    builder.Services.AddScoped<IPacketPayloadManager, PacketPayloadManager>();
     builder.Services.AddScoped<IGroupTextManager>(services => new GroupTextManager(
         services.GetRequiredService<TrackingDbContext>(),
         services.GetRequiredService<PacketConfiguration>().Channels,
-        services.GetRequiredService<IClock>()
+        services.GetRequiredService<IClock>(),
+        services.GetRequiredService<PacketConfiguration>().ExplicitKeyRevision
     ));
     builder.Services.AddScoped<IChannelCatalogueManager>(services => new ChannelCatalogueManager(
         services.GetRequiredService<TrackingDbContext>(),
@@ -68,11 +71,19 @@ if (builder.Environment.IsDevelopment())
                     nameof(options.ContentConcurrency),
                     options.ContentConcurrency
                 );
+                options.ArchiveRetentionCount = delivery.GetValue(
+                    nameof(options.ArchiveRetentionCount),
+                    options.ArchiveRetentionCount
+                );
+                options.QuarantineRetentionCount = delivery.GetValue(
+                    nameof(options.QuarantineRetentionCount),
+                    options.QuarantineRetentionCount
+                );
             }
         )
         .Validate(
             options => options.IsValid(),
-            "ReportDelivery requires distinct valid queue names, positive attempt/poll/concurrency limits and a nonnegative retry delay."
+            "ReportDelivery requires distinct valid queue names, positive attempt/poll/concurrency/retention limits and a nonnegative retry delay."
         )
         .ValidateOnStart();
     builder.Services.AddHostedService<ChannelCatalogueInitializer>();

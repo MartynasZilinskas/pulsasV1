@@ -57,12 +57,17 @@ public class ReceptionReadManager(IDbContextFactory<TrackingDbContext> dbFactory
                             row.Packet.Id,
                             row.Packet.ShortHash,
                             row.Packet.PacketHash,
-                            row.Packet.RawPacket,
-                            ReadSignature(row.Packet.SignatureVerification.Status),
-                            row.Packet.ChatMessage != null
-                            && row.Packet.ChatMessage.Channel.Public
-                            && row.Packet.ChatMessage.Channel.Active
-                                ? row.Packet.ChatMessageId
+                            row.Packet.Type,
+                            row.Packet.RouteType,
+                            row.Packet.PathPrefixWidth,
+                            row.Packet.PathPrefixes,
+                            row.Packet.Content.PayloadVersion,
+                            row.Packet.Content.PayloadFacts,
+                            ReadSignature(row.Packet.Content.SignatureVerification.Status),
+                            row.Packet.Content.ChatMessage != null
+                            && row.Packet.Content.ChatMessage.Channel.Public
+                            && row.Packet.Content.ChatMessage.Channel.Active
+                                ? row.Packet.Content.ChatMessageId
                                 : null,
                             row.Packet.ContentId
                         )

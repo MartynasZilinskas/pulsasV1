@@ -1,4 +1,6 @@
 using NodaTime;
+using Pulsas.MeshCore.Packets;
+using Pulsas.PacketProcessing.Contracts.Processing;
 
 namespace Pulsas.PacketProcessing.Contracts.Paths;
 
@@ -25,7 +27,12 @@ public record PacketRow(
     Guid Id,
     string ShortHash,
     byte[] PacketHash,
-    byte[] Raw,
+    PacketType Type,
+    RouteType RouteType,
+    short PathPrefixWidth,
+    string[]? PathPrefixes,
+    short PayloadVersion,
+    PacketPayloadFactsDto? PayloadFacts,
     PacketSignatureStatus SignatureStatus,
     Guid? PublicChatMessageId,
     Guid? ContentId = null,

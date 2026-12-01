@@ -10,12 +10,16 @@ public record ReportDeliveryOptions
     public int RetryDelaySeconds { get; set; } = 5;
     public int PollDelayMilliseconds { get; set; } = 250;
     public int ContentConcurrency { get; set; } = 4;
+    public int ArchiveRetentionCount { get; set; } = 5_000;
+    public int QuarantineRetentionCount { get; set; } = 500;
 
     public bool IsValid() =>
         MaximumAttempts > 0
         && RetryDelaySeconds >= 0
         && PollDelayMilliseconds > 0
         && ContentConcurrency > 0
+        && ArchiveRetentionCount > 0
+        && QuarantineRetentionCount > 0
         && new[] { IngestionQueue, ContentQueue, QuarantineQueue }
             .Distinct(StringComparer.Ordinal)
             .Count() == 3

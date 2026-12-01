@@ -380,19 +380,15 @@ namespace Pulsas.Persistence.Migrations
             {
                 b.Property<Guid>("Id").HasColumnType("uuid");
 
-                b.Property<Guid?>("ChatMessageId").HasColumnType("uuid");
-
                 b.Property<Guid>("ContentId").HasColumnType("uuid");
-
-                b.Property<string>("DecodedPayload").HasColumnType("jsonb");
-
-                b.Property<string>("DecoderRevision").HasColumnType("text");
 
                 b.Property<Guid?>("LastPathStepId").HasColumnType("uuid");
 
                 b.Property<byte[]>("PacketHash").IsRequired().HasColumnType("bytea");
 
                 b.Property<short>("PathPrefixWidth").HasColumnType("smallint");
+
+                b.PrimitiveCollection<string[]>("PathPrefixes").HasColumnType("text[]");
 
                 b.Property<byte[]>("PayloadHash").IsRequired().HasColumnType("bytea");
 
@@ -415,31 +411,7 @@ namespace Pulsas.Persistence.Migrations
 
                 b.Property<short>("Type").HasColumnType("smallint");
 
-                b.ComplexProperty(
-                    typeof(Dictionary<string, object>),
-                    "SignatureVerification",
-                    "Pulsas.Persistence.Packets.MeshPacket.SignatureVerification#AdvertSignatureVerification",
-                    b1 =>
-                    {
-                        b1.IsRequired();
-
-                        b1.Property<Instant?>("CheckedAt")
-                            .HasColumnType("timestamp with time zone")
-                            .HasColumnName("SignatureCheckedAt");
-
-                        b1.Property<AdvertSignatureErrorKind?>("FailureReason")
-                            .HasColumnType("advert_signature_error_kind")
-                            .HasColumnName("SignatureFailureReason");
-
-                        b1.Property<AdvertSignatureStatus>("Status")
-                            .HasColumnType("advert_signature_status")
-                            .HasColumnName("SignatureStatus");
-                    }
-                );
-
                 b.HasKey("Id");
-
-                b.HasIndex("ChatMessageId");
 
                 b.HasIndex("ContentId");
 
@@ -509,7 +481,15 @@ namespace Pulsas.Persistence.Migrations
             {
                 b.Property<Guid>("Id").HasColumnType("uuid");
 
+                b.Property<string>("AdvertRejection").HasColumnType("text");
+
+                b.Property<Guid?>("ChatMessageId").HasColumnType("uuid");
+
+                b.Property<string>("GroupTextNoMatchRevision").HasColumnType("text");
+
                 b.Property<byte[]>("Payload").IsRequired().HasColumnType("bytea");
+
+                b.Property<string>("PayloadFacts").HasColumnType("json");
 
                 b.Property<byte[]>("PayloadHash").IsRequired().HasColumnType("bytea");
 
@@ -517,7 +497,31 @@ namespace Pulsas.Persistence.Migrations
 
                 b.Property<short>("Type").HasColumnType("smallint");
 
+                b.ComplexProperty(
+                    typeof(Dictionary<string, object>),
+                    "SignatureVerification",
+                    "Pulsas.Persistence.Packets.StoredPacketContent.SignatureVerification#AdvertSignatureVerification",
+                    b1 =>
+                    {
+                        b1.IsRequired();
+
+                        b1.Property<Instant?>("CheckedAt")
+                            .HasColumnType("timestamp with time zone")
+                            .HasColumnName("SignatureCheckedAt");
+
+                        b1.Property<AdvertSignatureErrorKind?>("FailureReason")
+                            .HasColumnType("advert_signature_error_kind")
+                            .HasColumnName("SignatureFailureReason");
+
+                        b1.Property<AdvertSignatureStatus>("Status")
+                            .HasColumnType("advert_signature_status")
+                            .HasColumnName("SignatureStatus");
+                    }
+                );
+
                 b.HasKey("Id");
+
+                b.HasIndex("ChatMessageId");
 
                 b.HasIndex("Type", "PayloadVersion", "PayloadHash").IsUnique();
 
@@ -964,11 +968,6 @@ namespace Pulsas.Persistence.Migrations
 
             modelBuilder.Entity("Pulsas.Persistence.Packets.MeshPacket", b =>
             {
-                b.HasOne("Pulsas.Persistence.Chat.ChatMessage", "ChatMessage")
-                    .WithMany()
-                    .HasForeignKey("ChatMessageId")
-                    .OnDelete(DeleteBehavior.Restrict);
-
                 b.HasOne("Pulsas.Persistence.Packets.StoredPacketContent", "Content")
                     .WithMany()
                     .HasForeignKey("ContentId")
@@ -986,8 +985,6 @@ namespace Pulsas.Persistence.Migrations
                     .HasPrincipalKey("Id", "ContentId")
                     .OnDelete(DeleteBehavior.Restrict);
 
-                b.Navigation("ChatMessage");
-
                 b.Navigation("Content");
 
                 b.Navigation("Scope");
@@ -1000,6 +997,16 @@ namespace Pulsas.Persistence.Migrations
                     .HasForeignKey("ContentId")
                     .OnDelete(DeleteBehavior.Cascade)
                     .IsRequired();
+            });
+
+            modelBuilder.Entity("Pulsas.Persistence.Packets.StoredPacketContent", b =>
+            {
+                b.HasOne("Pulsas.Persistence.Chat.ChatMessage", "ChatMessage")
+                    .WithMany()
+                    .HasForeignKey("ChatMessageId")
+                    .OnDelete(DeleteBehavior.Restrict);
+
+                b.Navigation("ChatMessage");
             });
 
             modelBuilder.Entity("Pulsas.Persistence.Paths.PacketPathHop", b =>

@@ -11,7 +11,13 @@ public static class ChatConfiguration
     public static ImmutableArray<ConfiguredChannel> Read(IConfiguration configuration)
     {
         var chat = configuration.GetSection("chat");
-        ConfigurationValues.Members(chat, "standard_public", "hashtags", "explicit");
+        ConfigurationValues.Members(
+            chat,
+            "standard_public",
+            "hashtags",
+            "explicit",
+            "explicit_key_revision"
+        );
         var result = ImmutableArray.CreateBuilder<ConfiguredChannel>();
         if (ConfigurationValues.Boolean(chat, "standard_public", false))
         {
@@ -78,5 +84,16 @@ public static class ChatConfiguration
                 CryptographicOperations.ZeroMemory(key);
             }
         }
+    }
+
+    internal static string? ReadExplicitKeyRevision(IConfiguration configuration)
+    {
+        var chat = configuration.GetSection("chat");
+        return chat.GetChildren()
+            .Any(section =>
+                section.Key.Equals("explicit_key_revision", StringComparison.OrdinalIgnoreCase)
+            )
+            ? ConfigurationValues.Text(chat.GetSection("explicit_key_revision"))
+            : null;
     }
 }

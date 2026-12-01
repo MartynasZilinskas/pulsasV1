@@ -1,5 +1,4 @@
 using NodaTime;
-using Pulsas.MeshCore.Packets;
 using static Pulsas.PacketProcessing.Contracts.Paths.IMeshPacketPayloadReadManager;
 
 namespace Pulsas.PacketProcessing.GraphQL;
@@ -20,10 +19,9 @@ public class MeshPacketPayload(PayloadRow row) : IMeshPacketPayloadByIdResult
     public Instant LastArrivedAt => row.LastArrivedAt;
 
     [GraphQLDescription(
-        "Partial payload metadata decoded without packet context. Does not include decrypted message text, chat linkage, or signature status. Null for unsupported payload versions or types."
+        "Stored partial payload metadata without packet context. Does not include decrypted message text, chat linkage, or signature status. Null while pending or for unsupported payload versions or types."
     )]
-    public IDecodedPayload? DecodedPayload =>
-        PacketPayloadProjection.ReadShared((PacketType)row.Type, row.PayloadVersion, row.Payload);
+    public IDecodedPayload? DecodedPayload => PacketPayloadProjection.ReadShared(row.FirstPacket);
 
     [GraphQLDescription(
         "The exact wire packet from the earliest retained reception, by server arrival time. This is not an inference about the original transmission."

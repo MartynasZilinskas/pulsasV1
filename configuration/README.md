@@ -13,6 +13,7 @@ PULSAS_SECRETS_PATH="$PWD/configuration/chat.json" mise exec -- dotnet run --pro
   "chat": {
     "standard_public": true,
     "hashtags": ["test", "#emergency"],
+    "explicit_key_revision": "1",
     "explicit": {
       "team": {"name": "Team", "key": "<Base64 secret>", "public": false}
     }
@@ -38,6 +39,12 @@ PULSAS_SECRETS_PATH="$PWD/configuration/chat.json" mise exec -- dotnet run --pro
 - Standard public defaults off; inclusion enables other channels. Publication
   defaults true; explicit-key entries may override it. Explicit map keys are stable
   channel identities, not wire hashes. Keys contain 16 or 32 bytes; keep them secret.
+- `explicit_key_revision` is an optional non-secret marker for caching failed or
+  ambiguous GroupText matches when explicit keys are enabled. Keep it stable
+  across unchanged restarts and replace it whenever any explicit key changes.
+  Without it, new receptions reconsider explicit-key misses rather than risking a
+  stale miss. Standard public and hashtag catalogs need no marker. Successful
+  associations are retained regardless of the marker.
 - Public chat/scope names accept one optional `#`, normalized before duplicate
   checks and key derivation. Case/spelling are preserved; no trimming. `$` scopes
   retain their names and require 16-byte keys. Routing is not geography.

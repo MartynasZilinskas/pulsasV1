@@ -44,6 +44,18 @@ public class AdvertIntegrationTests
         IClock clock
     ) : IAdvertNodeManager
     {
+        public async Task<Either<ProcessAdvertError, Unit>> ProcessStoredAdvertAsync(
+            Guid receptionId,
+            CancellationToken cancellationToken
+        )
+        {
+            await using var database = await databases.CreateDbContextAsync(cancellationToken);
+            return await new AdvertNodeManager(database, clock).ProcessStoredAdvertAsync(
+                receptionId,
+                cancellationToken
+            );
+        }
+
         public async Task<Either<ProcessAdvertError, Unit>> ProcessAdvertAsync(
             ProcessAdvertInput input,
             CancellationToken cancellationToken

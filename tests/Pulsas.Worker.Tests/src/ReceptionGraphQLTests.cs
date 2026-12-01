@@ -15,10 +15,12 @@ using NodaTime;
 using Pulsas.Gateway.ApiService;
 using Pulsas.MeshCore.Packets;
 using Pulsas.PacketProcessing.Contracts.Paths;
+using Pulsas.PacketProcessing.Contracts.Processing;
 using Xunit;
 using static Pulsas.PacketProcessing.Contracts.Paths.IMeshPacketPayloadReadManager;
 using static Pulsas.PacketProcessing.Contracts.Paths.IReceptionBrowserManager;
 using static Pulsas.PacketProcessing.Contracts.Paths.IReceptionReadManager;
+using WireControlSubtype = Pulsas.MeshCore.Payloads.Control.ControlSubtype;
 
 namespace Pulsas.Worker.Tests;
 
@@ -300,10 +302,6 @@ public class ReceptionGraphQLTests
     [InlineData(15, "RESERVED15")]
     public async Task Legacy_advert_role_values_are_preserved(byte role, string expected)
     {
-        // The no-path packet carries an ADVERT with a one-byte app-data flags field.
-        var packet = new byte[103];
-        packet[0] = (byte)((int)PacketType.Advert << 2 | (int)RouteType.Flood);
-        packet[^1] = role;
         var reads = new ReceptionReads
         {
             Details = new(
@@ -314,7 +312,12 @@ public class ReceptionGraphQLTests
                     Guid.NewGuid(),
                     "short",
                     new byte[32],
-                    packet,
+                    PacketType.Advert,
+                    RouteType.Flood,
+                    1,
+                    [],
+                    0,
+                    new(Advert: new(1, null, role)),
                     PacketSignatureStatus.NotChecked,
                     null
                 )
@@ -730,6 +733,184 @@ public class ReceptionGraphQLTests
     }
 
     [Fact]
+    public async Task Control_discovery_is_read_from_both_exact_packet_and_shared_payload()
+    {
+        var id = Guid.NewGuid();
+        var packet = ControlReception(
+            new(
+                0x92,
+                WireControlSubtype.DiscoveryResponse,
+                Response: new(0xEFDC1234, 2, -2.25, "aabbccddeeff1234", true)
+            )
+        ).Details!.Packet!;
+        var groups = new PayloadReads
+        {
+            Payload = new(id, (short)PacketType.Control, 0, 1, 1, At, At, packet),
+        };
+        await using var app = Build(Environments.Development, true, groups: groups);
+        var executor = await GetExecutorAsync(app, CancellationToken.None);
+        const string query = """
+            query ($id: ID!) {
+              meshPacketPayloadById(id: $id) { ... on MeshPacketPayload {
+                firstPacket { payload { ...Discovery } }
+                decodedPayload { ...Discovery }
+              } }
+            }
+            fragment Discovery on ControlPayload {
+              subtype subtypeCode
+              discovery {
+                __typename
+                ... on ControlDiscoveryRequest { tag }
+                ... on ControlDiscoveryResponse { tag claimedRoleCode reportedSnrDb publicKey publicKeyPrefix }
+              }
+            }
+            """;
+        using var result = await ExecuteAsync(
+            executor,
+            query,
+            id.ToString(),
+            CancellationToken.None
+        );
+        Assert.False(
+            result.RootElement.TryGetProperty("errors", out _),
+            result.RootElement.ToString()
+        );
+        var group = result.RootElement.GetProperty("data").GetProperty("meshPacketPayloadById");
+        foreach (
+            var control in new[]
+            {
+                group.GetProperty("firstPacket").GetProperty("payload"),
+                group.GetProperty("decodedPayload"),
+            }
+        )
+        {
+            Assert.Equal("DISCOVERY_RESPONSE", control.GetProperty("subtype").GetString());
+            Assert.Equal(0x92, control.GetProperty("subtypeCode").GetInt32());
+            var response = control.GetProperty("discovery");
+            Assert.Equal(
+                "ControlDiscoveryResponse",
+                response.GetProperty("__typename").GetString()
+            );
+            Assert.Equal(0xEFDC1234L, response.GetProperty("tag").GetInt64());
+            Assert.Equal(2, response.GetProperty("claimedRoleCode").GetInt32());
+            Assert.Equal(-2.25, response.GetProperty("reportedSnrDb").GetDouble());
+            Assert.Equal(JsonValueKind.Null, response.GetProperty("publicKey").ValueKind);
+            Assert.Equal("aabbccddeeff1234", response.GetProperty("publicKeyPrefix").GetString());
+        }
+    }
+
+    [Fact]
+    public async Task Control_receptions_query_filters_and_exposes_only_valid_discovery_details()
+    {
+        var browser = new HistogramReads
+        {
+            Receptions =
+            [
+                ControlReception(
+                    new(
+                        0x81,
+                        WireControlSubtype.DiscoveryRequest,
+                        Request: new(0xEFDC1234, 4, true, 1700000000)
+                    )
+                ),
+                ControlReception(
+                    new(
+                        0x92,
+                        WireControlSubtype.DiscoveryResponse,
+                        Response: new(
+                            0xEFDC1234,
+                            2,
+                            -2.25,
+                            "aabbccddeeff1234000102030405060708090a0b0c0d0e0f1011121314151617",
+                            false
+                        )
+                    )
+                ),
+                ControlReception(new(0x91, WireControlSubtype.DiscoveryResponse)),
+                ControlReception(new(0xA2, (WireControlSubtype)10)),
+                ControlReception(null, 1),
+                ControlReception(null, pending: true),
+            ],
+        };
+        await using var app = Build(Environments.Development, true, browser: browser);
+        var executor = await GetExecutorAsync(app, CancellationToken.None);
+        var query = await File.ReadAllTextAsync(
+            Path.Combine(
+                AppContext.BaseDirectory,
+                "fixtures",
+                "graphql",
+                "control-receptions.graphql"
+            ),
+            CancellationToken.None
+        );
+        using var result = await ExecuteAsync(executor, query, null, CancellationToken.None);
+        Assert.False(
+            result.RootElement.TryGetProperty("errors", out _),
+            result.RootElement.ToString()
+        );
+        Assert.Equal(
+            PacketType.Control,
+            Assert.Single(Assert.IsType<ReceptionFilter>(browser.ReceptionFilter).PacketTypes)
+        );
+
+        var nodes = result
+            .RootElement.GetProperty("data")
+            .GetProperty("meshPacketReceptions")
+            .GetProperty("edges")
+            .EnumerateArray()
+            .Select(edge => edge.GetProperty("node"))
+            .ToArray();
+        var payloads = nodes
+            .Select(node => node.GetProperty("packet").GetProperty("payload"))
+            .ToArray();
+        Assert.Equal("DISCOVERY_REQUEST", payloads[0].GetProperty("subtype").GetString());
+        Assert.Equal(0x81, payloads[0].GetProperty("subtypeCode").GetInt32());
+        var request = payloads[0].GetProperty("discovery");
+        Assert.Equal("ControlDiscoveryRequest", request.GetProperty("__typename").GetString());
+        Assert.Equal(0xEFDC1234L, request.GetProperty("tag").GetInt64());
+        Assert.Equal(4, request.GetProperty("roleFilter").GetInt32());
+        Assert.True(request.GetProperty("prefixOnly").GetBoolean());
+        Assert.Equal("2023-11-14T22:13:20Z", request.GetProperty("since").GetString());
+
+        Assert.Equal(4.25, nodes[1].GetProperty("snr").GetDouble());
+        var response = payloads[1].GetProperty("discovery");
+        Assert.Equal("ControlDiscoveryResponse", response.GetProperty("__typename").GetString());
+        Assert.Equal(-2.25, response.GetProperty("reportedSnrDb").GetDouble());
+        Assert.Equal(64, response.GetProperty("publicKey").GetString()!.Length);
+        Assert.Equal(JsonValueKind.Null, response.GetProperty("publicKeyPrefix").ValueKind);
+
+        Assert.Equal("DISCOVERY_RESPONSE", payloads[2].GetProperty("subtype").GetString());
+        Assert.Equal("UNKNOWN", payloads[3].GetProperty("subtype").GetString());
+        Assert.Equal(JsonValueKind.Null, payloads[4].GetProperty("subtype").ValueKind);
+        Assert.All(payloads[2..5], payload =>
+            Assert.Equal(JsonValueKind.Null, payload.GetProperty("discovery").ValueKind)
+        );
+        Assert.Equal(JsonValueKind.Null, payloads[5].ValueKind);
+    }
+
+    private static ReadReceptionResult ControlReception(
+        ControlPayloadFacts? facts,
+        short payloadVersion = 0,
+        bool pending = false
+    )
+    {
+        var packet = new PacketRow(
+            Guid.NewGuid(),
+            "short",
+            new byte[32],
+            PacketType.Control,
+            RouteType.Direct,
+            1,
+            [],
+            payloadVersion,
+            pending ? null : new(Control: facts),
+            PacketSignatureStatus.NotChecked,
+            null
+        );
+        return new(Guid.NewGuid(), At, null, -85, 4.25, packet.Id, new(null, null, null, packet));
+    }
+
+    [Fact]
     public async Task Payload_packets_and_receptions_keep_their_distinct_page_keys()
     {
         var payloadId = Guid.NewGuid();
@@ -737,25 +918,18 @@ public class ReceptionGraphQLTests
             Guid.NewGuid(),
             "short",
             new byte[32],
-            PacketCodec.Encode(
-                PacketCodec.Create(RouteType.Direct, PacketType.GroupText, [0x3a, 2, 3])
-            ),
+            PacketType.GroupText,
+            RouteType.Direct,
+            1,
+            [],
+            0,
+            new(DestinationHash: "3a"),
             PacketSignatureStatus.NotChecked,
             null
         );
         var groups = new PayloadReads
         {
-            Payload = new(
-                payloadId,
-                (short)PacketType.GroupText,
-                0,
-                [0x3a, 2, 3],
-                1,
-                1,
-                At,
-                At,
-                packet
-            ),
+            Payload = new(payloadId, (short)PacketType.GroupText, 0, 1, 1, At, At, packet),
         };
         await using var app = Build(Environments.Development, true, groups: groups);
         var executor = await GetExecutorAsync(app, CancellationToken.None);
@@ -983,7 +1157,9 @@ public class ReceptionGraphQLTests
         private int histogramCalls;
         public int Calls => histogramCalls;
         public ReceptionFilter? LastFilter { get; private set; }
+        public ReceptionFilter? ReceptionFilter { get; private set; }
         public RegionRow? Region { get; init; }
+        public ImmutableArray<ReadReceptionResult>? Receptions { get; init; }
 
         public Task<ImmutableArray<HistogramCount>> ReadHistogramAsync(
             ReceptionFilter filter,
@@ -1003,7 +1179,11 @@ public class ReceptionGraphQLTests
             int limit,
             Position? after,
             CancellationToken cancellationToken
-        ) => throw new NotSupportedException();
+        )
+        {
+            ReceptionFilter = filter;
+            return Task.FromResult(Receptions ?? throw new NotSupportedException());
+        }
 
         public Task<ImmutableArray<ObserverRow>> ReadObserversAsync(
             string? name,
