@@ -261,6 +261,8 @@ public class ReportIngestionManager(TrackingDbContext database, IClock clock)
                 or
                 ("packets", "ux_packets_hash")
                 or
+                ("packets", "ux_packets_short_hash")
+                or
                 ("packet_receptions", "ux_receptions_identity")
                 or
                 ("packet_contents", "IX_packet_contents_Type_PayloadVersion_PayloadHash");

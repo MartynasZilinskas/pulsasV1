@@ -817,12 +817,14 @@ public partial class PathAssessmentIntegrationTests
         );
         var originalJson = await ReadSnapshotTextAsync(database, originalId, token);
         var packetId = await ReadPacketIdAsync(database, originalId, token);
-        string fingerprint;
-        await using (var db = database.CreateDbContext())
+        await using var source = NpgsqlDataSource.Create(database.ConnectionString);
+        await using (
+            var legacyCache = source.CreateCommand(
+                """UPDATE path_steps SET "CandidateCatalogueFingerprint" = 'legacy', "CandidateNodeIds" = ARRAY['00000000-0000-0000-0000-000000000001'::uuid]"""
+            )
+        )
         {
-            var step = await db.PathSteps.SingleAsync(token);
-            fingerprint = step.CandidateCatalogueFingerprint!;
-            Assert.Single(step.CandidateNodeIds!);
+            Assert.Equal(1, await legacyCache.ExecuteNonQueryAsync(token));
         }
 
         await ReceiveAndProcessAsync(
@@ -848,14 +850,18 @@ public partial class PathAssessmentIntegrationTests
         Assert.Equal(packetId, await ReadPacketIdAsync(database, laterId, token));
         Assert.Equal(originalJson, await ReadSnapshotTextAsync(database, originalId, token));
         await using var verified = database.CreateDbContext();
-        var refreshed = await verified.PathSteps.SingleAsync(token);
-        Assert.NotEqual(fingerprint, refreshed.CandidateCatalogueFingerprint);
-        Assert.Empty(refreshed.CandidateNodeIds!);
+        await using (
+            var legacyCache = source.CreateCommand(
+                """SELECT "CandidateCatalogueFingerprint" = 'legacy' AND "CandidateNodeIds" = ARRAY['00000000-0000-0000-0000-000000000001'::uuid] FROM path_steps"""
+            )
+        )
+        {
+            Assert.Equal(true, await legacyCache.ExecuteScalarAsync(token));
+        }
 
         var snapshots = await verified.ReceptionPathAssessments.CountAsync(token);
         var observations = await verified.NeighbourObservations.CountAsync(token);
         var modifiedAt = await verified.MeshNodes.Select(n => n.ModifiedAt).SingleAsync(token);
-        await using var source = NpgsqlDataSource.Create(database.ConnectionString);
         var queue = new NpgmqClient(source);
         var archives = await CountAsync(source, $"pgmq.a_{database.Options.ContentQueue}", token);
         // Re-deliver completed ADVERT work. The throwing decorator proves the assessment/effects path
@@ -1534,7 +1540,6 @@ public partial class PathAssessmentIntegrationTests
             Id = messageId,
             Channel = channel,
             Text = "not exposed",
-            PayloadHash = new byte[32],
             SentAt = SystemClock.Instance.GetCurrentInstant(),
         };
         reception.Packet!.Content.ChatMessage = message;
@@ -2662,13 +2667,6 @@ public partial class PathAssessmentIntegrationTests
                     .Where(s => tails.Select(h => h.PathStepId).Contains(s.Id))
                     .Select(s => s.ParentStepId)
                     .Distinct()
-            );
-            Assert.All(steps, step =>
-                Assert.False(string.IsNullOrEmpty(step.CandidateCatalogueFingerprint))
-            );
-            Assert.Empty(Assert.Single(steps, s => s.Position == 0).CandidateNodeIds!);
-            Assert.All(steps.Where(s => s.Position > 0), step =>
-                Assert.Single(step.CandidateNodeIds!)
             );
         }
     }

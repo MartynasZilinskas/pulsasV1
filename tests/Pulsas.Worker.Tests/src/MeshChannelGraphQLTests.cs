@@ -9,7 +9,9 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using NodaTime;
 using Pulsas.Gateway.ApiService;
+using Pulsas.MeshCore.Packets;
 using Pulsas.PacketProcessing.Contracts.Chat;
+using Pulsas.PacketProcessing.Contracts.Paths;
 using Xunit;
 using static Pulsas.PacketProcessing.Contracts.Chat.IMeshChannelReadManager;
 using static Pulsas.PacketProcessing.Contracts.Paths.IReceptionReadManager;
@@ -29,6 +31,7 @@ public class MeshChannelGraphQLTests
         var schema = executor.Schema.ToString();
         Assert.Contains("meshChannelById(id: ID!): MeshChannelByIdResult", schema);
         Assert.Contains("meshChannelMessageById(id: ID!): MeshChannelMessageByIdResult", schema);
+        Assert.Contains("packetPayload: MeshPacketPayload!", schema);
         Assert.Contains(
             "messages(first: Int, after: Cursor): MeshChannelMessageConnection!",
             schema
@@ -125,8 +128,28 @@ public class MeshChannelGraphQLTests
         {
             Messages =
             [
-                new(first, channel, "first", null, olderAt, Guid.NewGuid(), olderAt, newestAt),
-                new(other, channel, "other", null, olderAt, Guid.NewGuid(), olderAt, olderAt),
+                new(
+                    first,
+                    channel,
+                    "first",
+                    null,
+                    olderAt,
+                    Guid.NewGuid(),
+                    Guid.NewGuid(),
+                    olderAt,
+                    newestAt
+                ),
+                new(
+                    other,
+                    channel,
+                    "other",
+                    null,
+                    olderAt,
+                    Guid.NewGuid(),
+                    Guid.NewGuid(),
+                    olderAt,
+                    olderAt
+                ),
             ],
             Receptions = [(first, newest, newestAt), (first, older, olderAt)],
         };
@@ -260,7 +283,20 @@ public class MeshChannelGraphQLTests
         var at = Instant.FromUnixTimeSeconds(100);
         var reads = new MeshChannelReads
         {
-            Messages = [new(id, Guid.NewGuid(), "message", null, at, Guid.NewGuid(), at, at)],
+            Messages =
+            [
+                new(
+                    id,
+                    Guid.NewGuid(),
+                    "message",
+                    null,
+                    at,
+                    Guid.NewGuid(),
+                    Guid.NewGuid(),
+                    at,
+                    at
+                ),
+            ],
             Receptions = [(id, reception, at)],
         };
         await using var app = Build(reads);
@@ -299,8 +335,87 @@ public class MeshChannelGraphQLTests
         );
     }
 
-    private static WebApplication Build(MeshChannelReads reads) =>
-        GatewayApplication.Build(new() { EnvironmentName = "Development" }, builder =>
+    [Fact]
+    public async Task Message_payload_can_be_traversed_to_exact_packet_receptions()
+    {
+        var id = Guid.NewGuid();
+        var payloadId = Guid.NewGuid();
+        var at = Instant.FromUnixTimeSeconds(100);
+        var packet = new PacketRow(
+            Guid.NewGuid(),
+            "short",
+            new byte[32],
+            PacketType.GroupText,
+            RouteType.Flood,
+            1,
+            ["11"],
+            0,
+            null,
+            PacketSignatureStatus.NotChecked,
+            null
+        );
+        var reads = new MeshChannelReads
+        {
+            Messages = [new(id, Guid.NewGuid(), "message", null, at, packet.Id, payloadId, at, at)],
+        };
+        var payloadReads = new ReceptionGraphQLTests.PayloadReads
+        {
+            Payload = new(payloadId, (short)PacketType.GroupText, 0, 1, 2, at, at, packet),
+        };
+        await using var app = Build(reads, payloadReads);
+        var executor = await app
+            .Services.GetRequiredService<IRequestExecutorProvider>()
+            .GetExecutorAsync();
+        using var result = await Execute(
+            executor,
+            """
+            query($id: ID!) {
+              meshChannelMessageById(id: $id) { ... on MeshChannelMessage {
+                packetPayload {
+                  id receptionCount
+                  packets(first: 1) { edges { node {
+                    id routeType pathHops { prefix }
+                    receptions(first: 1) { edges { node { observer { id } } } }
+                  } } }
+                }
+              } }
+            }
+            """,
+            new { id }
+        );
+        Assert.False(
+            result.RootElement.TryGetProperty("errors", out _),
+            result.RootElement.ToString()
+        );
+        var payload = result
+            .RootElement.GetProperty("data")
+            .GetProperty("meshChannelMessageById")
+            .GetProperty("packetPayload");
+        Assert.Equal(payloadId, payload.GetProperty("id").GetGuid());
+        Assert.Equal(2L, payload.GetProperty("receptionCount").GetInt64());
+        var variant = Assert
+            .Single(payload.GetProperty("packets").GetProperty("edges").EnumerateArray())
+            .GetProperty("node");
+        Assert.Equal(packet.Id, variant.GetProperty("id").GetGuid());
+        Assert.Equal("FLOOD", variant.GetProperty("routeType").GetString());
+        Assert.Equal(
+            "11",
+            Assert
+                .Single(variant.GetProperty("pathHops").EnumerateArray())
+                .GetProperty("prefix")
+                .GetString()
+        );
+        Assert.Equal(payloadId, Assert.Single(payloadReads.LookupIds));
+        Assert.Equal(
+            new IMeshPacketPayloadReadManager.ReceptionPage(packet.Id, true, 2, null),
+            Assert.Single(payloadReads.ReceptionPages)
+        );
+    }
+
+    private static WebApplication Build(
+        MeshChannelReads reads,
+        IMeshPacketPayloadReadManager? payloads = null
+    ) => GatewayApplication.Build(new() { EnvironmentName = "Development" }, builder =>
         {
             builder.Configuration.Sources.Clear();
             builder.Configuration.AddInMemoryCollection(
@@ -311,6 +426,10 @@ public class MeshChannelGraphQLTests
                 }
             );
             builder.Services.AddSingleton<IMeshChannelReadManager>(reads);
+            if (payloads is not null)
+            {
+                builder.Services.AddSingleton(payloads);
+            }
         });
 
     private static async Task<JsonDocument> Execute(

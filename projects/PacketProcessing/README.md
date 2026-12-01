@@ -34,14 +34,15 @@ depends on the contracts, while Persistence owns the EF model and provider mappi
 ## Reception path assessment
 
 `Contracts/Paths` owns `IPathAssessmentManager` and immutable assessment records.
-`Core/Paths/PathAssessmentManager` owns prefix matching,
-catalogue-cache validity, directed neighbour support, reasons, confidence and selection,
+`Core/Paths/PathAssessmentManager` owns prefix matching, directed neighbour
+support, reasons, confidence and selection,
 as well as unsupported-path and evidence-admission policy.
 
 The manager uses `Persistence/TrackingDbContext` directly through EF Core for shared
-trie/cache rows, neighbour observations and immutable JSONB reception snapshots.
+trie rows, neighbour observations and immutable JSONB reception snapshots.
 Supported paths with hops read the catalogue and eligible independent observations
-in one statement, then index resolved observations by directed endpoints. Unsupported
+in one statement, memoize prefix matches for that assessment, and index resolved
+observations by directed endpoints. Unsupported
 and empty paths skip that read. There is no additional store/repository layer.
 Worker supplies the existing context and transaction, retaining grouped ordering,
 rollback, retries and archival.

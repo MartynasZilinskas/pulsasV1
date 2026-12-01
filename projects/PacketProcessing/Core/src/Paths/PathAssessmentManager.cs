@@ -1,6 +1,4 @@
 using System.Collections.Immutable;
-using System.Security.Cryptography;
-using System.Text;
 using System.Text.Json;
 using Funcky;
 using Funcky.Monads;
@@ -216,7 +214,7 @@ public class PathAssessmentManager(TrackingDbContext database, IClock clock)
                 Convert.ToHexStringLower(frame.Path.AsSpan(i * frame.PathWidth, frame.PathWidth))
             )
             .ToImmutableArray();
-        var steps = await AttachPathAsync(packet, frame, prefixes, cancellationToken);
+        await AttachPathAsync(packet, frame, prefixes, cancellationToken);
         var matches = new Dictionary<string, CatalogueNode[]>(StringComparer.Ordinal);
         CatalogueNode[] Candidates(string prefix)
         {
@@ -231,7 +229,7 @@ public class PathAssessmentManager(TrackingDbContext database, IClock clock)
             return result;
         }
 
-        var sets = MatchPathCandidates(steps, prefixes, knowledge.Nodes, Candidates);
+        var sets = prefixes.Select(Candidates).ToArray();
         var edges = IndexDirectedObservations(knowledge.Observations, Candidates);
         var observer = packet.HasRecordedAssociation
             ? Option.Some(packet.ObserverKey)
@@ -244,35 +242,6 @@ public class PathAssessmentManager(TrackingDbContext database, IClock clock)
             ),
         ];
         return hops;
-    }
-
-    private static CatalogueNode[][] MatchPathCandidates(
-        ImmutableArray<PathStep> steps,
-        ImmutableArray<string> prefixes,
-        ImmutableArray<CatalogueNode> nodes,
-        Func<string, CatalogueNode[]> candidates
-    )
-    {
-        var fingerprint = Fingerprint(nodes);
-        var nodesById = nodes.ToDictionary(n => n.Id);
-        var sets = steps
-            .Select(
-                (step, position) =>
-                    step.CandidateCatalogueFingerprint == fingerprint
-                    && step.CandidateNodeIds is { } ids
-                        ? ids.Select(id => nodesById[id]).ToArray()
-                        : Refresh(step, prefixes[position], fingerprint)
-            )
-            .ToArray();
-        return sets;
-
-        CatalogueNode[] Refresh(PathStep step, string prefix, string currentFingerprint)
-        {
-            var current = candidates(prefix);
-            step.CandidateCatalogueFingerprint = currentFingerprint;
-            step.CandidateNodeIds = [.. current.Select(n => n.Id)];
-            return current;
-        }
     }
 
     private static ILookup<(string From, string To), DirectedObservation> IndexDirectedObservations(
@@ -298,20 +267,6 @@ public class PathAssessmentManager(TrackingDbContext database, IClock clock)
         : hops.All(h => h.Outcome == PathHopOutcome.Resolved) ? PathAssessmentStatus.Resolved
         : hops.Any(h => h.Outcome == PathHopOutcome.Resolved) ? PathAssessmentStatus.Partial
         : PathAssessmentStatus.Unresolved;
-
-    private static string Fingerprint(ImmutableArray<CatalogueNode> nodes) =>
-        Convert.ToHexStringLower(
-            SHA256.HashData(
-                Encoding.UTF8.GetBytes(
-                    string.Join(
-                        ";",
-                        nodes
-                            .OrderBy(n => n.Key, StringComparer.Ordinal)
-                            .Select(n => $"{n.Id}:{n.Key}")
-                    )
-                )
-            )
-        );
 
     private async Task<AssessmentKnowledge> LoadKnowledgeAsync(
         Guid contentId,
@@ -376,7 +331,7 @@ public class PathAssessmentManager(TrackingDbContext database, IClock clock)
         );
     }
 
-    private async Task<ImmutableArray<PathStep>> AttachPathAsync(
+    private async Task AttachPathAsync(
         ReceptionPacket packet,
         MeshCorePacket frame,
         ImmutableArray<string> prefixes,
@@ -389,7 +344,6 @@ public class PathAssessmentManager(TrackingDbContext database, IClock clock)
         var existing = await database
             .PathHops.Where(h => h.PacketId == packet.PacketId)
             .ToListAsync(cancellationToken);
-        var path = ImmutableArray.CreateBuilder<PathStep>(prefixes.Length);
         Guid? parent = null;
         for (short position = 0; position < prefixes.Length; position++)
         {
@@ -425,7 +379,6 @@ public class PathAssessmentManager(TrackingDbContext database, IClock clock)
                     }
                 );
             }
-            path.Add(step);
             parent = step.Id;
         }
         var stored = await database.MeshPackets.SingleAsync(
@@ -433,7 +386,6 @@ public class PathAssessmentManager(TrackingDbContext database, IClock clock)
             cancellationToken
         );
         stored.LastPathStepId = parent;
-        return path.ToImmutable();
     }
 
     private async Task StageObservationAsync(

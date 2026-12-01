@@ -16,6 +16,9 @@ public class MeshChannelMessage(IMeshChannelReadManager.MessageRow row)
     public Guid FirstPacketId => row.FirstPacketId;
 
     [GraphQLIgnore]
+    public Guid PacketPayloadId => row.PacketPayloadId;
+
+    [GraphQLIgnore]
     public Guid ChannelId => row.ChannelId;
     public Instant FirstArrivedAt => row.FirstArrivedAt;
     public Instant LastArrivedAt => row.LastArrivedAt;

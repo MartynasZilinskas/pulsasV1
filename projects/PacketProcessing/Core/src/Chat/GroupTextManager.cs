@@ -1,4 +1,3 @@
-using System.Buffers.Binary;
 using System.Collections.Immutable;
 using System.Security.Cryptography;
 using System.Text;
@@ -106,48 +105,15 @@ public class GroupTextManager(
             return Either<ProcessGroupTextError, Unit>.Left(ProcessGroupTextError.MissingChannel);
         }
 
-        var hashInput = new byte[4 + Encoding.UTF8.GetByteCount(text.Text)];
-        BinaryPrimitives.WriteUInt32LittleEndian(hashInput, text.Timestamp);
-        Encoding.UTF8.GetBytes(text.Text, hashInput.AsSpan(4));
-        var canonicalHash = SHA256.HashData(hashInput);
-        CryptographicOperations.ZeroMemory(hashInput);
-
-        var existing = await database.ChatMessages.SingleOrDefaultAsync(
-            message => message.ChannelId == channelRow.Id && message.PayloadHash == canonicalHash,
-            cancellationToken
-        );
-        var messageId = existing?.Id ?? GuidV7.Create(clock);
-        if (existing is null)
+        packet.Content.ChatMessage = new ChatMessage
         {
-            database.ChatMessages.Add(
-                new ChatMessage
-                {
-                    Id = messageId,
-                    ChannelId = channelRow.Id,
-                    Channel = channelRow,
-                    PayloadHash = canonicalHash,
-                    ClaimedSenderName = null,
-                    Text = text.Text,
-                    SentAt = Instant.FromUnixTimeSeconds(text.Timestamp),
-                }
-            );
-        }
-
-        packet.Content.ChatMessageId = messageId;
+            Id = GuidV7.Create(clock),
+            Channel = channelRow,
+            Text = text.Text,
+            SentAt = Instant.FromUnixTimeSeconds(text.Timestamp),
+        };
         packet.Content.GroupTextNoMatchRevision = null;
-        try
-        {
-            await database.SaveChangesAsync(cancellationToken);
-        }
-        catch (DbUpdateException exception)
-            when (PostgresWriteErrors.PublicUniqueViolation(exception)
-                    is ("chat_messages", "IX_chat_messages_ChannelId_PayloadHash")
-            )
-        {
-            return Either<ProcessGroupTextError, Unit>.Left(
-                ProcessGroupTextError.ConcurrentCreation
-            );
-        }
+        await database.SaveChangesAsync(cancellationToken);
         return Unit.Value;
     }
 

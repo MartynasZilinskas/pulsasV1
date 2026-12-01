@@ -129,14 +129,14 @@ Assessment interfaces and immutable input/output records live in
 `PacketProcessing/Contracts/Paths`; the business implementation lives in
 `PacketProcessing/Core/Paths/PathAssessmentManager`. The manager uses
 `TrackingDbContext` directly through EF Core, without another store/repository layer.
-EF queries, trie/cache updates, evidence deduplication and snapshot serialization
-use the delivery context. The Core manager owns matching, cache validity, evidence
+EF queries, trie updates, evidence deduplication and snapshot serialization
+use the delivery context. The Core manager owns matching, evidence
 eligibility, confidence, reasons, selection and assessment status.
 
 Ordinary flood histories share trie steps by content, parent, exact width and prefix.
-Steps cache complete matching repeater IDs against a fingerprint of the captured
-eligible catalogue; a changed catalogue invalidates matching for subsequent work.
-Confidence and observer-context decisions are never cached on these shared steps.
+Candidate matching uses the captured eligible catalogue and is memoized by prefix
+only within an assessment. Legacy cache columns are kept for older Workers but
+are neither read nor written by the current one.
 Widths 1–3, leading zeros, repetitions, and separate ancestry remain distinct.
 
 Policy `neighbours-reception-v1` uses Weak prefix matches. One qualifying directed
@@ -197,18 +197,27 @@ channel identities and publication flags are. Removed entries become inactive an
 non-public, preserving history. One authoritative configuration snapshot per shared
 database is required.
 
-Chat message `PayloadHash` is SHA-256 over the four-byte little-endian message
-timestamp followed by exact decoded UTF-8 text. Together with channel identity it
-deduplicates attempt/path variants. Packet/content wire hashes remain unchanged.
+Each successfully decoded GroupText wire payload links to its own chat message.
+Relay path changes keep the same payload and message; different encoded bytes
+(including a changed timestamp or retry attempt) produce a separate message.
+`packet_contents.ChatMessageId` is unique when set. Packet/content wire hashes
+remain unchanged.
 Full text, including any claimed sender prefix, is preserved; `ClaimedSenderName`
 remains null and no authenticated sender/node association is inferred. `SentAt` is
 the untrusted message timestamp, not a hearing time.
 
 Unknown keys, malformed/unsupported text, and multiple successful channel matches
 are opaque successful no-ops with original evidence retained. Existing links are
-idempotent and never silently reassigned. Exact message-creation conflicts return
-to delivery for bounded retry; unexpected exceptions and cancellation propagate.
+idempotent and never silently reassigned. Same-payload write races use the existing
+content row version and delivery retry; unexpected exceptions and cancellation propagate.
 There is no automatic replay after configuration changes or GraphQL publication.
+
+For `LinkChatMessagesToSinglePayloads`, stop old Worker writers before migrating and
+start the matched Worker and Gateway afterward. The migration splits existing shared
+message links, keeping the old ID on the earliest retained payload (lowest payload ID
+if none has receptions). It does not remove unlinked messages, packets, or receptions.
+It cannot recover links already discarded by `StorePacketContentResults`. Downgrading
+would merge distinct messages and is not supported; take a backup before applying.
 
 ## Cached node geography
 

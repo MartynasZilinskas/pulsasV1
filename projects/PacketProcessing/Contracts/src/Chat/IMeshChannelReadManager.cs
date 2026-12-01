@@ -42,6 +42,7 @@ public interface IMeshChannelReadManager
         string? ClaimedSenderName,
         Instant SentAt,
         Guid FirstPacketId,
+        Guid PacketPayloadId,
         Instant FirstArrivedAt,
         Instant LastArrivedAt
     );

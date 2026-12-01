@@ -4,8 +4,9 @@
 
 `Mesh_channels_read_real_projected_messages_and_direct_receptions` also covers
 active public channel reads, inactive/private lookups, encrypted
-GroupText ingestion and projection, required first-packet evidence, and direct
-reception counts/paging. It uses the same disposable database setup below.
+GroupText ingestion and projection, traversal from the message's single payload
+to packets and receptions, and direct reception counts/paging. It uses the same
+disposable database setup below.
 Add `PULSAS_CHANNEL_WEB_SMOKE=1` to run its opt-in real browser → Vite → Gateway
 smoke path on loopback port 5182; this requires the existing Web dependencies and
 Chromium. The test starts/stops those task-owned listeners and drops its UUID-named
@@ -30,7 +31,7 @@ disposable database. It applies the migrations to an empty database and reads a
 captured CONTROL frame through Gateway before and after production content work.
 The other content-cutover cases cover real enqueue success and failure at the
 MQTT callback, ADVERT verdict reuse and quarantine rollback, shallow/opaque
-payload reads, and shared chat evidence across channel key changes and removal.
+payload reads, and per-payload chat evidence across channel key changes and removal.
 The queue-history cases exercise the three retention limits under concurrent
 completion and verify archive ordering when workers finish out of start order.
 The broker-backed Worker executable test below separately checks MQTT transport
@@ -324,8 +325,14 @@ whitespace-only region IDs, ignored missing/malformed/mismatched `origin_id`,
 100 ns timestamp distinctions, duplicate logs, canonical chat links, queue
 archives and empty pending/quarantine queues. Worker logs must not contain raw
 packet bytes or chat text. The test terminates its own Worker, drops only its
-database and removes its ignored `.tmp/` scratch directory. This teardown does
-not qualify graceful restart recovery or production deployment.
+database and removes its ignored `.tmp/` scratch directory.
+
+Set `PULSAS_PREVIOUS_WORKER_DLL` to the built `debcc3d` Worker DLL to add the
+mixed-version case. It applies the additive migrations while the old Worker is
+running, starts the Production replacement, and
+checks probe behavior, dual capture, deduplication, and continued capture after
+SIGTERM of the old Worker. This qualifies the two executables with the same
+decoder and channel catalogue on disposable services, not a Kubernetes deployment.
 
 For example, with the disposable services' actual published ports:
 

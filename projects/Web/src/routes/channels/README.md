@@ -8,22 +8,22 @@ subscriptions.
 ## GraphQL boundary
 
 - `meshChannels`, `meshChannelById`, and `meshChannelMessageById` expose
-  `MeshChannel` and `MeshChannelMessage`. Channel visibility requires `Public`,
-  independently of `Active`. Private channel names and keys are not exposed.
+  `MeshChannel` and `MeshChannelMessage`. Channel visibility requires `Public`
+  and `Active`. Private channel names and keys are not exposed.
 - History is newest-first by first retained server arrival, with ID tie-breakers;
   the view presents it chronologically and automatically loads older pages while
   preserving the reading position. `sentAt` remains a separate sender clock.
-- Evidence follows message → directly linked receptions → packet. The reception
-  connection supplies exact `totalCount`; loaded pages never imply packet-variant
+- A message represents one encoded `packetPayload`, which has packets and their
+  receptions. The Channels UI reads the direct message reception connection. It
+  supplies exact `totalCount`; loaded pages never imply packet-variant
   or distinct-observer totals. Packet groups describe loaded receptions only.
-- `firstPacket` is required and is the directly linked packet with the earliest
-  retained reception. Shared-payload siblings do not expand message evidence.
+- `firstPacket` is required and is the packet with the earliest retained reception
+  for that payload.
 - Connections default to 20 items, cap at 100, and use opaque parent-scoped
   cursors. Empty public channels remain distinguishable from missing/private ones.
 
-The existing payload-browser `GroupTextPayload.chatMessage` backlink retains its
-Public **and Active** visibility join, intentionally unchanged. Its target is now
-`MeshChannelMessage`; this exception does not constrain the new channel queries.
+The existing payload-browser `GroupTextPayload.chatMessage` backlink to
+`MeshChannelMessage` also requires the channel to be public and active.
 
 An empty packet path differs from an unavailable path. Path prefixes and claimed
 sender names are not verified node identities. Stored-message lifecycle cleanup

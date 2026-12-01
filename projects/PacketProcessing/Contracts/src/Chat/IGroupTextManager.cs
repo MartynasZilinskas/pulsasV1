@@ -11,7 +11,6 @@ public interface IGroupTextManager
     {
         ReceptionPacketNotFound,
         MissingChannel,
-        ConcurrentCreation,
     }
 
     // Caller owns rollback on Left and commits projection together with queue completion.

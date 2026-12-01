@@ -28,7 +28,7 @@ public partial class AdvertIntegrationTestsDelivery
         );
 
     [GeographyFact]
-    public async Task Queue_projects_group_text_and_canonicalizes_attempts_and_paths()
+    public async Task Queue_projects_one_group_text_message_per_wire_payload()
     {
         var configuration = HashtagConfiguration();
         var channel = Assert.Single(configuration.Channels);
@@ -60,7 +60,7 @@ public partial class AdvertIntegrationTestsDelivery
             {
                 var ids = scenario.Receptions;
                 var timestamps = new[] { 1u, 1u, 2u, 1u };
-                var attempts = new byte[] { 0, 3, 1, 2 };
+                var attempts = new byte[] { 0, 3, 0, 0 };
                 for (var index = 0; index < ids.Length; index++)
                 {
                     var payload = Assert.IsType<byte[]>(
@@ -70,7 +70,12 @@ public partial class AdvertIntegrationTestsDelivery
                     );
                     var raw = Convert.ToHexStringLower(
                         PacketCodec.Encode(
-                            PacketCodec.Create(RouteType.Flood, PacketType.GroupText, payload)
+                            PacketCodec.Create(
+                                RouteType.Flood,
+                                PacketType.GroupText,
+                                payload,
+                                path: index == 3 ? [0x11] : []
+                            )
                         )
                     );
                     await scenario.ReceiveAsync(
@@ -121,17 +126,18 @@ public partial class AdvertIntegrationTestsDelivery
                 var messages = await check
                     .ChatMessages.Where(row => row.ChannelId == channelId)
                     .ToListAsync();
-                Assert.Equal(2, messages.Count);
+                Assert.Equal(3, messages.Count);
                 Assert.All(messages, message =>
                 {
                     Assert.Equal(text, message.Text);
                     Assert.Null(message.ClaimedSenderName);
                 });
                 Assert.Equal(
-                    Instant.FromUnixTimeSeconds(1),
-                    messages
-                        .Single(message => message.SentAt == Instant.FromUnixTimeSeconds(1))
-                        .SentAt
+                    2,
+                    messages.Count(message => message.SentAt == Instant.FromUnixTimeSeconds(1))
+                );
+                Assert.Single(messages, message =>
+                    message.SentAt == Instant.FromUnixTimeSeconds(2)
                 );
                 var receptions = await check
                     .MeshPacketReceptions.Where(row => ids.Contains(row.Id))
@@ -144,17 +150,11 @@ public partial class AdvertIntegrationTestsDelivery
                     Assert.NotNull(reception.Packet!.Content.ChatMessageId)
                 );
                 Assert.Equal(
-                    messages.Single(message => message.SentAt == Instant.FromUnixTimeSeconds(1)).Id,
-                    receptions[0].Packet!.Content.ChatMessageId
+                    3,
+                    receptions.Select(row => row.Packet!.Content.ChatMessageId).Distinct().Count()
                 );
-                Assert.Equal(
-                    receptions[0].Packet!.Content.ChatMessageId,
-                    receptions[1].Packet!.Content.ChatMessageId
-                );
-                Assert.NotEqual(
-                    receptions[0].Packet!.Content.ChatMessageId,
-                    receptions[2].Packet!.Content.ChatMessageId
-                );
+                Assert.NotEqual(receptions[0].PacketId, receptions[3].PacketId);
+                Assert.Equal(receptions[0].Packet!.ContentId, receptions[3].Packet!.ContentId);
                 Assert.Equal(
                     receptions[0].Packet!.Content.ChatMessageId,
                     receptions[3].Packet!.Content.ChatMessageId

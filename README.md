@@ -4,7 +4,7 @@ Incremental migration of Pulsas. Includes a MeshCore codec library, local
 infrastructure, Worker/Gateway foundations, and an observer traffic generator.
 Local Aspire runs build a [PostGIS + PGMQ image](projects/AppHost/containers/postgres/README.md);
 deployment will use the provider's image. PGMQ transaction/ordering tests are
-opt-in. Development Worker durably queues MQTT reports, persists packet/content/reception
+opt-in. The Worker durably queues MQTT reports, persists packet/content/reception
 evidence, and processes verified ADVERT metadata and configured GroupText chat through grouped content work. Aspire applies the persistence schema
 through the `database-setup` resource; PostGIS maintains cached node-region
 assignments. Grouped content work records point-in-time path assessments per
@@ -471,7 +471,7 @@ Dummy MQTT consumer subscribed to meshcore/VNO/+/status and meshcore/VNO/+/packe
 Dummy MQTT received meshcore/VNO/<observer>/packets: ... bytes, QoS AtLeastOnce, retained False
 ```
 
-The Development-only MQTT callback acknowledges packet reports after durable
+The MQTT callback acknowledges packet reports after durable
 acceptance into PGMQ `ingestion`. An ingestion consumer validates observer/topic
 consistency and stores deduplicated packets/content plus a distinct reception for
 each accepted report. In the same transaction it enqueues `packet_content` work
@@ -479,7 +479,13 @@ and archives ingestion. Content work groups by type, payload version and full
 payload hash; stored content results, derived writes and work completion commit together.
 Status messages remain receipt-only; observer claims are not authenticated.
 Invalid reports and exhausted retries go to `ingestion_quarantine` with their
-original envelopes and reasons. Malformed packets remain reception evidence;
+original envelopes and reasons. Genuine processing failures count against the
+retry limit. A failed content handoff, quarantine write, or archive rolls back
+the claim and all writes. The next delivery recomputes the result without
+spending an attempt on the outage.
+Classified write conflicts are retried once under the same claim. If they recur,
+the entire claim rolls back without spending an attempt.
+Malformed packets remain reception evidence;
 unknown content remains opaque. Verified ADVERTs upsert
 nodes by public key with strictly newer signed timestamps; duplicates/equal timestamps
 do not churn metadata. See the persistence README for omission/reset and clock rules.
@@ -505,11 +511,13 @@ that history to the newest 5,000 entries per source archive or 500 terminal fail
 in quarantine by default. Quarantine is diagnostic history, not a replay queue.
 It requests QoS 1, retries connection/subscription failures every five seconds,
 and resubscribes after disconnects. Messages sent while disconnected can be lost;
-QoS 1 can deliver duplicates. Worker `/health` is unhealthy until subscribed.
+QoS 1 can deliver duplicates. An enqueue failure logs a warning without report
+data and leaves the MQTT packet unacknowledged. Worker `/ready` is unhealthy until subscribed.
 
 Aspire supplies `DummyMqtt__Endpoint`. For standalone development it defaults to
 `ws://localhost:9001/mqtt`; `DummyMqtt__Region` defaults to `VNO`. If you change the
-generator region, set the Worker region to match. No consumer runs in Production.
+generator region, set the Worker region to match. Delivery is disabled in Production
+unless explicitly enabled as described below.
 Standalone Worker also requires `ConnectionStrings:pulsas` for the migrated database;
 Aspire injects it and waits for migrations before starting Worker.
 `ReportDelivery` configures attempts, retry and poll delays, content concurrency,
@@ -520,6 +528,7 @@ them. Tests explicitly inject isolated queues. No per-node ADVERT queue is used.
 Before consumers start, Worker atomically reconciles configured channels. Removed
 channels become inactive and non-public; historical messages and links remain.
 Workers sharing the database must use the same authoritative startup configuration.
+Roll out channel/key configuration changes separately from overlapping Worker versions.
 Channel keys remain in memory and are never persisted. Configuration changes do not
 automatically replay archived content or reassign existing message links.
 No channels are enabled by default: select a channel configuration through
@@ -532,10 +541,44 @@ sender timestamps; evidence exposes direct receptions and their exact total.
 The existing payload-browser backlink still requires Public and Active.
 Stored-message lifecycle cleanup remains deferred.
 
-For the pre-release content migration, stop Worker and Gateway and apply the
-migration before starting the matching versions together. Use one authoritative
-configuration across Workers; stop all old-configuration consumers before reconciling
-changed channel keys. There is no historical backfill or legacy payload read.
+### Rolling Worker upgrades
+
+Run one Worker replica normally and keep the API at one replica. Each Worker
+independently subscribes to MQTT and consumes both PGMQ queues. Configure the
+Deployment with `RollingUpdate`,
+`maxSurge: 1`, and `maxUnavailable: 0`. In Production opt in using
+`ReportDelivery__Enabled=true`, configure the real `DummyMqtt__Endpoint`, region and
+database, and bind the HTTP listener for pod probes. Use `/ready` for readiness
+(MQTT subscription, PostgreSQL queue access and applied migrations), `/alive`
+for liveness, and give the process time to handle SIGTERM. Do not send live
+traffic to the probe endpoints or expose them through a public ingress.
+
+Apply additive migrations once before starting the new pods, using DatabaseSetup.
+Keep both versions' queue names, envelopes, grouping keys and database reads/writes
+compatible. Do not drop columns or retire formats until no running or rollback
+version needs them. Path candidates are recomputed from each assessment's knowledge;
+the legacy cache columns remain in PostgreSQL for older Workers.
+Both pods can receive a copy of the same report; existing
+reception identity deduplicates matching reports with frame bytes while distinct
+receptions stay separate. Captures without usable bytes may retain both copies.
+Ordering and exact path resolution can differ, but a queue claim and its writes
+still commit together. With no broker buffering, overlap reduces planned gaps; it
+cannot recover messages sent while neither pod can receive and durably enqueue.
+
+**Do not treat direct overlap from `debcc3d` as qualified for contention safety.**
+The two executables passed a local handoff with the same decoder, channel
+configuration and keys, but the old Worker can quarantine valid work if it loses
+a write race at its attempt limit. PGMQ grouped-head claims are not a lock on the
+whole content group: a lower-ID message can commit after a higher-ID claim.
+
+This rollout assumes no intermediate build with deferred-delivery persistence
+was deployed. If one was, drain pending deferred dispositions with that build
+before switching; this Worker does not read them.
+
+Do not treat the earlier `StorePacketContentResults` migration as rolling-compatible
+with builds that still read its removed columns. That pre-release cutover requires
+matching Worker and Gateway versions and has no historical backfill or legacy read.
+
 Captured frames can be read immediately; payload interpretation remains null until
 the Worker commits a stored result. If cutover fails, stop the affected services,
 retain captured work and queues, and fix forward rather than restoring wire decoding.

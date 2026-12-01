@@ -46,12 +46,9 @@ public class PersistenceModelTests
         var ownership = Assert.Single(assessment.GetForeignKeys());
         Assert.Equal(typeof(MeshPacketReception), ownership.PrincipalEntityType.ClrType);
         Assert.Equal(DeleteBehavior.Restrict, ownership.DeleteBehavior);
-        Assert.Equal(
-            "uuid[]",
-            db.Model.FindEntityType(typeof(PathStep))!
-                .FindProperty(nameof(PathStep.CandidateNodeIds))!
-                .GetColumnType()
-        );
+        var path = db.Model.FindEntityType(typeof(PathStep))!;
+        Assert.Null(path.FindProperty("CandidateNodeIds"));
+        Assert.Null(path.FindProperty("CandidateCatalogueFingerprint"));
     }
 
     [Fact]
@@ -137,6 +134,8 @@ public class PersistenceModelTests
             foreignKey => foreignKey.PrincipalEntityType.ClrType == typeof(ChatMessage)
         );
         Assert.Equal(typeof(StoredPacketContent), link.DeclaringEntityType.ClrType);
+        Assert.True(link.IsUnique);
+        Assert.False(link.IsRequired);
         Assert.Equal(
             nameof(StoredPacketContent.ChatMessageId),
             Assert.Single(link.Properties).Name
@@ -371,12 +370,18 @@ public class PersistenceModelTests
         Assert.DoesNotContain("\"Key\"", sql);
         Assert.DoesNotContain("scope_key_source", sql);
         Assert.DoesNotContain("\"KeySource\"", sql);
-        Assert.All(db.Model.GetEntityTypes().SelectMany(e => e.GetProperties()), p =>
-            Assert.False(
-                p.IsShadowProperty(),
-                $"Unexpected shadow property: {p.DeclaringType.Name}.{p.Name}"
-            )
-        );
+        Assert.DoesNotContain("xmin", sql);
+        var shadow = db
+            .Model.GetEntityTypes()
+            .SelectMany(e => e.GetProperties())
+            .Where(p => p.IsShadowProperty())
+            .ToArray();
+        var version = Assert.Single(shadow);
+        Assert.Equal(typeof(StoredPacketContent), version.DeclaringType.ClrType);
+        Assert.Equal("Version", version.Name);
+        Assert.Equal("xmin", version.GetColumnName());
+        Assert.Equal(typeof(uint), version.ClrType);
+        Assert.True(version.IsConcurrencyToken);
     }
 
     [Fact]

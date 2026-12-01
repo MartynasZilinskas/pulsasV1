@@ -71,12 +71,13 @@ error. Unknown fields within the owned sections are rejected.
 
 `ReportDelivery:ContentConcurrency` defaults to **4** and must be positive.
 Set `ReportDelivery__ContentConcurrency=8` to run eight content-processing tasks
-inside the single Worker process. MQTT still uses one connection, and report
-ingestion still has one ordered consumer. Each content task obtains its own DI
-scope and database transaction; PGMQ grouped-head locking keeps matching content
-sequential while different contents can proceed concurrently. The count is a
-limit, not a guaranteed throughput increase; database connections and contention
-also constrain useful parallelism. Restart Worker to apply changes.
+per Worker process. Each instance uses one MQTT connection and one ingestion
+consumer. Each content task obtains its own DI scope and database transaction.
+PGMQ grouped-head claims reduce same-content contention, but cannot serialize
+work whose producers commit out of order. The count is a limit, not a guaranteed
+throughput increase; database connections and contention also constrain useful
+parallelism. Restart Worker to apply changes. See [rolling Worker upgrades](../README.md#rolling-worker-upgrades)
+for Production enablement and overlap settings.
 
 Worker reconciles channel identities and visibility atomically before queue consumers
 start. Configured channels are active; removed channels become inactive and

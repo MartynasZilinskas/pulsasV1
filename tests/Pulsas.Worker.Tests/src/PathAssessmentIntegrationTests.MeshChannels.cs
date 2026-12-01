@@ -73,7 +73,6 @@ public partial class PathAssessmentIntegrationTests
                     Id = orphanId,
                     ChannelId = channelId,
                     Text = "orphan excluded from reads",
-                    PayloadHash = new byte[32],
                     SentAt = Instant.FromUnixTimeSeconds(300),
                 }
             );
@@ -353,6 +352,42 @@ public partial class PathAssessmentIntegrationTests
                 .GetBoolean()
         );
         var messageId = message.GetProperty("id").GetGuid();
+        var traversal = await PostChannelQueryAsync(
+            client,
+            """
+            query($id: ID!) {
+              meshChannelMessageById(id: $id) { ... on MeshChannelMessage {
+                packetPayload {
+                  id packetCount receptionCount firstPacket { id }
+                  packets(first: 1) { edges { node {
+                    routeType pathHops { prefix }
+                    receptions(first: 1) { edges { node { observer { id } } } }
+                  } } }
+                }
+              } }
+            }
+            """,
+            new { id = messageId },
+            token
+        );
+        var sharedPayload = traversal
+            .GetProperty("meshChannelMessageById")
+            .GetProperty("packetPayload");
+        Assert.Equal(newestRow.PacketPayloadId, sharedPayload.GetProperty("id").GetGuid());
+        Assert.Equal(2L, sharedPayload.GetProperty("packetCount").GetInt64());
+        Assert.Equal(3L, sharedPayload.GetProperty("receptionCount").GetInt64());
+        Assert.Equal(
+            firstPacket,
+            sharedPayload.GetProperty("firstPacket").GetProperty("id").GetGuid()
+        );
+        var variant = Assert
+            .Single(sharedPayload.GetProperty("packets").GetProperty("edges").EnumerateArray())
+            .GetProperty("node");
+        Assert.Equal("FLOOD", variant.GetProperty("routeType").GetString());
+        var reception = Assert
+            .Single(variant.GetProperty("receptions").GetProperty("edges").EnumerateArray())
+            .GetProperty("node");
+        Assert.NotEqual(Guid.Empty, reception.GetProperty("observer").GetProperty("id").GetGuid());
         Assert.Empty(
             await new MeshChannelReadManager(database).ReadPublicMessagesByIdAsync(
                 [orphanId],

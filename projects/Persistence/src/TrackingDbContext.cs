@@ -144,6 +144,7 @@ public class TrackingDbContext(DbContextOptions<TrackingDbContext> options) : Db
             );
         });
         content.HasKey(x => x.Id);
+        content.Property<uint>("Version").IsRowVersion();
         content.Property(x => x.Id).ValueGeneratedNever();
         content.Property(x => x.Type).HasConversion<short>().HasColumnType("smallint");
         content
@@ -160,8 +161,8 @@ public class TrackingDbContext(DbContextOptions<TrackingDbContext> options) : Db
             .HasColumnType("json");
         content
             .HasOne(x => x.ChatMessage)
-            .WithMany()
-            .HasForeignKey(x => x.ChatMessageId)
+            .WithOne()
+            .HasForeignKey<StoredPacketContent>(x => x.ChatMessageId)
             .OnDelete(DeleteBehavior.Restrict);
         content
             .HasIndex(x => new
@@ -249,15 +250,9 @@ public class TrackingDbContext(DbContextOptions<TrackingDbContext> options) : Db
         channel.HasIndex(x => x.Name).IsUnique().HasFilter("\"Kind\" = 'hashtag'");
         channel.HasIndex(x => x.ConfigurationId).IsUnique().HasFilter("\"Kind\" = 'explicit_key'");
         var message = model.Entity<Chat.ChatMessage>();
-        message.ToTable("chat_messages", table =>
-            table.HasCheckConstraint(
-                "ck_message_payload_hash",
-                "octet_length(\"PayloadHash\") = 32"
-            )
-        );
+        message.ToTable("chat_messages");
         message.HasKey(x => x.Id);
         message.Property(x => x.Id).ValueGeneratedNever();
-        message.HasIndex(x => new { x.ChannelId, x.PayloadHash }).IsUnique();
         message
             .HasOne(x => x.Channel)
             .WithMany()

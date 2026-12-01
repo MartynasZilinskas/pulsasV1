@@ -496,8 +496,8 @@ public partial class AdvertIntegrationTestsDelivery : IAsyncLifetime
             Assert.True
         );
         Assert.Equal("ux_receptions_identity", Assert.Single(race.Constraints));
-        Assert.True(await Process(ReportQueues.Ingestion, logger: logger));
-        Assert.False(await Process(ReportQueues.Ingestion));
+        // The losing claim rereads the winner and archives its duplicate before returning.
+        Assert.False(await Process(ReportQueues.Ingestion, logger: logger));
         await using var check = new DeliveryDatabaseFactory().CreateDbContext();
         Assert.Equal(
             2,

@@ -1,3 +1,4 @@
+using Microsoft.AspNetCore.Diagnostics.HealthChecks;
 using Microsoft.EntityFrameworkCore;
 using NodaTime;
 using Pulsas.Configuration;
@@ -24,7 +25,10 @@ builder.Configuration.AddCommandLine(args);
 builder.Services.AddSingleton(PacketConfiguration.Read(builder.Configuration));
 builder.AddServiceDefaults();
 
-if (builder.Environment.IsDevelopment())
+var deliveryEnabled =
+    builder.Environment.IsDevelopment()
+    || builder.Configuration.GetValue<bool>("ReportDelivery:Enabled");
+if (deliveryEnabled)
 {
     var connectionString = builder.Configuration.GetConnectionString("pulsas")
         ?? throw new InvalidOperationException("ConnectionStrings:pulsas is required.");
@@ -98,9 +102,26 @@ if (builder.Environment.IsDevelopment())
         .ValidateOnStart();
     builder.Services.AddSingleton<DummyMqttConsumer>();
     builder.Services.AddHostedService(provider => provider.GetRequiredService<DummyMqttConsumer>());
-    builder.Services.AddHealthChecks().AddCheck<DummyMqttConsumer>("dummy-mqtt");
+    builder
+        .Services.AddHealthChecks()
+        .AddCheck<DummyMqttConsumer>("dummy-mqtt", tags: ["ready"])
+        .AddCheck<ReportQueueReadiness>("report-queues", tags: ["ready"]);
 }
 
 var app = builder.Build();
 app.MapDefaultEndpoints();
+if (deliveryEnabled)
+{
+    app.MapHealthChecks(
+        "/ready",
+        new HealthCheckOptions { Predicate = check => check.Tags.Contains("ready") }
+    );
+    if (!app.Environment.IsDevelopment())
+    {
+        app.MapHealthChecks(
+            "/alive",
+            new HealthCheckOptions { Predicate = check => check.Tags.Contains("live") }
+        );
+    }
+}
 await app.RunAsync();

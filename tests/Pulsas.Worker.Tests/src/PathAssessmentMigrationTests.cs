@@ -1,6 +1,7 @@
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Migrations;
+using NodaTime;
 using Npgsql;
 using Pulsas.Persistence;
 using Xunit;
@@ -69,18 +70,84 @@ public class PathAssessmentMigrationTests
                 token
             );
             var before = await RowsAsync(db, token);
-            await db.Database.MigrateAsync(token);
+            await migrator.MigrateAsync("20261201172127_MapOptimisticPacketWrites", token);
             Assert.Equal(before, await RowsAsync(db, token));
+            await AssertChatPayloadCutoverAsync(db, token);
             Assert.Empty(await db.ReceptionPathAssessments.ToArrayAsync(token));
             Assert.False(db.Database.HasPendingModelChanges());
-            await db.Database.MigrateAsync(token);
-            Assert.Equal(before, await RowsAsync(db, token));
         }
         finally
         {
             await using var drop = new NpgsqlCommand($"DROP DATABASE {name} WITH (FORCE)", control);
             await drop.ExecuteNonQueryAsync(CancellationToken.None);
         }
+    }
+
+    private static async Task AssertChatPayloadCutoverAsync(
+        TrackingDbContext db,
+        CancellationToken token
+    )
+    {
+        await db.Database.ExecuteSqlRawAsync(
+            """
+            INSERT INTO channels ("Id", "Kind", "Name", "Public", "Active")
+            VALUES ('10000000-0000-0000-0000-000000000001', 'hashtag', '#migration', false, false);
+            INSERT INTO chat_messages ("Id", "ChannelId", "PayloadHash", "ClaimedSenderName", "Text", "SentAt")
+            SELECT ('20000000-0000-0000-0000-00000000000' || n)::uuid,
+                '10000000-0000-0000-0000-000000000001', decode(repeat('0' || n, 32), 'hex'),
+                'claimed', 'legacy text', '2026-11-02Z'
+            FROM generate_series(1, 4) n;
+            INSERT INTO packet_contents ("Id", "Type", "PayloadVersion", "PayloadHash", "Payload", "ChatMessageId")
+            SELECT ('30000000-0000-0000-0000-00000000000' || n)::uuid, 5, 0,
+                decode(repeat('0' || n, 32), 'hex'), decode('0' || n, 'hex'),
+                ('20000000-0000-0000-0000-00000000000' || message)::uuid
+            FROM (VALUES (1, 1), (2, 1), (3, 1), (4, 2), (5, 2), (6, 3)) AS links(n, message);
+            INSERT INTO packets ("Id", "ContentId", "PacketHash", "ShortHash", "PayloadHash", "Type", "RouteType",
+                "PathPrefixWidth", "RawPacket", "ScopeResolutionStatus")
+            SELECT ('40000000-0000-0000-0000-00000000000' || n)::uuid,
+                ('30000000-0000-0000-0000-00000000000' || content)::uuid,
+                decode(repeat('1' || n, 32), 'hex'), 'fixture0' || n,
+                decode(repeat('0' || content, 32), 'hex'), 5, 1, 1, decode('150000', 'hex'), 'not_assessed'
+            FROM (VALUES (1, 3), (2, 2)) AS packets(n, content);
+            INSERT INTO packet_receptions ("Id", "ObserverId", "BrokerId", "RegionCode", "ArrivedAt", "Association", "PacketId")
+            SELECT ('50000000-0000-0000-0000-00000000000' || n)::uuid,
+                '00000000-0000-0000-0000-000000000002', '00000000-0000-0000-0000-000000000003',
+                'TST', '2026-11-02Z', 'publisher_asserted_rx',
+                ('40000000-0000-0000-0000-00000000000' || n)::uuid
+            FROM generate_series(1, 2) n;
+            """,
+            token
+        );
+        var before = await RowsAsync(db, token);
+        await db.Database.MigrateAsync(token);
+        Assert.Equal(before, await RowsAsync(db, token));
+
+        var links = await db
+            .PacketContents.AsNoTracking()
+            .Where(content => content.ChatMessageId != null)
+            .Select(content => new { content.Id, Message = content.ChatMessage! })
+            .OrderBy(row => row.Id)
+            .ToArrayAsync(token);
+        Assert.Equal(6, links.Select(row => row.Message.Id).Distinct().Count());
+        Assert.Equal(Guid.Parse("20000000-0000-0000-0000-000000000001"), links[2].Message.Id);
+        Assert.Equal(Guid.Parse("20000000-0000-0000-0000-000000000002"), links[3].Message.Id);
+        Assert.Equal(Guid.Parse("20000000-0000-0000-0000-000000000003"), links[5].Message.Id);
+        Assert.True(
+            await db.ChatMessages.AnyAsync(
+                message => message.Id == Guid.Parse("20000000-0000-0000-0000-000000000004"),
+                token
+            )
+        );
+        Assert.All(links, row =>
+        {
+            Assert.Equal(Guid.Parse("10000000-0000-0000-0000-000000000001"), row.Message.ChannelId);
+            Assert.Equal("legacy text", row.Message.Text);
+            Assert.Equal("claimed", row.Message.ClaimedSenderName);
+            Assert.Equal(Instant.FromUtc(2026, 11, 2, 0, 0), row.Message.SentAt);
+        });
+        await db.Database.MigrateAsync(token);
+        Assert.Equal(before, await RowsAsync(db, token));
+        Assert.Equal(7, await db.ChatMessages.CountAsync(token));
     }
 
     private static Task<string> RowsAsync(TrackingDbContext db, CancellationToken token) =>

@@ -253,23 +253,15 @@ namespace Pulsas.Persistence.Migrations
 
                 b.Property<string>("ClaimedSenderName").HasColumnType("text");
 
-                b.Property<byte[]>("PayloadHash").IsRequired().HasColumnType("bytea");
-
                 b.Property<Instant>("SentAt").HasColumnType("timestamp with time zone");
 
                 b.Property<string>("Text").IsRequired().HasColumnType("text");
 
                 b.HasKey("Id");
 
-                b.HasIndex("ChannelId", "PayloadHash").IsUnique();
+                b.HasIndex("ChannelId");
 
-                b.ToTable("chat_messages", null, t =>
-                {
-                    t.HasCheckConstraint(
-                        "ck_message_payload_hash",
-                        "octet_length(\"PayloadHash\") = 32"
-                    );
-                });
+                b.ToTable("chat_messages", (string)null);
             });
 
             modelBuilder.Entity("Pulsas.Persistence.Nodes.MeshNode", b =>
@@ -497,6 +489,12 @@ namespace Pulsas.Persistence.Migrations
 
                 b.Property<short>("Type").HasColumnType("smallint");
 
+                b.Property<uint>("Version")
+                    .IsConcurrencyToken()
+                    .ValueGeneratedOnAddOrUpdate()
+                    .HasColumnType("xid")
+                    .HasColumnName("xmin");
+
                 b.ComplexProperty(
                     typeof(Dictionary<string, object>),
                     "SignatureVerification",
@@ -521,7 +519,7 @@ namespace Pulsas.Persistence.Migrations
 
                 b.HasKey("Id");
 
-                b.HasIndex("ChatMessageId");
+                b.HasIndex("ChatMessageId").IsUnique();
 
                 b.HasIndex("Type", "PayloadVersion", "PayloadHash").IsUnique();
 
@@ -593,10 +591,6 @@ namespace Pulsas.Persistence.Migrations
             modelBuilder.Entity("Pulsas.Persistence.Paths.PathStep", b =>
             {
                 b.Property<Guid>("Id").HasColumnType("uuid");
-
-                b.Property<string>("CandidateCatalogueFingerprint").HasColumnType("text");
-
-                b.PrimitiveCollection<Guid[]>("CandidateNodeIds").HasColumnType("uuid[]");
 
                 b.Property<bool>("CandidatesInitialized").HasColumnType("boolean");
 
@@ -1002,8 +996,11 @@ namespace Pulsas.Persistence.Migrations
             modelBuilder.Entity("Pulsas.Persistence.Packets.StoredPacketContent", b =>
             {
                 b.HasOne("Pulsas.Persistence.Chat.ChatMessage", "ChatMessage")
-                    .WithMany()
-                    .HasForeignKey("ChatMessageId")
+                    .WithOne()
+                    .HasForeignKey(
+                        "Pulsas.Persistence.Packets.StoredPacketContent",
+                        "ChatMessageId"
+                    )
                     .OnDelete(DeleteBehavior.Restrict);
 
                 b.Navigation("ChatMessage");

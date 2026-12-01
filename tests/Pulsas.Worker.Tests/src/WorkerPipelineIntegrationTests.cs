@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
+using System.Net;
 using System.Security.Cryptography;
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
@@ -25,10 +26,13 @@ public class WorkerPipelineIntegrationTests
     [PipelineTheory]
     [InlineData("žemaitija-e2e")]
     [InlineData(" ")]
+    [MemberData(nameof(RollingCase))]
     public async Task Worker_executable_projects_MQTT_reports_and_archives_duplicates_without_reprocessing(
-        string region
+        string region,
+        bool rolling = false
     )
     {
+        var oldBinary = Environment.GetEnvironmentVariable("PULSAS_PREVIOUS_WORKER_DLL");
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(60));
         var token = deadline.Token;
         var endpoint = Environment.GetEnvironmentVariable("PULSAS_WORKER_MQTT_ENDPOINT")!;
@@ -56,8 +60,10 @@ public class WorkerPipelineIntegrationTests
         var scratch = Path.Combine(root, ".tmp", name);
         Directory.CreateDirectory(scratch);
         using var worker = new Process();
-        var started = false;
+        using var replacement = new Process();
+        var startedWorkers = new List<Process>();
         var output = new ConcurrentQueue<string>();
+        var replacementOutput = new ConcurrentQueue<string>();
         try
         {
             await using var database = new TrackingDbContext(
@@ -68,7 +74,10 @@ public class WorkerPipelineIntegrationTests
                     )
                     .Options
             );
-            await database.Database.MigrateAsync(token);
+            await database.Database.MigrateAsync(
+                rolling ? "20261201022849_StorePacketContentResults" : null,
+                token
+            );
             database.Regions.Add(
                 new StoredRegion
                 {
@@ -89,51 +98,74 @@ public class WorkerPipelineIntegrationTests
                 }
             );
             await database.SaveChangesAsync(token);
-            worker.StartInfo = new ProcessStartInfo("dotnet")
-            {
-                WorkingDirectory = scratch,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-                UseShellExecute = false,
-            };
-            worker.StartInfo.ArgumentList.Add(typeof(ReportQueueProcessor).Assembly.Location);
-            // Never inherit operator secrets, telemetry exporters, Aspire endpoints or user-secrets settings.
-            worker.StartInfo.Environment.Clear();
-            worker.StartInfo.Environment["PATH"] = Environment.GetEnvironmentVariable("PATH");
-            worker.StartInfo.Environment["ASPNETCORE_ENVIRONMENT"] = "Development";
-            worker.StartInfo.Environment["ASPNETCORE_URLS"] = "http://127.0.0.1:0";
-            worker.StartInfo.Environment["ConnectionStrings__pulsas"] = connection.ConnectionString;
-            worker.StartInfo.Environment["DummyMqtt__Endpoint"] = endpoint;
-            worker.StartInfo.Environment["DummyMqtt__Region"] = region;
-            worker.StartInfo.Environment["chat__hashtags__0"] = "#qualification";
-            worker.StartInfo.Environment["ReportDelivery__PollDelayMilliseconds"] = "25";
-            worker.StartInfo.Environment["ReportDelivery__ContentConcurrency"] = "4";
-            worker.OutputDataReceived += (_, e) =>
-            {
-                if (e.Data is not null)
-                {
-                    output.Enqueue(e.Data);
-                }
-            };
-            worker.ErrorDataReceived += (_, e) =>
-            {
-                if (e.Data is not null)
-                {
-                    output.Enqueue(e.Data);
-                }
-            };
-            Assert.True(worker.Start());
-            started = true;
-            worker.BeginOutputReadLine();
-            worker.BeginErrorReadLine();
-            while (
-                !output.Any(line =>
-                    line.Contains("Dummy MQTT consumer subscribed", StringComparison.Ordinal)
-                )
+            StartWorker(
+                worker,
+                output,
+                rolling ? oldBinary! : typeof(ReportQueueProcessor).Assembly.Location,
+                "Development"
+            );
+            await WaitForSubscriptionAsync(worker, output);
+
+            void StartWorker(
+                Process process,
+                ConcurrentQueue<string> lines,
+                string binary,
+                string environment
             )
             {
-                Assert.False(worker.HasExited, string.Join(Environment.NewLine, output));
-                await Task.Delay(25, token);
+                process.StartInfo = new ProcessStartInfo("dotnet")
+                {
+                    WorkingDirectory = scratch,
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true,
+                    UseShellExecute = false,
+                };
+                process.StartInfo.ArgumentList.Add(Path.GetFullPath(binary));
+                // Never inherit operator secrets, telemetry exporters, Aspire endpoints or user-secrets settings.
+                var settings = process.StartInfo.Environment;
+                settings.Clear();
+                settings["PATH"] = Environment.GetEnvironmentVariable("PATH");
+                settings["ASPNETCORE_ENVIRONMENT"] = environment;
+                settings["ASPNETCORE_URLS"] = "http://127.0.0.1:0";
+                settings["ConnectionStrings__pulsas"] = connection.ConnectionString;
+                settings["DummyMqtt__Endpoint"] = endpoint;
+                settings["DummyMqtt__Region"] = region;
+                settings["chat__hashtags__0"] = "#qualification";
+                settings["ReportDelivery__PollDelayMilliseconds"] = "25";
+                settings["ReportDelivery__ContentConcurrency"] = "4";
+                settings["ReportDelivery__Enabled"] = "true";
+                process.OutputDataReceived += (_, e) =>
+                {
+                    if (e.Data is not null)
+                    {
+                        lines.Enqueue(e.Data);
+                    }
+                };
+                process.ErrorDataReceived += (_, e) =>
+                {
+                    if (e.Data is not null)
+                    {
+                        lines.Enqueue(e.Data);
+                    }
+                };
+                Assert.True(process.Start());
+                startedWorkers.Add(process);
+                process.BeginOutputReadLine();
+                process.BeginErrorReadLine();
+            }
+
+            async Task WaitForSubscriptionAsync(Process process, ConcurrentQueue<string> lines)
+            {
+                using var poll = new PeriodicTimer(TimeSpan.FromMilliseconds(25));
+                while (
+                    !lines.Any(line =>
+                        line.Contains("Dummy MQTT consumer subscribed", StringComparison.Ordinal)
+                    )
+                )
+                {
+                    Assert.False(process.HasExited, string.Join(Environment.NewLine, lines));
+                    await poll.WaitForNextTickAsync(token);
+                }
             }
 
             var retiredChannel = await database
@@ -193,6 +225,42 @@ public class WorkerPipelineIntegrationTests
                 );
             }
             await Publish(raw, at, null, false);
+            if (rolling)
+            {
+                await WaitForQueuesAsync(1, 1);
+                await database.Database.MigrateAsync(token);
+                StartWorker(
+                    replacement,
+                    replacementOutput,
+                    typeof(ReportQueueProcessor).Assembly.Location,
+                    "Production"
+                );
+                await WaitForSubscriptionAsync(replacement, replacementOutput);
+                using var http = new HttpClient(new HttpClientHandler { UseProxy = false });
+                var address = await WaitForListenerAsync();
+                await AssertProbeAsync("/ready", HttpStatusCode.OK);
+                await using var missingArchive = new NpgsqlConnection(connection.ConnectionString);
+                await missingArchive.OpenAsync(token);
+                await using var hide = new NpgsqlCommand(
+                    "ALTER TABLE pgmq.a_packet_content RENAME TO hidden_archive",
+                    missingArchive
+                );
+                await hide.ExecuteNonQueryAsync(token);
+                await AssertProbeAsync("/ready", HttpStatusCode.ServiceUnavailable);
+                await AssertProbeAsync("/alive", HttpStatusCode.OK);
+                await using var restore = new NpgsqlCommand(
+                    "ALTER TABLE pgmq.hidden_archive RENAME TO a_packet_content",
+                    missingArchive
+                );
+                await restore.ExecuteNonQueryAsync(token);
+                await AssertProbeAsync("/ready", HttpStatusCode.OK);
+
+                async Task AssertProbeAsync(string path, HttpStatusCode expected)
+                {
+                    using var response = await http.GetAsync(new Uri(address, path), token);
+                    Assert.Equal(expected, response.StatusCode);
+                }
+            }
             await Publish(raw, at, 42, true);
             await Publish(raw, at, new string('b', 64), true);
             await Publish(raw, at.AddTicks(1), null, false);
@@ -213,26 +281,71 @@ public class WorkerPipelineIntegrationTests
                 );
                 await Publish(packet, at, null, false);
             }
-            await publisher.DisconnectAsync(new MqttClientDisconnectOptions(), token);
-            await database.Database.OpenConnectionAsync(token);
-            await using var counts = database.Database.GetDbConnection().CreateCommand();
-            counts.CommandText =
-                "SELECT (SELECT count(*) FROM pgmq.a_ingestion), (SELECT count(*) FROM pgmq.a_packet_content), (SELECT count(*) FROM pgmq.q_ingestion), (SELECT count(*) FROM pgmq.q_packet_content), (SELECT count(*) FROM pgmq.q_ingestion_quarantine)";
-            while (true)
+            await WaitForQueuesAsync(rolling ? 11 : 6, 4);
+            if (rolling)
             {
-                Assert.False(worker.HasExited, string.Join(Environment.NewLine, output));
-                await using var reader = await counts.ExecuteReaderAsync(token);
-                Assert.True(await reader.ReadAsync(token));
-                if (reader.GetInt64(0) == 6 && reader.GetInt64(1) == 4)
-                {
-                    Assert.Equal(0L, reader.GetInt64(2));
-                    Assert.Equal(0L, reader.GetInt64(3));
-                    Assert.Equal(0L, reader.GetInt64(4));
-                    break;
-                }
-                Assert.Equal(0L, reader.GetInt64(4));
-                await Task.Delay(25, token);
+                await StopAsync(worker, token);
+                await Publish(raw, at.AddTicks(2), null, false);
+                await WaitForQueuesAsync(12, 5);
             }
+            await publisher.DisconnectAsync(new MqttClientDisconnectOptions(), token);
+
+            async Task WaitForQueuesAsync(long ingestion, long content)
+            {
+                await using var connectionCheck = new NpgsqlConnection(connection.ConnectionString);
+                await connectionCheck.OpenAsync(token);
+                await using var counts = connectionCheck.CreateCommand();
+                counts.CommandText =
+                    "SELECT (SELECT count(*) FROM pgmq.a_ingestion), (SELECT count(*) FROM pgmq.a_packet_content), (SELECT count(*) FROM pgmq.q_ingestion), (SELECT count(*) FROM pgmq.q_packet_content), (SELECT count(*) FROM pgmq.q_ingestion_quarantine)";
+                using var poll = new PeriodicTimer(TimeSpan.FromMilliseconds(25));
+                while (true)
+                {
+                    var active =
+                        rolling && startedWorkers.Contains(replacement) ? replacement : worker;
+                    Assert.False(
+                        active.HasExited,
+                        string.Join(Environment.NewLine, output.Concat(replacementOutput))
+                    );
+                    await using var reader = await counts.ExecuteReaderAsync(token);
+                    Assert.True(await reader.ReadAsync(token));
+                    if (reader.GetInt64(0) == ingestion && reader.GetInt64(1) == content)
+                    {
+                        Assert.Equal(0L, reader.GetInt64(2));
+                        Assert.Equal(0L, reader.GetInt64(3));
+                        Assert.Equal(0L, reader.GetInt64(4));
+                        break;
+                    }
+                    Assert.Equal(0L, reader.GetInt64(4));
+                    await poll.WaitForNextTickAsync(token);
+                }
+            }
+
+            async Task<Uri> WaitForListenerAsync()
+            {
+                const string listening = "Now listening on: ";
+                using var poll = new PeriodicTimer(TimeSpan.FromMilliseconds(25));
+                while (true)
+                {
+                    Assert.False(
+                        replacement.HasExited,
+                        string.Join(Environment.NewLine, replacementOutput)
+                    );
+                    var line = replacementOutput.FirstOrDefault(value =>
+                        value.Contains(listening, StringComparison.Ordinal)
+                    );
+                    if (line is not null)
+                    {
+                        var address = line[
+                            (line.IndexOf(listening, StringComparison.Ordinal) + listening.Length)..
+                        ];
+                        var uri = new Uri(address);
+                        Assert.True(uri.IsLoopback);
+                        return uri;
+                    }
+                    await poll.WaitForNextTickAsync(token);
+                }
+            }
+            await database.Database.OpenConnectionAsync(token);
             await using var grouped = database.Database.GetDbConnection().CreateCommand();
             grouped.CommandText =
                 "SELECT count(*) FROM pgmq.a_packet_content WHERE headers->>'x-pgmq-group' = @group";
@@ -240,7 +353,7 @@ public class WorkerPipelineIntegrationTests
             groupParameter.ParameterName = "group";
             groupParameter.Value = advertGroup;
             grouped.Parameters.Add(groupParameter);
-            Assert.Equal(2L, await grouped.ExecuteScalarAsync(token));
+            Assert.Equal(rolling ? 3L : 2L, await grouped.ExecuteScalarAsync(token));
 
             var receptions = await database
                 .MeshPacketReceptions.AsNoTracking()
@@ -248,7 +361,7 @@ public class WorkerPipelineIntegrationTests
                 .Include(row => row.Packet)
                     .ThenInclude(packet => packet!.Content)
                 .ToListAsync(token);
-            Assert.Equal(4, receptions.Count);
+            Assert.Equal(rolling ? 5 : 4, receptions.Count);
             Assert.All(receptions, row =>
             {
                 Assert.Equal(observer, Convert.ToHexStringLower(row.Observer.PublicKey));
@@ -259,16 +372,19 @@ public class WorkerPipelineIntegrationTests
             var node = await database.MeshNodes.SingleAsync(token);
             Assert.Equal(sender.PublicKey.ToArray(), node.PublicKey);
             Assert.Equal("synthetic-1", node.Name);
-            var message = await database.ChatMessages.SingleAsync(token);
-            Assert.Equal(text, message.Text);
-            Assert.Null(message.ClaimedSenderName);
+            var messages = await database.ChatMessages.ToArrayAsync(token);
+            Assert.Equal(2, messages.Length);
+            Assert.All(messages, message =>
+            {
+                Assert.Equal(text, message.Text);
+                Assert.Null(message.ClaimedSenderName);
+                Assert.Single(receptions, row => row.Packet!.Content.ChatMessageId == message.Id);
+            });
             Assert.Equal(
-                2,
-                receptions.Count(row => row.Packet!.Content.ChatMessageId == message.Id)
-            );
-            Assert.Equal(
-                2,
-                output.Count(line => line.Contains("Duplicate reception", StringComparison.Ordinal))
+                rolling ? 7 : 2,
+                output
+                    .Concat(replacementOutput)
+                    .Count(line => line.Contains("Duplicate reception", StringComparison.Ordinal))
             );
             Assert.DoesNotContain(output, line =>
                 line.Contains(text, StringComparison.Ordinal)
@@ -277,19 +393,35 @@ public class WorkerPipelineIntegrationTests
         }
         finally
         {
-            if (started && !worker.HasExited)
+            foreach (var process in startedWorkers)
             {
-                worker.Kill(entireProcessTree: true);
-                await worker.WaitForExitAsync();
-            }
-            if (started)
-            {
-                await worker.WaitForExitAsync(CancellationToken.None);
+                if (!process.HasExited)
+                {
+                    process.Kill(entireProcessTree: true);
+                }
+                await process.WaitForExitAsync(CancellationToken.None);
             }
             await using var drop = new NpgsqlCommand($"DROP DATABASE {name} WITH (FORCE)", control);
             await drop.ExecuteNonQueryAsync(CancellationToken.None);
             Directory.Delete(scratch, recursive: true);
         }
+    }
+
+    public static IEnumerable<object[]> RollingCase =>
+        string.IsNullOrEmpty(Environment.GetEnvironmentVariable("PULSAS_PREVIOUS_WORKER_DLL"))
+            ? []
+            :
+            [
+                ["rolling-e2e", true],
+            ];
+
+    private static async Task StopAsync(Process worker, CancellationToken cancellationToken)
+    {
+        using var signal = Process.Start("kill", $"-TERM {worker.Id}")!;
+        await signal.WaitForExitAsync(cancellationToken);
+        Assert.Equal(0, signal.ExitCode);
+        await worker.WaitForExitAsync(cancellationToken);
+        Assert.Equal(0, worker.ExitCode);
     }
 
     private static string FindRepositoryRoot()

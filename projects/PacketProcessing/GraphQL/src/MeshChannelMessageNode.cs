@@ -9,6 +9,14 @@ namespace Pulsas.PacketProcessing.GraphQL;
 [ObjectType<MeshChannelMessage>]
 internal static partial class MeshChannelMessageNode
 {
+    [Cost(MeshPacketPayload.ReadCost)]
+    [GraphQLDescription("The single encoded wire payload represented by this channel message.")]
+    public static Task<MeshPacketPayload> GetPacketPayloadAsync(
+        [Parent(requires: nameof(MeshChannelMessage.PacketPayloadId))] MeshChannelMessage message,
+        PayloadByIdDataLoader payloads,
+        CancellationToken cancellationToken
+    ) => payloads.LoadRequiredAsync(message.PacketPayloadId, cancellationToken);
+
     [Cost(10)]
     [ListSize(
         AssumedSize = 100,

@@ -160,6 +160,7 @@ public class MeshChannelReadManager(IDbContextFactory<TrackingDbContext> dbFacto
                 .Select(row => new
                 {
                     PacketId = row.PacketId!.Value,
+                    PacketPayloadId = row.Packet!.ContentId,
                     row.ArrivedAt,
                     LastArrivedAt = receptions
                         .Where(other => other.Packet!.Content.ChatMessageId == message.Id)
@@ -174,6 +175,7 @@ public class MeshChannelReadManager(IDbContextFactory<TrackingDbContext> dbFacto
                 ClaimedSenderName = message.ClaimedSenderName,
                 SentAt = message.SentAt,
                 FirstPacketId = first.PacketId,
+                PacketPayloadId = first.PacketPayloadId,
                 FirstArrivedAt = first.ArrivedAt,
                 LastArrivedAt = first.LastArrivedAt,
             };
@@ -187,6 +189,7 @@ public class MeshChannelReadManager(IDbContextFactory<TrackingDbContext> dbFacto
         public string? ClaimedSenderName { get; init; }
         public required Instant SentAt { get; init; }
         public required Guid FirstPacketId { get; init; }
+        public required Guid PacketPayloadId { get; init; }
         public required Instant FirstArrivedAt { get; init; }
         public required Instant LastArrivedAt { get; init; }
 
@@ -198,6 +201,7 @@ public class MeshChannelReadManager(IDbContextFactory<TrackingDbContext> dbFacto
                 ClaimedSenderName,
                 SentAt,
                 FirstPacketId,
+                PacketPayloadId,
                 FirstArrivedAt,
                 LastArrivedAt
             );

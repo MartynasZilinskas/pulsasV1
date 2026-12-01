@@ -8,7 +8,7 @@ using Pulsas.Worker.ApiService.Delivery;
 
 namespace Pulsas.Worker.ApiService;
 
-// Development-only transport; acknowledgment follows durable report acceptance.
+// Each Worker subscribes independently; acknowledgment follows durable report acceptance.
 public class DummyMqttConsumer(
     IOptions<DummyMqttOptions> options,
     ILogger<DummyMqttConsumer> logger,
@@ -164,9 +164,17 @@ public class DummyMqttConsumer(
                     cancellationToken
                 );
             }
-            catch
+            catch (Exception exception)
             {
                 args.AutoAcknowledge = false;
+                if (!cancellationToken.IsCancellationRequested)
+                {
+                    // Provider exception messages may contain report data or connection details.
+                    logger.LogWarning(
+                        "MQTT report enqueue failed; packet was not acknowledged ({ErrorType}).",
+                        exception.GetType().Name
+                    );
+                }
                 throw;
             }
         }

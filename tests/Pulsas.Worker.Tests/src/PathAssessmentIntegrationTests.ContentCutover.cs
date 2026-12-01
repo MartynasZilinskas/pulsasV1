@@ -1,8 +1,9 @@
+using System.Collections.Immutable;
 using System.Reflection;
 using System.Text.Json;
 using Funcky.Monads;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.Options;
 using MQTTnet;
 using MQTTnet.Packets;
@@ -37,9 +38,10 @@ public partial class PathAssessmentIntegrationTests
         await using var database = await TestDatabase.CreateAsync(token);
         await using var source = NpgsqlDataSource.Create(database.ConnectionString);
         var queue = $"q_{database.Options.IngestionQueue}";
+        var logger = new DummyMqttTests.CaptureLogger<DummyMqttConsumer>();
         using var consumer = new DummyMqttConsumer(
             Options.Create(new DummyMqttOptions()),
-            NullLogger<DummyMqttConsumer>.Instance,
+            logger,
             new ReportReceiver(database, Options.Create(database.Options))
         );
         var callback = typeof(DummyMqttConsumer).GetMethod(
@@ -72,24 +74,32 @@ public partial class PathAssessmentIntegrationTests
             Assert.IsType<PostgresException>(enqueueError.InnerException).SqlState
         );
         Assert.False(failure.AutoAcknowledge);
+        Assert.Contains(
+            "MQTT report enqueue failed; packet was not acknowledged (NpgmqException).",
+            logger.Messages
+        );
+        Assert.DoesNotContain(logger.Messages, entry =>
+            entry.Contains("does not exist", StringComparison.Ordinal)
+        );
         Assert.Equal(1L, await CountAsync(source, "pgmq.hidden_ingestion", token));
     }
 
     [PathPgmqTheory]
-    [InlineData(1)]
-    [InlineData(5)]
-    public async Task Rejected_advert_result_and_quarantine_roll_back_if_source_archival_fails(
-        int maximumAttempts
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Failed_finalization_rolls_back_the_claim_and_recomputes_work(
+        bool rejectedAdvert
     )
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
         var token = timeout.Token;
         await using var database = await TestDatabase.CreateAsync(token);
-        database.Options.MaximumAttempts = maximumAttempts;
+        database.Options.MaximumAttempts = 1;
         await SeedRegionAsync(database, token);
         using var observer = AdvertSigningKey.Generate();
         var id = Guid.CreateVersion7();
-        await ReceiveAsync(database, observer, [0x11, 0, 0x42], id, DateTimeOffset.UtcNow, token);
+        byte[] raw = rejectedAdvert ? [0x11, 0, 0x42] : [0x15, 0, 0x42];
+        await ReceiveAsync(database, observer, raw, id, DateTimeOffset.UtcNow, token);
         await using (var worker = database.CreateDbContext())
         {
             Assert.True(
@@ -99,29 +109,42 @@ public partial class PathAssessmentIntegrationTests
         }
 
         await using var source = NpgsqlDataSource.Create(database.ConnectionString);
-        var archive = $"a_{database.Options.ContentQueue}";
+        var queueName = database.Options.ContentQueue;
+        var archive = $"a_{queueName}";
+        var head = await ReadContentHeadAsync(source, queueName, token);
+        if (rejectedAdvert)
+        {
+            await using var worker = database.CreateDbContext(new FailAdvertVerdictSave());
+            await Assert.ThrowsAsync<DbUpdateConcurrencyException>(() =>
+                CreateProcessor(database, worker).ProcessNextAsync(queueName, token)
+            );
+            Assert.Equal(head, await ReadContentHeadAsync(source, queueName, token));
+        }
         await using (
-            var hide = source.CreateCommand($"ALTER TABLE pgmq.{archive} RENAME TO hidden_archive")
+            var breakArchive = source.CreateCommand(
+                $"ALTER TABLE pgmq.{archive} RENAME TO hidden_archive"
+            )
         )
         {
-            await hide.ExecuteNonQueryAsync(token);
+            await breakArchive.ExecuteNonQueryAsync(token);
         }
-        await using (var worker = database.CreateDbContext())
+        var queue = new NpgmqClient(source);
+        foreach (var failAfterAssessment in new[] { !rejectedAdvert, false })
         {
-            var attempt = CreateProcessor(database, worker)
-                .ProcessNextAsync(database.Options.ContentQueue, token);
-            if (maximumAttempts == 1)
-            {
-                var archiveError = await Assert.ThrowsAsync<NpgmqException>(() => attempt);
-                Assert.Equal(
-                    PostgresErrorCodes.UndefinedTable,
-                    Assert.IsType<PostgresException>(archiveError.InnerException).SqlState
-                );
-            }
-            else
-            {
-                Assert.True(await attempt);
-            }
+            await using var worker = database.CreateDbContext();
+            var processor = CreateProcessor(
+                database,
+                worker,
+                failAfterAssessment: failAfterAssessment
+            );
+            var failure = await Assert.ThrowsAsync<NpgmqException>(() =>
+                processor.ProcessNextAsync(queueName, token)
+            );
+            Assert.Equal(
+                PostgresErrorCodes.UndefinedTable,
+                Assert.IsType<PostgresException>(failure.InnerException).SqlState
+            );
+            Assert.Equal(head, await ReadContentHeadAsync(source, queueName, token));
         }
         await using (var verified = database.CreateDbContext())
         {
@@ -137,10 +160,7 @@ public partial class PathAssessmentIntegrationTests
                 await CountAsync(source, $"pgmq.q_{database.Options.QuarantineQueue}", token)
             );
             Assert.Equal(0L, await CountAsync(source, "pgmq.hidden_archive", token));
-            await using var readCount = source.CreateCommand(
-                $"SELECT read_ct FROM pgmq.q_{database.Options.ContentQueue}"
-            );
-            Assert.Equal(maximumAttempts == 1 ? 0 : 1, await readCount.ExecuteScalarAsync(token));
+            Assert.Empty(await verified.ReceptionPathAssessments.ToArrayAsync(token));
         }
         await using (
             var restore = source.CreateCommand(
@@ -160,17 +180,167 @@ public partial class PathAssessmentIntegrationTests
         await using (var verified = database.CreateDbContext())
         {
             var content = await verified.PacketContents.SingleAsync(token);
-            Assert.Equal(AdvertSignatureStatus.Malformed, content.SignatureVerification.Status);
+            Assert.Equal(
+                rejectedAdvert ? AdvertSignatureStatus.Malformed : AdvertSignatureStatus.NotChecked,
+                content.SignatureVerification.Status
+            );
             Assert.NotNull(content.PayloadFacts);
-            Assert.Empty(await verified.ReceptionPathAssessments.ToArrayAsync(token));
+            Assert.Equal(
+                rejectedAdvert ? 0 : 1,
+                await verified.ReceptionPathAssessments.CountAsync(token)
+            );
             Assert.Empty(await verified.NeighbourObservations.ToArrayAsync(token));
             Assert.Empty(await verified.MeshNodes.ToArrayAsync(token));
         }
         Assert.Equal(1L, await CountAsync(source, $"pgmq.{archive}", token));
-        Assert.Equal(
-            1L,
-            await CountAsync(source, $"pgmq.q_{database.Options.QuarantineQueue}", token)
+        Assert.Equal(0L, await CountAsync(source, $"pgmq.q_{queueName}", token));
+        var quarantine = await queue.ReadAsync<QuarantinedReport>(
+            database.Options.QuarantineQueue,
+            0,
+            token
         );
+        if (rejectedAdvert)
+        {
+            Assert.NotNull(quarantine?.Message);
+            Assert.StartsWith("MalformedAdvert:", quarantine.Message.Reason);
+            Assert.Equal(1, quarantine.Message.Attempts);
+        }
+        else
+        {
+            Assert.Null(quarantine);
+        }
+    }
+
+    private class FailAdvertVerdictSave : SaveChangesInterceptor
+    {
+        public override ValueTask<InterceptionResult<int>> SavingChangesAsync(
+            DbContextEventData eventData,
+            InterceptionResult<int> result,
+            CancellationToken cancellationToken = default
+        ) => throw new DbUpdateConcurrencyException();
+    }
+
+    [PgmqFact]
+    public async Task Failed_content_handoff_rolls_back_ingestion_without_spending_an_attempt()
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var token = timeout.Token;
+        await using var database = await TestDatabase.CreateAsync(token);
+        var settings = database.Options;
+        settings.MaximumAttempts = 1;
+        await SeedRegionAsync(database, token);
+        using var observer = AdvertSigningKey.Generate();
+        await ReceiveAsync(
+            database,
+            observer,
+            [0x15, 0, 0x42],
+            Guid.CreateVersion7(),
+            DateTimeOffset.UtcNow,
+            token
+        );
+        await using var source = NpgsqlDataSource.Create(database.ConnectionString);
+        var head = await ReadContentHeadAsync(source, settings.IngestionQueue, token);
+        await using var hide = source.CreateCommand(
+            $"ALTER TABLE pgmq.q_{settings.ContentQueue} RENAME TO hidden_content"
+        );
+        await hide.ExecuteNonQueryAsync(token);
+
+        await using (var worker = database.CreateDbContext())
+        {
+            var failure = await Assert.ThrowsAsync<NpgmqException>(() =>
+                CreateProcessor(database, worker).ProcessNextAsync(settings.IngestionQueue, token)
+            );
+            Assert.Equal(
+                PostgresErrorCodes.UndefinedTable,
+                Assert.IsType<PostgresException>(failure.InnerException).SqlState
+            );
+        }
+        Assert.Equal(head, await ReadContentHeadAsync(source, settings.IngestionQueue, token));
+        Assert.Equal(0L, await CountAsync(source, $"pgmq.a_{settings.IngestionQueue}", token));
+        Assert.Equal(0L, await CountAsync(source, $"pgmq.q_{settings.QuarantineQueue}", token));
+        await using var verified = database.CreateDbContext();
+        Assert.False(await verified.MeshPacketReceptions.AnyAsync(token));
+        Assert.False(await verified.PacketContents.AnyAsync(token));
+
+        await using var restore = source.CreateCommand(
+            $"ALTER TABLE pgmq.hidden_content RENAME TO q_{settings.ContentQueue}"
+        );
+        await restore.ExecuteNonQueryAsync(token);
+        var recovered = CreateProcessor(database, verified);
+        Assert.True(await recovered.ProcessNextAsync(settings.IngestionQueue, token));
+        Assert.Equal(1L, await CountAsync(source, $"pgmq.q_{settings.ContentQueue}", token));
+        Assert.True(await recovered.ProcessNextAsync(settings.ContentQueue, token));
+        Assert.Single(await verified.ReceptionPathAssessments.ToArrayAsync(token));
+        Assert.Equal(1L, await CountAsync(source, $"pgmq.a_{settings.IngestionQueue}", token));
+        Assert.Equal(0L, await CountAsync(source, $"pgmq.q_{settings.QuarantineQueue}", token));
+    }
+
+    [PgmqFact]
+    public async Task Repeated_write_contention_does_not_spend_the_processing_budget()
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var token = timeout.Token;
+        await using var database = await TestDatabase.CreateAsync(token);
+        var settings = database.Options;
+        settings.MaximumAttempts = 2;
+        settings.RetryDelaySeconds = 30;
+        await SeedRegionAsync(database, token);
+        using var observer = AdvertSigningKey.Generate();
+        await ReceiveAsync(
+            database,
+            observer,
+            [0x15, 0, 0x42],
+            Guid.CreateVersion7(),
+            DateTimeOffset.UtcNow,
+            token
+        );
+        await using (var capture = database.CreateDbContext())
+        {
+            Assert.True(
+                await CreateProcessor(database, capture)
+                    .ProcessNextAsync(settings.IngestionQueue, token)
+            );
+        }
+
+        var queueName = settings.ContentQueue;
+        await using var source = NpgsqlDataSource.Create(database.ConnectionString);
+        var head = await ReadContentHeadAsync(source, queueName, token);
+        var conflict = new FailAssessmentSave(new DbUpdateConcurrencyException());
+        await using (var worker = database.CreateDbContext(conflict))
+        {
+            Assert.False(
+                await CreateProcessor(database, worker).ProcessNextAsync(queueName, token)
+            );
+        }
+        Assert.Equal(2, conflict.Attempts);
+
+        await using (var verified = database.CreateDbContext())
+        {
+            Assert.Equal(head, await ReadContentHeadAsync(source, queueName, token));
+            Assert.Null((await verified.PacketContents.SingleAsync(token)).PayloadFacts);
+            Assert.Empty(await verified.ReceptionPathAssessments.ToArrayAsync(token));
+            Assert.Equal(0L, await CountAsync(source, $"pgmq.a_{queueName}", token));
+            Assert.Equal(0L, await CountAsync(source, $"pgmq.q_{settings.QuarantineQueue}", token));
+        }
+
+        var queue = new NpgmqClient(source);
+        await using (var worker = database.CreateDbContext())
+        {
+            Assert.True(
+                await CreateProcessor(database, worker, failAfterAssessment: true)
+                    .ProcessNextAsync(queueName, token)
+            );
+        }
+        Assert.Equal(
+            (head.Id, head.Attempts + 1, true),
+            await ReadContentHeadAsync(source, queueName, token)
+        );
+        await queue.SetVtAsync(queueName, head.Id, 0, token);
+        await using var recovered = database.CreateDbContext();
+        Assert.True(await CreateProcessor(database, recovered).ProcessNextAsync(queueName, token));
+        Assert.Single(await recovered.ReceptionPathAssessments.ToArrayAsync(token));
+        Assert.Equal(1L, await CountAsync(source, $"pgmq.a_{queueName}", token));
+        Assert.Equal(0L, await CountAsync(source, $"pgmq.q_{settings.QuarantineQueue}", token));
     }
 
     [PgmqFact]
@@ -251,6 +421,151 @@ public partial class PathAssessmentIntegrationTests
                 Interlocked.Increment(ref newResults);
             }
             inner.Interpret(content, cancellationToken);
+        }
+    }
+
+    [PathPgmqTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Out_of_order_content_writes_reread_the_winner_at_the_attempt_limit(
+        bool groupText
+    )
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var token = timeout.Token;
+        await using var database = await TestDatabase.CreateAsync(token);
+        database.Options.MaximumAttempts = 1;
+        await SeedRegionAsync(database, token);
+        using var observer = AdvertSigningKey.Generate();
+        var at = DateTimeOffset.UtcNow;
+        var firstId = Guid.CreateVersion7();
+        var secondId = Guid.CreateVersion7();
+        var channels = groupText
+            ? ImmutableArray.Create(
+                ConfiguredChannel.Create(
+                    ChannelKind.ExplicitKey,
+                    "race",
+                    "race",
+                    true,
+                    new byte[16]
+                )
+            )
+            : [];
+        byte[] raw = [0x15, 1, 0x11, 0x42];
+        if (groupText)
+        {
+            using var key = channels[0].CreateKey();
+            var payload = Assert.IsType<byte[]>(
+                GroupTextCodec
+                    .Encode(new(123, "race"), key)
+                    .Match<object>(left: error => error, right: bytes => bytes)
+            );
+            raw = PacketCodec.Encode(
+                PacketCodec.Create(RouteType.Flood, PacketType.GroupText, payload, path: [0x11])
+            );
+        }
+        await ReceiveAsync(database, observer, raw, firstId, at, token);
+        await ReceiveAsync(database, observer, raw, secondId, at.AddTicks(1), token);
+        await using (var capture = database.CreateDbContext())
+        {
+            var processor = CreateProcessor(database, capture);
+            Assert.True(await processor.ProcessNextAsync(database.Options.IngestionQueue, token));
+            Assert.True(await processor.ProcessNextAsync(database.Options.IngestionQueue, token));
+            if (groupText)
+            {
+                (
+                    await new ChannelCatalogueManager(
+                        capture,
+                        channels,
+                        SystemClock.Instance
+                    ).ReconcileChannelsAsync(token)
+                ).Switch(left: error => Assert.Fail(error.ToString()), right: _ => { });
+                // Pause on the chat-message link write, not the initial payload decode.
+                var content = await capture.PacketContents.SingleAsync(token);
+                new PacketPayloadManager(SystemClock.Instance).Interpret(content, token);
+                await capture.SaveChangesAsync(token);
+            }
+        }
+
+        // Model the two claims PGMQ can expose when same-group producers commit out of ID order.
+        // Force the stale writer to reach its UPDATE only after the other transaction has committed.
+        var queueName = database.Options.ContentQueue;
+        await using var source = NpgsqlDataSource.Create(database.ConnectionString);
+        await using (
+            var split = source.CreateCommand(
+                $"""
+                UPDATE pgmq.q_{queueName}
+                SET headers = jsonb_build_object('x-pgmq-group', msg_id::text)
+                """
+            )
+        )
+        {
+            Assert.Equal(2, await split.ExecuteNonQueryAsync(token));
+        }
+        var pause = new PausePendingContentSave();
+        await using var first = database.CreateDbContext(pause);
+        await using var second = database.CreateDbContext();
+        var stale = ContentProcessor(first).ProcessNextAsync(queueName, token);
+        try
+        {
+            await pause.Reached.Task.WaitAsync(token);
+            Assert.True(await ContentProcessor(second).ProcessNextAsync(queueName, token));
+        }
+        finally
+        {
+            pause.Resume.TrySetResult();
+        }
+        Assert.True(await stale);
+
+        await using var check = database.CreateDbContext();
+        var stored = await check.PacketContents.SingleAsync(token);
+        Assert.NotNull(stored.PayloadFacts);
+        if (groupText)
+        {
+            var message = await check.ChatMessages.SingleAsync(token);
+            Assert.Equal(message.Id, stored.ChatMessageId);
+            Assert.Equal("race", message.Text);
+        }
+        Assert.Single(await check.PathSteps.ToArrayAsync(token));
+        Assert.Single(await check.PathHops.ToArrayAsync(token));
+        Assert.Equal(2, await check.ReceptionPathAssessments.CountAsync(token));
+        Assert.Equal(0L, await CountAsync(source, $"pgmq.q_{queueName}", token));
+        Assert.Equal(
+            0L,
+            await CountAsync(source, $"pgmq.q_{database.Options.QuarantineQueue}", token)
+        );
+        Assert.Equal(2L, await CountAsync(source, $"pgmq.a_{queueName}", token));
+
+        ReportQueueProcessor ContentProcessor(TrackingDbContext db) =>
+            CreateProcessor(
+                database,
+                db,
+                chat: new GroupTextManager(db, channels, SystemClock.Instance)
+            );
+    }
+
+    private class PausePendingContentSave : SaveChangesInterceptor
+    {
+        public TaskCompletionSource Reached { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource Resume { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public override async ValueTask<InterceptionResult<int>> SavingChangesAsync(
+            DbContextEventData eventData,
+            InterceptionResult<int> result,
+            CancellationToken cancellationToken = default
+        )
+        {
+            if (
+                eventData
+                    .Context!.ChangeTracker.Entries<StoredPacketContent>()
+                    .Any(entry => entry.State == EntityState.Modified) && Reached.TrySetResult()
+            )
+            {
+                await Resume.Task.WaitAsync(cancellationToken);
+            }
+            return result;
         }
     }
 
@@ -393,12 +708,15 @@ public partial class PathAssessmentIntegrationTests
         var nowMatched = await DeliverAsync(newConfig, changed, 4, 0x11);
         var retried = await DeliverAsync(newConfig, retry, 5, 0x11);
         await using var verified = database.CreateDbContext();
+        var changedMessage = await LinkAsync(verified, nowMatched);
+        var retryMessage = await LinkAsync(verified, retried);
+        Assert.NotNull(changedMessage);
+        Assert.NotNull(retryMessage);
+        Assert.Equal(3, new[] { originalMessage, changedMessage, retryMessage }.Distinct().Count());
         Assert.Equal(originalMessage, await LinkAsync(verified, repeatedOld));
-        Assert.Equal(originalMessage, await LinkAsync(verified, nowMatched));
-        Assert.Equal(originalMessage, await LinkAsync(verified, retried));
-        Assert.Equal(originalMessage, await LinkAsync(verified, missed));
-        Assert.Equal(originalMessage, await LinkAsync(verified, repeatMiss));
-        Assert.Single(await verified.ChatMessages.ToArrayAsync(token));
+        Assert.Equal(changedMessage, await LinkAsync(verified, missed));
+        Assert.Equal(changedMessage, await LinkAsync(verified, repeatMiss));
+        Assert.Equal(3, await verified.ChatMessages.CountAsync(token));
         Assert.Equal(3, await verified.PacketContents.CountAsync(token));
         Assert.Equal(4, await verified.MeshPackets.CountAsync(token));
 
@@ -406,17 +724,16 @@ public partial class PathAssessmentIntegrationTests
         Assert.Single(await reader.ReadPublicMessagesByIdAsync([originalMessage.Value], token));
         var page = new ReceptionPage(originalMessage.Value, 10, null, null, true);
         var evidence = (await reader.ReadReceptionsAsync([page], token))[page];
-        Assert.Equal(
-            new[] { retried, nowMatched, repeatedOld, repeatMiss, missed, old },
-            evidence.Receptions.Select(row => row.Id)
-        );
-        Assert.Equal(6L, evidence.TotalCount.ToNullable());
+        Assert.Equal(new[] { repeatedOld, old }, evidence.Receptions.Select(row => row.Id));
+        Assert.Equal(2L, evidence.TotalCount.ToNullable());
         var exact = new MeshPacketPayloadReadManager(database);
         var packetIds = await verified.MeshPackets.Select(row => row.Id).ToArrayAsync(token);
         var exactPackets = await exact.ReadPacketsByIdAsync(packetIds, token);
         Assert.Equal(packetIds.Length, exactPackets.Length);
-        Assert.All(exactPackets, row => Assert.Equal(originalMessage, row.PublicChatMessageId));
-        await AssertReceptionLinkAsync(originalMessage);
+        Assert.Equal(2, exactPackets.Count(row => row.PublicChatMessageId == originalMessage));
+        Assert.Single(exactPackets, row => row.PublicChatMessageId == changedMessage);
+        Assert.Single(exactPackets, row => row.PublicChatMessageId == retryMessage);
+        await AssertReceptionLinkAsync(changedMessage);
         await ReconcileAsync(Configuration(2, publication: false));
         Assert.Empty(await reader.ReadPublicMessagesByIdAsync([originalMessage.Value], token));
         await AssertReceptionLinkAsync(null);
@@ -434,7 +751,7 @@ public partial class PathAssessmentIntegrationTests
         var afterRemoval = await DeliverAsync(null, Encode(newConfig, 2), 6, 0x11);
         Assert.Null(await LinkAsync(verified, afterRemoval));
         Assert.Equal(1, await verified.Channels.CountAsync(token));
-        Assert.Equal(1, await verified.ChatMessages.CountAsync(token));
+        Assert.Equal(3, await verified.ChatMessages.CountAsync(token));
 
         async Task AssertReceptionLinkAsync(Guid? expected)
         {

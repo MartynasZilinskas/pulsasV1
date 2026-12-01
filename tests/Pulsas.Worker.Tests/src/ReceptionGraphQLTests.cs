@@ -1038,7 +1038,7 @@ public class ReceptionGraphQLTests
         Assert.Equal(new[] { ReceptionId, other }.Order(), groups.LookupIds.Order());
     }
 
-    private class PayloadReads : IMeshPacketPayloadReadManager
+    internal class PayloadReads : IMeshPacketPayloadReadManager
     {
         private int calls;
         public int Calls => calls;
@@ -1076,7 +1076,9 @@ public class ReceptionGraphQLTests
         {
             PacketPages = [.. pages];
             return Task.FromResult<ImmutableArray<PacketPageRow>>(
-                Payload is { } row && Assert.Single(pages).After is null
+                Payload is { } row
+                && Assert.Single(pages).After is null
+                && pages[0].PayloadId == row.Id
                     ? [new(0, row.FirstPacket)]
                     : []
             );

@@ -237,7 +237,7 @@ public class DummyMqttTests
         }
     }
 
-    private class CaptureLogger<T> : ILogger<T>
+    internal class CaptureLogger<T> : ILogger<T>
     {
         public ConcurrentQueue<string> Messages { get; } = new();
 
