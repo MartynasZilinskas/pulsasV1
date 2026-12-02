@@ -52,13 +52,13 @@ public class PathAssessmentMigrationTests
                 INSERT INTO observers ("Id", "PublicKey", "ModifiedAt") VALUES ('00000000-0000-0000-0000-000000000002',decode(repeat('01',32),'hex'),'2026-11-01Z');
                 INSERT INTO brokers ("Id", "Name", "Endpoint", "ModifiedAt") VALUES ('00000000-0000-0000-0000-000000000003','Synthetic','ws://synthetic.invalid/mqtt','2026-11-01Z');
                 INSERT INTO packet_contents ("Id","Type","PayloadVersion","PayloadHash","Payload")
-                VALUES ('00000000-0000-0000-0000-000000000005',5,0,decode(repeat('02',32),'hex'),decode('abcd','hex'));
+                VALUES ('00000000-0000-0000-0000-000000000005',5,0,decode(repeat('ff',32),'hex'),decode('abcd','hex'));
                 INSERT INTO path_steps ("Id","ContentId","Position","Width","Prefix","CandidatesInitialized")
                 VALUES ('00000000-0000-0000-0000-000000000006','00000000-0000-0000-0000-000000000005',0,1,decode('00','hex'),false);
                 INSERT INTO packets ("Id","ContentId","LastPathStepId","PacketHash","ShortHash","PayloadHash","Type","RouteType",
                     "PathPrefixWidth","RawPacket","ScopeResolutionStatus","SignatureStatus")
                 VALUES ('00000000-0000-0000-0000-000000000007','00000000-0000-0000-0000-000000000005',
-                    '00000000-0000-0000-0000-000000000006',decode(repeat('03',32),'hex'),'synthetic',decode(repeat('02',32),'hex'),5,1,1,
+                    '00000000-0000-0000-0000-000000000006',decode(repeat('03',32),'hex'),'synthetic',decode(repeat('ff',32),'hex'),5,1,1,
                     decode('150100abcd','hex'),'not_assessed','not_checked');
                 INSERT INTO path_segments ("Id","PacketId","Position","PathStepId")
                 VALUES ('00000000-0000-0000-0000-000000000008','00000000-0000-0000-0000-000000000007',0,'00000000-0000-0000-0000-000000000006');
