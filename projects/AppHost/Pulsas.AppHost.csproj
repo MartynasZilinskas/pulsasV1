@@ -4,7 +4,6 @@
     <OutputType>Exe</OutputType>
     <IsAspireHost>true</IsAspireHost>
     <AspireUseCliBundle>true</AspireUseCliBundle>
-    <AspireCliInvocationMode>DnxPinned</AspireCliInvocationMode>
     <UserSecretsId>pulsas-v1-apphost</UserSecretsId>
   </PropertyGroup>
   <ItemGroup>

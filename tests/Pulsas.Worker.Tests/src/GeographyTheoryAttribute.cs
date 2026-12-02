@@ -6,13 +6,9 @@ public class GeographyTheoryAttribute : TheoryAttribute
 {
     public GeographyTheoryAttribute()
     {
-        if (
-            string.IsNullOrEmpty(
-                Environment.GetEnvironmentVariable("PULSAS_GEOGRAPHY_TEST_CONNECTION")
-            )
-        )
+        if (Environment.GetEnvironmentVariable("PULSAS_PGMQ_TEST_PORT") is null)
         {
-            Skip = "Set PULSAS_GEOGRAPHY_TEST_CONNECTION to the migrated local Aspire database.";
+            Skip = "Requires an explicitly provisioned disposable PostgreSQL; see README.";
         }
     }
 }

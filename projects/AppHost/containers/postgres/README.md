@@ -7,11 +7,11 @@ scripts are included. A cold build requires access to the base-image registry
 and GitHub. The base image tag follows the existing local PostgreSQL setup.
 
 The image supplies extension files; it does **not** itself enable PGMQ or initialize
-the application schema. Aspire's separate `database-setup` resource now applies EF
-migrations (including PostGIS and node geography triggers) to `pulsas_dev`. It does
-not enable PGMQ. The existing `pulsas-v1-postgres-data` volume is retained. No image
-startup SQL or automatic extension upgrades are added. Do not remove volumes to
-switch images.
+the application schema. Aspire's separate `database-setup` resource applies EF
+migrations to `pulsas_dev`, including the PostGIS geography triggers and the
+migration that enables PGMQ and creates the queues. The existing
+`pulsas-v1-postgres-data` volume is retained. No image startup SQL or automatic
+extension upgrades are added. Do not remove volumes to switch images.
 
 Deployment uses the provider's image, not this Containerfile. Provisioning must
 supply PostGIS and a compatible PGMQ version. Npgmq's grouped-head API requires

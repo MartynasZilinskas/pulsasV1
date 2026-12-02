@@ -39,8 +39,8 @@ an Origin, when supplied, must match that authority. Gateway's development-only,
 opt-in read guards remain enabled. Gateway also needs its migrated database and
 `Gateway__EnableReceptionReads=true`; do not point checks at retained data without
 approval. This proxy is not production deployment routing.
-When reception reads are enabled in Aspire, AppHost supplies the Gateway endpoint
-as `PULSAS_GATEWAY_URL`; showcase-only mode does not start a backend.
+`aspire run` supplies the Gateway endpoint as `PULSAS_GATEWAY_URL`. Running
+`npm run dev` directly in `projects/Web` does not start a backend.
 
 Focused checks from `projects/Web`:
 

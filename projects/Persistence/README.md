@@ -14,7 +14,7 @@ packet was received. Scope configuration and map rendering do not use it yet.
 
 ## Local database
 
-`./aspire.sh` starts the one retained `pulsas_dev` database on the
+`aspire run` starts the one retained `pulsas_dev` database on the
 `pulsas-v1-postgres-data` volume. The `database-setup` resource applies EF migrations
 and exits; Drizzle Studio waits for it and is available at http://localhost:4983.
 Restarting does not reset data. Preserve Aspire's existing password store with the

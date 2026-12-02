@@ -19,30 +19,32 @@ and [persistence](projects/Persistence/README.md) for current integration limits
 
 ## Run
 
-Requires mise, Podman, and a trusted ASP.NET Core development certificate. From
-the repository root, install the tool versions pinned in `mise.toml` and start
-Aspire with the repository launcher:
+Requires mise activated in your shell, Podman, and a trusted ASP.NET Core
+development certificate. From the repository root, install the pinned toolchain
+and Web dependencies once, then start the stack:
 
 ```sh
 mise install
-./aspire.sh
+(cd projects/Web && npm ci --ignore-scripts)
+aspire run
 ```
 
-`mise.toml` pins .NET **11.0.100** to match `global.json`. `./aspire.sh` defaults
-to `run` and launches Aspire **13.6.5** through that SDK. Use it instead of
-`mise exec -- aspire run`, which can still select a globally installed Aspire
-CLI and build with the system .NET SDK.
+`mise.toml` pins Aspire **13.6.5**, .NET **11.0.100** (matching `global.json`),
+and Node **24.22.1**. Run `aspire run` from the repository root so mise selects
+these project versions.
 
 | Tool | Address |
 | --- | --- |
 | Aspire dashboard | https://localhost:17241 — use the private login link in the terminal |
 | Drizzle Studio | http://localhost:4983 |
-| GraphQL IDE (opt-in) | http://localhost:5100/graphql/ui/ |
+| Web | http://127.0.0.1:5173 |
+| GraphQL IDE | http://localhost:5100/graphql/ui/ |
 | MQTT WebSocket | ws://localhost:9001/mqtt |
 | Traffic status | http://localhost:5300/traffic/status |
 
-The GraphQL endpoint and IDE are disabled by default. See
-[Reception detail in GraphQL](#reception-detail-in-graphql) for the local opt-in.
+Aspire enables local GraphQL reads and connects Web to Gateway. Standalone
+Gateway still requires an opt-in. The Traffic Generator waits for you to select
+**Start traffic** in the dashboard before publishing.
 Worker's `/health` also checks its MQTT subscription; `/alive` remains process-only. These
 checks do not establish domain ingestion readiness. Services are local development
 tools, not public deployments.
@@ -55,16 +57,16 @@ authentication. Drizzle has database write access.
 
 ### Local Web foundation
 
-The React/Vite project in `projects/Web` uses the Node version pinned in `mise.toml`.
-Install its locked dependencies before starting Aspire; AppHost does not install them.
+To run the Web showcase without the local stack, start Vite directly from
+`projects/Web` after installing its locked dependencies:
 
 ```sh
-(cd projects/Web && mise exec -- npm ci --ignore-scripts)
-./aspire.sh run -- --Web:ShowcaseOnly=true
+cd projects/Web
+npm run dev
 ```
 
-Aspire starts `web` at `http://127.0.0.1:5173` in either run mode. The command above
-starts only Web and the Aspire dashboard, without PostgreSQL, migrations, or MQTT.
+This starts only Web, without the Aspire dashboard, PostgreSQL, migrations, or MQTT.
+Use the development URL printed by Vite; its default is `http://127.0.0.1:5173`.
 Open [Packets](http://127.0.0.1:5173/packets) to explore sample receptions. Open
 Arrival time to pick days on the calendar. Missing times default to
 00:00 for From and 23:59:59 for To; you can edit either timestamp. Times use
@@ -143,25 +145,20 @@ without the update flag.
 
 ## Reception detail in GraphQL
 
-To enable read-only reception lookup on a trusted local development instance:
-
-```sh
-./aspire.sh run -- --Gateway:EnableReceptionReads=true
-```
-
-AppHost supplies the database connection and waits for migrations. For standalone
-development Gateway, set `Gateway__EnableReceptionReads=true` and supply a migrated
-`ConnectionStrings__pulsas` through the normal configuration path. The opt-in
+`aspire run` enables read-only reception lookup on the trusted local development
+stack. AppHost supplies the database connection and waits for migrations. For
+standalone development Gateway, set `Gateway__EnableReceptionReads=true` and
+supply a migrated `ConnectionStrings__pulsas` through the normal configuration path. The opt-in
 serves GraphQL HTTP queries only on loopback via JSON POST and rejects foreign
 host and browser origin headers. Use a loopback listener for standalone
 development; do not expose it via a reverse proxy. Outside Development, Gateway
 does not expose GraphQL or require a database connection.
 
-The same opt-in enables the native `graphql-transport-ws` endpoint at
+Enabling reads also enables the native `graphql-transport-ws` endpoint at
 `/graphql/ws` for direct, trusted loopback clients. HTTP `/graphql` remains
 query-only. In Aspire, open Web at `http://127.0.0.1:5173` to initialize the node
-registry. Aspire waits for Gateway's HTTP health check before starting Web in
-this mode. For standalone local development, set `Gateway__WebSocketFrontendOrigin`
+registry. Aspire waits for Gateway's HTTP health check before starting Web.
+For standalone local development, set `Gateway__WebSocketFrontendOrigin`
 on Gateway to the exact Web origin (for example `http://127.0.0.1:5173`) and set
 `PULSAS_GATEWAY_URL` on Vite to the Gateway HTTP loopback origin. Without the
 explicit Gateway URL, Web does not start the registry. The allowlisted origin
@@ -475,9 +472,14 @@ Each run creates fresh synthetic observer and sender identities, publishes onlin
 status, then reports signed ADVERT packets through every observer. It publishes
 offline status on clean completion/stop. No messages are retained. This imitates
 observer reports, not radio propagation or repeater forwarding.
-Synthetic locations cycle through KUN, PLQ, SQQ and VNO. These demo coordinates
-only receive region assignments when the corresponding shapes already exist in
-the database; startup does not import or replace regions.
+
+On a fresh database, add the receiving region to `regions` before starting
+traffic. For the default setup, add a row in Drizzle Studio with a new UUID as
+`Id`, `Code` set to `VNO`, and `CountryCode` set to `LT`. Keep an existing `VNO`
+row if present. The Worker rejects packet reports whose topic names an unknown
+region. A `Shape` is optional for ingestion; synthetic node locations only
+receive geographic assignments when a stored shape covers them. Startup does
+not import or replace regions.
 
 Defaults: **3 observers, 60 rounds, 1 second between rounds, QoS 1**. A round is
 one signed packet reported by every observer (180 packet reports by default).
@@ -631,12 +633,12 @@ packet encoding/decoding and payload codecs. It has no MQTT, hosting, or databas
 ## Check changes
 
 ```sh
-mise exec -- dotnet tool restore
-mise exec -- dotnet restore Pulsas.slnx
-mise exec -- dotnet csharpier format . --include-generated
-mise exec -- dotnet csharpier check . --include-generated
-mise exec -- dotnet build Pulsas.slnx --no-restore
-mise exec -- dotnet test Pulsas.slnx --no-build --no-restore
+dotnet tool restore
+dotnet restore Pulsas.slnx
+dotnet csharpier format . --include-generated
+dotnet csharpier check . --include-generated
+dotnet build Pulsas.slnx --no-restore
+dotnet test Pulsas.slnx --no-build --no-restore
 ```
 
 After the final edits, run Slopwatch from the repository root:

@@ -15,19 +15,10 @@ using Xunit;
 
 namespace Pulsas.Worker.Tests;
 
-// Uses the migrated, retained database. Ordinary cases roll back; concurrency
-// cases remove only their own UUID-tagged rows. No database or schema is reset.
-public class GeographyIntegrationTests
+[Collection(nameof(GeographyDatabaseCollection))]
+public class GeographyIntegrationTests(GeographyDatabase database)
 {
-    private static TrackingDbContext CreateContext() =>
-        new(
-            TrackingDatabase
-                .Configure(
-                    new DbContextOptionsBuilder<TrackingDbContext>(),
-                    Environment.GetEnvironmentVariable("PULSAS_GEOGRAPHY_TEST_CONNECTION")!
-                )
-                .Options
-        );
+    private TrackingDbContext CreateContext() => database.CreateDbContext();
 
     private static Point Point(double x, double y = 0.5) => new(x, y) { SRID = 4326 };
 
@@ -383,6 +374,8 @@ public class GeographyIntegrationTests
         CancellationToken cancellationToken
     )
     {
+        // Wait for PostgreSQL to report the blocked lock; the interval only limits query frequency.
+        using var poll = new PeriodicTimer(TimeSpan.FromMilliseconds(10));
         while (
             !await observer
                 .Database.SqlQuery<bool>(
@@ -391,7 +384,7 @@ public class GeographyIntegrationTests
                 .SingleAsync(cancellationToken)
         )
         {
-            await Task.Delay(10, cancellationToken);
+            await poll.WaitForNextTickAsync(cancellationToken);
         }
     }
 

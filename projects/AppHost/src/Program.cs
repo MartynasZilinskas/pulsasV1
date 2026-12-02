@@ -1,24 +1,4 @@
-using Microsoft.Extensions.Configuration;
-
 var builder = DistributedApplication.CreateBuilder(args);
-IResourceBuilder<ExecutableResource>? web = null;
-const string webHost = "127.0.0.1";
-const int webPort = 5173;
-
-if (builder.ExecutionContext.IsRunMode)
-{
-    web = builder
-        .AddExecutable("web", "mise", "../Web", "exec", "--", "npm", "run", "dev")
-        .WithHttpEndpoint(port: webPort, targetPort: webPort, env: "PORT", isProxied: false)
-        .WithEndpoint("http", endpoint => endpoint.TargetHost = webHost)
-        .WithHttpHealthCheck("/health");
-
-    if (builder.Configuration.GetValue<bool>("Web:ShowcaseOnly"))
-    {
-        await builder.Build().RunAsync();
-        return;
-    }
-}
 
 // Aspire generates the password once and retains it in local user secrets.
 var postgres = builder
@@ -36,29 +16,6 @@ var databaseSetup = builder
     .WithReference(database)
     .WaitFor(database);
 
-if (builder.ExecutionContext.IsRunMode && builder.Configuration.GetValue<bool>("GeographyTests"))
-{
-    builder
-        .AddExecutable(
-            "geography-tests",
-            "mise",
-            "../..",
-            "exec",
-            "--",
-            "dotnet",
-            "test",
-            "tests/Pulsas.Worker.Tests",
-            "--no-restore",
-            "--filter",
-            "FullyQualifiedName~GeographyIntegrationTests|FullyQualifiedName~AdvertIntegrationTests"
-        )
-        .WithEnvironment(
-            "PULSAS_GEOGRAPHY_TEST_CONNECTION",
-            database.Resource.ConnectionStringExpression
-        )
-        .WaitForCompletion(databaseSetup);
-}
-
 var worker = builder
     .AddProject<Projects.Pulsas_Worker_ApiService>("worker")
     .WithReference(database)
@@ -67,11 +24,11 @@ var worker = builder
 var gateway = builder
     .AddProject<Projects.Pulsas_Gateway_ApiService>("gateway")
     .WithHttpHealthCheck("/health");
-if (
-    builder.ExecutionContext.IsRunMode
-    && builder.Configuration.GetValue<bool>("Gateway:EnableReceptionReads")
-)
+if (builder.ExecutionContext.IsRunMode)
 {
+    const string webHost = "127.0.0.1";
+    const int webPort = 5173;
+    var webOrigin = $"http://{webHost}:{webPort}";
     gateway
         .WithEndpoint("http", endpoint =>
         {
@@ -80,17 +37,17 @@ if (
         })
         .WithReference(database)
         .WaitForCompletion(databaseSetup)
-        .WithEnvironment("Gateway__EnableReceptionReads", "true");
-    if (web is not null)
-    {
-        var webOrigin = $"http://{webHost}:{webPort}";
-        gateway.WithEnvironment("Gateway__WebSocketFrontendOrigin", webOrigin);
-        web.WithEnvironment("PULSAS_GATEWAY_URL", gateway.GetEndpoint("http")).WaitFor(gateway);
-    }
-}
+        .WithEnvironment("Gateway__EnableReceptionReads", "true")
+        .WithEnvironment("Gateway__WebSocketFrontendOrigin", webOrigin);
 
-if (builder.ExecutionContext.IsRunMode)
-{
+    builder
+        .AddExecutable("web", "npm", "../Web", "run", "dev")
+        .WithHttpEndpoint(port: webPort, targetPort: webPort, env: "PORT", isProxied: false)
+        .WithEndpoint("http", endpoint => endpoint.TargetHost = webHost)
+        .WithHttpHealthCheck("/health")
+        .WithEnvironment("PULSAS_GATEWAY_URL", gateway.GetEndpoint("http"))
+        .WaitFor(gateway);
+
     var mqtt = builder
         .AddContainer("mqtt", "docker.io/library/eclipse-mosquitto", "2.0.22")
         .WithBindMount(
@@ -99,20 +56,13 @@ if (builder.ExecutionContext.IsRunMode)
             isReadOnly: true
         )
         .WithEndpoint(port: 9001, targetPort: 9001, name: "ws", scheme: "ws");
+    var mqttEndpoint = ReferenceExpression.Create($"{mqtt.GetEndpoint("ws")}/mqtt");
 
-    worker
-        .WithEnvironment(
-            "DummyMqtt__Endpoint",
-            ReferenceExpression.Create($"{mqtt.GetEndpoint("ws")}/mqtt")
-        )
-        .WaitFor(mqtt);
+    worker.WithEnvironment("DummyMqtt__Endpoint", mqttEndpoint).WaitFor(mqtt);
 
     builder
         .AddProject<Projects.Pulsas_TrafficGenerator>("traffic-generator")
-        .WithEnvironment(
-            "TrafficGenerator__Endpoint",
-            ReferenceExpression.Create($"{mqtt.GetEndpoint("ws")}/mqtt")
-        )
+        .WithEnvironment("TrafficGenerator__Endpoint", mqttEndpoint)
         .WithHttpHealthCheck("/health")
         .WaitFor(mqtt)
         .WithHttpCommand("/traffic/start", "Start traffic", commandName: "start-traffic")

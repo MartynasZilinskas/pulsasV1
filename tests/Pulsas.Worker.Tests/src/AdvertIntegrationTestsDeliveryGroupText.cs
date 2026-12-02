@@ -36,7 +36,7 @@ public partial class AdvertIntegrationTestsDelivery
         at = at.AddTicks(-(at.Ticks % 10));
         var text = "[claimed] hello #verbatim";
 
-        await using (var setup = new DeliveryDatabaseFactory().CreateDbContext())
+        await using (var setup = geographyDatabase.CreateDbContext())
         {
             setup.Channels.Add(
                 new Channel
@@ -55,7 +55,7 @@ public partial class AdvertIntegrationTestsDelivery
         try
         {
             using var key = channel.CreateKey();
-            await using (var scenario = new ReportScenario(4))
+            await using (var scenario = CreateScenario(4))
             {
                 var ids = scenario.Receptions;
                 var timestamps = new[] { 1u, 1u, 2u, 1u };
@@ -99,7 +99,7 @@ public partial class AdvertIntegrationTestsDelivery
                         )
                     )
                 );
-                await using (var rolledBack = new DeliveryDatabaseFactory().CreateDbContext())
+                await using (var rolledBack = geographyDatabase.CreateDbContext())
                 {
                     Assert.False(
                         await rolledBack.ChatMessages.AnyAsync(row => row.ChannelId == channelId)
@@ -121,7 +121,7 @@ public partial class AdvertIntegrationTestsDelivery
                     await Process(ReportQueues.Content, packetConfiguration: configuration)
                 );
 
-                await using var check = new DeliveryDatabaseFactory().CreateDbContext();
+                await using var check = geographyDatabase.CreateDbContext();
                 var messages = await check
                     .ChatMessages.Where(row => row.ChannelId == channelId)
                     .ToListAsync();
@@ -162,7 +162,7 @@ public partial class AdvertIntegrationTestsDelivery
         }
         finally
         {
-            await using var cleanup = new DeliveryDatabaseFactory().CreateDbContext();
+            await using var cleanup = geographyDatabase.CreateDbContext();
             var messageIds = await cleanup
                 .ChatMessages.Where(row => row.ChannelId == channelId)
                 .Select(row => row.Id)

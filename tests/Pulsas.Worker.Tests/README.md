@@ -265,31 +265,23 @@ and inspect `packet_receptions`, queue archives and `node_information` in Drizzl
 
 ## Cached PostGIS geography
 
-Run the opt-in suite through Aspire so it receives the existing database connection
-without extracting passwords. From the repository root, start Aspire with:
+Build and start the [disposable PostgreSQL container](#pgmq-transaction-and-ordering-spike)
+below. From the repository root, with mise activated, set `PULSAS_PGMQ_TEST_PORT`
+to its printed port and run:
 
 ```sh
-./aspire.sh run -- --GeographyTests=true
-```
-
-The `geography-tests` resource waits for migrations, runs against **the same
-retained `pulsas_dev` database**, and exits. Inspect it in the dashboard or use
-`./aspire.sh logs geography-tests`; rerun with
-`./aspire.sh resource geography-tests restart`. Normal startup omits this resource.
-With a separately authorized local connection, the equivalent test filter is:
-
-```sh
-mise exec -- dotnet test tests/Pulsas.Worker.Tests \
+dotnet test tests/Pulsas.Worker.Tests \
   --filter 'FullyQualifiedName~GeographyIntegrationTests|FullyQualifiedName~AdvertIntegrationTests'
 ```
 
-Set `PULSAS_GEOGRAPHY_TEST_CONNECTION` securely for that invocation; tests skip if
-it is missing. Never point the suite at a remote/shared database. Tests use reserved
-synthetic region codes `ZQA`, `ZQB`, `ZQC`, `ZQR` around coordinates 0–5 degrees.
-Most roll back; concurrency cases commit UUID-tagged rows and remove only those
-rows afterward. Two rollback-only cases temporarily instrument a database function
-or procedure to prove unchanged inputs skip recomputation. They restore definitions
-on transaction rollback. No databases, schemas, volumes, or existing rows are reset.
+Remove the disposable container and its volume afterward, as shown below. The
+tests skip without the port. The fixture connects to loopback as `pgmq_test`,
+creates and migrates a randomly named database, and drops only that database when
+the suite finishes. Never use an existing development or shared PostgreSQL server.
+The tests do not read Aspire credentials or use `pulsas_dev`. Geography cases use
+synthetic region codes `ZQA`, `ZQB`, `ZQC`, and `ZQR`. Two rollback-only cases
+temporarily instrument a database function or procedure to verify that unchanged
+inputs skip recomputation.
 
 Coverage includes EF hydration, interior/outside/null positions, shared boundaries,
 shape/code edits, direct/bulk deletion, protected historical references, assignment
@@ -298,12 +290,13 @@ node/region writes and deletions in both lock orders. Lock assertions observe re
 PostgreSQL advisory-lock waits, not timing-only sleeps. Repeatable-read writes are
 explicitly rejected by the current implementation.
 
-The same Aspire resource runs `AdvertIntegrationTests`, exercising the real manager,
-codec, signature verification, atomic node writer and PostGIS assignment. The fixture
-requires the retained KUN/PLQ/SQQ/VNO regions and never imports or replaces them.
+The same filter runs `AdvertIntegrationTests`, exercising the real manager,
+codec, signature verification, atomic node writer and PostGIS assignment. The
+fixture seeds synthetic KUN/PLQ/SQQ/VNO rectangles around the generator's sample
+positions; these are not administrative boundaries.
 It verifies ordering, concurrent public-key upserts, omissions/reset, malformed metadata,
 coordinate bounds, signature rejection and future-skew policy. Each case removes only
-its own random-key node. Generated demonstration nodes are not removed by this suite.
+its own random-key node.
 
 `AdvertIntegrationTestsDelivery` exercises the production queue receiver and processor
 against test-owned random PGMQ queues in the migrated database. It verifies durable

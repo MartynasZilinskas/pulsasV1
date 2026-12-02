@@ -37,8 +37,12 @@ using static Pulsas.PacketProcessing.Contracts.Nodes.IAdvertNodeManager;
 
 namespace Pulsas.Worker.Tests;
 
-public partial class AdvertIntegrationTestsDelivery : IAsyncLifetime
+[Collection(nameof(GeographyDatabaseCollection))]
+public partial class AdvertIntegrationTestsDelivery(GeographyDatabase geographyDatabase)
+    : IAsyncLifetime
 {
+    private DeliveryDatabaseFactory Databases => new(geographyDatabase);
+
     private readonly ReportDeliveryOptions settings = new()
     {
         IngestionQueue = "test_in_" + Guid.NewGuid().ToString("N"),
@@ -50,7 +54,7 @@ public partial class AdvertIntegrationTestsDelivery : IAsyncLifetime
 
     public async Task InitializeAsync()
     {
-        await using var database = new DeliveryDatabaseFactory().CreateDbContext();
+        await using var database = geographyDatabase.CreateDbContext();
         await database.Database.OpenConnectionAsync();
         var queue = new NpgmqClient((NpgsqlConnection)database.Database.GetDbConnection());
         foreach (
@@ -69,7 +73,7 @@ public partial class AdvertIntegrationTestsDelivery : IAsyncLifetime
 
     public async Task DisposeAsync()
     {
-        await using var database = new DeliveryDatabaseFactory().CreateDbContext();
+        await using var database = geographyDatabase.CreateDbContext();
         await database.Database.OpenConnectionAsync();
         var queue = new NpgmqClient((NpgsqlConnection)database.Database.GetDbConnection());
         foreach (
@@ -85,25 +89,18 @@ public partial class AdvertIntegrationTestsDelivery : IAsyncLifetime
         }
     }
 
-    private class DeliveryDatabaseFactory(SaveChangesInterceptor? interceptor = null)
+    private class DeliveryDatabaseFactory(GeographyDatabase database)
         : IDbContextFactory<TrackingDbContext>
     {
-        public TrackingDbContext CreateDbContext()
-        {
-            var options = TrackingDatabase.Configure(
-                new DbContextOptionsBuilder<TrackingDbContext>(),
-                Environment.GetEnvironmentVariable("PULSAS_GEOGRAPHY_TEST_CONNECTION")!
-            );
-            if (interceptor is not null)
-            {
-                options.AddInterceptors(interceptor);
-            }
-            return new(options.Options);
-        }
+        public TrackingDbContext CreateDbContext() => database.CreateDbContext();
     }
+
+    private ReportScenario CreateScenario(int count, params AdvertSigningKey[] keys) =>
+        new(Databases, count, keys);
 
     private class ReportScenario : IAsyncDisposable
     {
+        private readonly DeliveryDatabaseFactory databases;
         private readonly AdvertSigningKey observerKey = AdvertSigningKey.Generate();
         private readonly List<byte[]> nodeKeys = [];
         public ObserverIdentity Observer { get; }
@@ -112,8 +109,9 @@ public partial class AdvertIntegrationTestsDelivery : IAsyncLifetime
 
         public byte[] ObserverBytes => observerKey.PublicKey.ToArray();
 
-        public ReportScenario(int count, params AdvertSigningKey[] keys)
+        public ReportScenario(DeliveryDatabaseFactory databases, int count, AdvertSigningKey[] keys)
         {
+            this.databases = databases;
             Observer = new(Convert.ToHexStringLower(observerKey.PublicKey.AsSpan()), "test");
             Receptions = Enumerable.Range(0, count).Select(_ => Guid.NewGuid()).ToArray();
             nodeKeys.AddRange(keys.Select(key => key.PublicKey.ToArray()));
@@ -126,10 +124,7 @@ public partial class AdvertIntegrationTestsDelivery : IAsyncLifetime
             int index = 0,
             string? topic = null
         ) =>
-            new ReportReceiver(
-                new DeliveryDatabaseFactory(),
-                Options.Create(options)
-            ).ReceiveReportAsync(
+            new ReportReceiver(databases, Options.Create(options)).ReceiveReportAsync(
                 new(
                     Receptions[index],
                     [.. report.ToArray()],
@@ -145,6 +140,7 @@ public partial class AdvertIntegrationTestsDelivery : IAsyncLifetime
             try
             {
                 await AdvertIntegrationTestsDelivery.CleanAsync(
+                    databases,
                     Receptions,
                     Broker,
                     ObserverBytes,
@@ -161,7 +157,7 @@ public partial class AdvertIntegrationTestsDelivery : IAsyncLifetime
     [GeographyFact]
     public async Task Receiver_durably_accepts_original_report_without_inline_processing()
     {
-        var databases = new DeliveryDatabaseFactory();
+        var databases = Databases;
         var receptionId = Guid.NewGuid();
         var at = DateTimeOffset.UtcNow;
         await new ReportReceiver(databases, Options.Create(settings)).ReceiveReportAsync(
@@ -221,7 +217,7 @@ public partial class AdvertIntegrationTestsDelivery : IAsyncLifetime
         ILogger<ReportQueueProcessor>? logger = null
     )
     {
-        await using var database = new DeliveryDatabaseFactory().CreateDbContext();
+        await using var database = geographyDatabase.CreateDbContext();
         queue = queue == ReportQueues.Ingestion ? settings.IngestionQueue : settings.ContentQueue;
         return await Processor(
                 database,
@@ -299,7 +295,7 @@ public partial class AdvertIntegrationTestsDelivery : IAsyncLifetime
     )
     {
         using var key = AdvertSigningKey.Generate();
-        await using var scenario = new ReportScenario(2, key);
+        await using var scenario = CreateScenario(2, key);
         var observer = scenario.Observer;
         var broker = scenario.Broker;
         var ids = scenario.Receptions;
@@ -318,8 +314,8 @@ public partial class AdvertIntegrationTestsDelivery : IAsyncLifetime
         }
         var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var count = 0;
-        await using var first = new DeliveryDatabaseFactory().CreateDbContext();
-        await using var second = new DeliveryDatabaseFactory().CreateDbContext();
+        await using var first = geographyDatabase.CreateDbContext();
+        await using var second = geographyDatabase.CreateDbContext();
         Task<bool> Attempt(TrackingDbContext database) =>
             Processor(
                     database,
@@ -346,7 +342,7 @@ public partial class AdvertIntegrationTestsDelivery : IAsyncLifetime
             retry++
         ) { }
         Assert.False(await Process(ReportQueues.Ingestion));
-        await using var check = new DeliveryDatabaseFactory().CreateDbContext();
+        await using var check = geographyDatabase.CreateDbContext();
         var rows = await check
             .MeshPacketReceptions.Where(row => ids.Contains(row.Id))
             .Include(row => row.Packet)
@@ -370,10 +366,7 @@ public partial class AdvertIntegrationTestsDelivery : IAsyncLifetime
 
             // Neither broker, region nor delivery arrival participates in reception identity.
             var incomingBroker = $"ws://duplicate-{Guid.NewGuid():N}.invalid/mqtt";
-            await new ReportReceiver(
-                new DeliveryDatabaseFactory(),
-                Options.Create(settings)
-            ).ReceiveReportAsync(
+            await new ReportReceiver(Databases, Options.Create(settings)).ReceiveReportAsync(
                 new(
                     Guid.NewGuid(),
                     [.. ObserverReports.Packet(observer, raw, at)],
@@ -462,7 +455,7 @@ public partial class AdvertIntegrationTestsDelivery : IAsyncLifetime
     public async Task Existing_packet_reception_identity_race_retries_without_duplicate_content_work()
     {
         using var key = AdvertSigningKey.Generate();
-        await using var scenario = new ReportScenario(3, key);
+        await using var scenario = CreateScenario(3, key);
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
         var at = DateTimeOffset.UtcNow;
         var raw = ObserverReports.CreateAdvert(key, 1, at);
@@ -484,8 +477,8 @@ public partial class AdvertIntegrationTestsDelivery : IAsyncLifetime
         }
         var race = new ReceptionCreationRace();
         var logger = new ReceptionLogger();
-        await using var first = new DeliveryDatabaseFactory(race).CreateDbContext();
-        await using var second = new DeliveryDatabaseFactory(race).CreateDbContext();
+        await using var first = geographyDatabase.CreateDbContext(race);
+        await using var second = geographyDatabase.CreateDbContext(race);
         Assert.All(
             await Task.WhenAll(
                 Processor(first, logger: logger)
@@ -498,7 +491,7 @@ public partial class AdvertIntegrationTestsDelivery : IAsyncLifetime
         Assert.Equal("ux_receptions_identity", Assert.Single(race.Constraints));
         // The losing claim rereads the winner and archives its duplicate before returning.
         Assert.False(await Process(ReportQueues.Ingestion, logger: logger));
-        await using var check = new DeliveryDatabaseFactory().CreateDbContext();
+        await using var check = geographyDatabase.CreateDbContext();
         Assert.Equal(
             2,
             await check.MeshPacketReceptions.CountAsync(row => scenario.Receptions.Contains(row.Id))
@@ -514,7 +507,7 @@ public partial class AdvertIntegrationTestsDelivery : IAsyncLifetime
     public async Task Queue_accepts_operator_defined_region_identifier()
     {
         var code = $"žemaitija-north_{Guid.NewGuid():N}";
-        await using var database = new DeliveryDatabaseFactory().CreateDbContext();
+        await using var database = geographyDatabase.CreateDbContext();
         database.Regions.Add(
             new StoredRegion
             {
@@ -526,7 +519,7 @@ public partial class AdvertIntegrationTestsDelivery : IAsyncLifetime
         await database.SaveChangesAsync();
         try
         {
-            await using var scenario = new ReportScenario(1);
+            await using var scenario = CreateScenario(1);
             var at = DateTimeOffset.UtcNow;
             await scenario.ReceiveAsync(
                 settings,
@@ -554,7 +547,7 @@ public partial class AdvertIntegrationTestsDelivery : IAsyncLifetime
     {
         using var key = AdvertSigningKey.Generate();
         using var otherKey = AdvertSigningKey.Generate();
-        await using var scenario = new ReportScenario(3, key, otherKey);
+        await using var scenario = CreateScenario(3, key, otherKey);
         var observer = scenario.Observer;
         var ids = scenario.Receptions;
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -575,7 +568,7 @@ public partial class AdvertIntegrationTestsDelivery : IAsyncLifetime
                 );
                 Assert.True(await Process(ReportQueues.Ingestion));
             }
-            await using var database = new DeliveryDatabaseFactory().CreateDbContext();
+            await using var database = geographyDatabase.CreateDbContext();
             blocked = Processor(
                     database,
                     new BlockingAfterWrite(
@@ -587,7 +580,7 @@ public partial class AdvertIntegrationTestsDelivery : IAsyncLifetime
                 .ProcessNextAsync(settings.ContentQueue, timeout.Token);
             await entered.Task.WaitAsync(timeout.Token);
             Assert.True(await Process(ReportQueues.Content));
-            await using (var check = new DeliveryDatabaseFactory().CreateDbContext())
+            await using (var check = geographyDatabase.CreateDbContext())
             {
                 Assert.True(
                     await check.MeshNodes.AnyAsync(node =>
@@ -620,7 +613,7 @@ public partial class AdvertIntegrationTestsDelivery : IAsyncLifetime
     public async Task Host_shutdown_rolls_back_in_flight_content_and_claim_then_can_resume()
     {
         using var key = AdvertSigningKey.Generate();
-        await using var scenario = new ReportScenario(1, key);
+        await using var scenario = CreateScenario(1, key);
         var observer = scenario.Observer;
         var at = DateTimeOffset.UtcNow;
         await scenario.ReceiveAsync(
@@ -634,7 +627,7 @@ public partial class AdvertIntegrationTestsDelivery : IAsyncLifetime
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var builder = Host.CreateEmptyApplicationBuilder(new HostApplicationBuilderSettings());
         builder.Services.AddSingleton(Options.Create(settings with { ContentConcurrency = 1 }));
-        builder.Services.AddScoped(_ => new DeliveryDatabaseFactory().CreateDbContext());
+        builder.Services.AddScoped(_ => geographyDatabase.CreateDbContext());
         builder.Services.AddScoped<IReportQueueProcessor>(provider =>
         {
             var database = provider.GetRequiredService<TrackingDbContext>();
@@ -664,7 +657,7 @@ public partial class AdvertIntegrationTestsDelivery : IAsyncLifetime
         }
         Assert.True(consumer.ExecuteTask!.IsCompletedSuccessfully);
 
-        await using var check = new DeliveryDatabaseFactory().CreateDbContext();
+        await using var check = geographyDatabase.CreateDbContext();
         Assert.False(
             await check.MeshNodes.AnyAsync(node => node.PublicKey == key.PublicKey.ToArray())
         );
@@ -711,7 +704,7 @@ public partial class AdvertIntegrationTestsDelivery : IAsyncLifetime
         string envelope
     )
     {
-        await using var database = new DeliveryDatabaseFactory().CreateDbContext();
+        await using var database = geographyDatabase.CreateDbContext();
         var queue = await QueueAsync(database);
         var id = await queue.SendAsync(settings.IngestionQueue, envelope);
         Assert.True(await Process(ReportQueues.Ingestion));
@@ -731,12 +724,12 @@ public partial class AdvertIntegrationTestsDelivery : IAsyncLifetime
         string reason
     )
     {
-        await using var scenario = new ReportScenario(1);
+        await using var scenario = CreateScenario(1);
         var report = reason == "MalformedJson" ? "{"u8.ToArray() : "[]"u8.ToArray();
         await scenario.ReceiveAsync(settings, report, DateTimeOffset.UtcNow);
         Assert.True(await Process(ReportQueues.Ingestion));
         Assert.False(await Process(ReportQueues.Ingestion));
-        await using var database = new DeliveryDatabaseFactory().CreateDbContext();
+        await using var database = geographyDatabase.CreateDbContext();
         Assert.False(
             await database.MeshPacketReceptions.AnyAsync(row => row.Id == scenario.Receptions[0])
         );
@@ -756,7 +749,7 @@ public partial class AdvertIntegrationTestsDelivery : IAsyncLifetime
     )
     {
         using var key = AdvertSigningKey.Generate();
-        await using var scenario = new ReportScenario(2, key);
+        await using var scenario = CreateScenario(2, key);
         var at = DateTimeOffset.UtcNow;
         at = at.AddTicks(-(at.Ticks % 10)); // PostgreSQL timestamps retain microseconds.
         await scenario.ReceiveAsync(
@@ -780,7 +773,7 @@ public partial class AdvertIntegrationTestsDelivery : IAsyncLifetime
         Assert.True(await Process(ReportQueues.Content));
         Assert.False(await Process(ReportQueues.Ingestion));
         Assert.False(await Process(ReportQueues.Content));
-        await using var database = new DeliveryDatabaseFactory().CreateDbContext();
+        await using var database = geographyDatabase.CreateDbContext();
         Assert.False(
             await database.MeshPacketReceptions.AnyAsync(row => row.Id == scenario.Receptions[0])
         );
@@ -807,7 +800,7 @@ public partial class AdvertIntegrationTestsDelivery : IAsyncLifetime
     public async Task Retry_attempts_survive_rollback_and_exhaustion_quarantines_original_work()
     {
         using var key = AdvertSigningKey.Generate();
-        await using var scenario = new ReportScenario(1, key);
+        await using var scenario = CreateScenario(1, key);
         var observer = scenario.Observer;
         var broker = scenario.Broker;
         var reception = scenario.Receptions[0];
@@ -825,13 +818,13 @@ public partial class AdvertIntegrationTestsDelivery : IAsyncLifetime
                     new AdvertNodeManager(database, SystemClock.Instance)
                 ))
             );
-            await using var check = new DeliveryDatabaseFactory().CreateDbContext();
+            await using var check = geographyDatabase.CreateDbContext();
             Assert.False(
                 await check.MeshNodes.AnyAsync(node => node.PublicKey == key.PublicKey.ToArray())
             );
         }
         Assert.False(await Process(ReportQueues.Content));
-        await using var database = new DeliveryDatabaseFactory().CreateDbContext();
+        await using var database = geographyDatabase.CreateDbContext();
         var queue = await QueueAsync(database);
         var quarantine = Assert.Single(
             await queue.ReadBatchAsync<QuarantinedReport>(settings.QuarantineQueue)
@@ -856,7 +849,7 @@ public partial class AdvertIntegrationTestsDelivery : IAsyncLifetime
         bool hasRaw
     )
     {
-        await using var scenario = new ReportScenario(2);
+        await using var scenario = CreateScenario(2);
         var observer = scenario.Observer;
         var broker = scenario.Broker;
         var reception = scenario.Receptions[0];
@@ -870,7 +863,7 @@ public partial class AdvertIntegrationTestsDelivery : IAsyncLifetime
             1
         );
         Assert.True(await Process(ReportQueues.Ingestion));
-        await using var database = new DeliveryDatabaseFactory().CreateDbContext();
+        await using var database = geographyDatabase.CreateDbContext();
         var stored = await database.MeshPacketReceptions.SingleAsync(row => row.Id == reception);
         Assert.Equal(
             hasRaw ? 1 : 2,
@@ -893,7 +886,7 @@ public partial class AdvertIntegrationTestsDelivery : IAsyncLifetime
     public async Task Verified_advert_and_appdata_bytes_survive_queue_ingestion(string appDataHex)
     {
         using var key = AdvertSigningKey.Generate();
-        await using var scenario = new ReportScenario(1, key);
+        await using var scenario = CreateScenario(1, key);
         var at = DateTimeOffset.UtcNow;
         var advert = AdvertCodec.CreateSigned(
             key,
@@ -912,7 +905,7 @@ public partial class AdvertIntegrationTestsDelivery : IAsyncLifetime
             at
         );
         Assert.True(await Process(ReportQueues.Ingestion));
-        await using (var database = new DeliveryDatabaseFactory().CreateDbContext())
+        await using (var database = geographyDatabase.CreateDbContext())
         {
             var reception = await database
                 .MeshPacketReceptions.Include(row => row.Packet)
@@ -935,7 +928,7 @@ public partial class AdvertIntegrationTestsDelivery : IAsyncLifetime
             Assert.Equal(advert.AppData.ToArray(), payload.AppData.ToArray());
         }
         Assert.True(await Process(ReportQueues.Content));
-        await using var projected = new DeliveryDatabaseFactory().CreateDbContext();
+        await using var projected = geographyDatabase.CreateDbContext();
         var stored = await projected
             .MeshPacketReceptions.Where(row => row.Id == scenario.Receptions[0])
             .Select(row => row.Packet!.Content)
@@ -963,7 +956,7 @@ public partial class AdvertIntegrationTestsDelivery : IAsyncLifetime
     )
     {
         using var key = AdvertSigningKey.Generate();
-        await using var scenario = new ReportScenario(1, key);
+        await using var scenario = CreateScenario(1, key);
         var at = DateTimeOffset.UtcNow;
         var raw = Convert.FromHexString(ObserverReports.CreateAdvert(key, 1, at));
         switch (kind)
@@ -987,7 +980,7 @@ public partial class AdvertIntegrationTestsDelivery : IAsyncLifetime
         Assert.True(await Process(ReportQueues.Content));
         Assert.False(await Process(ReportQueues.Content));
 
-        await using var database = new DeliveryDatabaseFactory().CreateDbContext();
+        await using var database = geographyDatabase.CreateDbContext();
         var receptionId = scenario.Receptions[0];
         var reception = await database
             .MeshPacketReceptions.Include(row => row.Packet)
@@ -1040,7 +1033,7 @@ public partial class AdvertIntegrationTestsDelivery : IAsyncLifetime
     public async Task Ingestion_failure_after_writes_rolls_back_and_retry_creates_one_reception()
     {
         using var key = AdvertSigningKey.Generate();
-        await using var scenario = new ReportScenario(1, key);
+        await using var scenario = CreateScenario(1, key);
         var observer = scenario.Observer;
         var broker = scenario.Broker;
         var reception = scenario.Receptions[0];
@@ -1058,13 +1051,13 @@ public partial class AdvertIntegrationTestsDelivery : IAsyncLifetime
                 )
             )
         );
-        await using (var database = new DeliveryDatabaseFactory().CreateDbContext())
+        await using (var database = geographyDatabase.CreateDbContext())
         {
             Assert.False(await database.MeshPacketReceptions.AnyAsync(row => row.Id == reception));
         }
 
         Assert.True(await Process(ReportQueues.Ingestion));
-        await using (var database = new DeliveryDatabaseFactory().CreateDbContext())
+        await using (var database = geographyDatabase.CreateDbContext())
         {
             var row = await database.MeshPacketReceptions.SingleAsync(row => row.Id == reception);
             Assert.NotNull(row.PacketId);
@@ -1080,7 +1073,7 @@ public partial class AdvertIntegrationTestsDelivery : IAsyncLifetime
     public async Task Queue_pipeline_preserves_arrival_and_rolls_back_content_side_effects()
     {
         using var key = AdvertSigningKey.Generate();
-        await using var scenario = new ReportScenario(2, key);
+        await using var scenario = CreateScenario(2, key);
         var observer = scenario.Observer;
         var broker = scenario.Broker;
         var first = scenario.Receptions[0];
@@ -1097,7 +1090,7 @@ public partial class AdvertIntegrationTestsDelivery : IAsyncLifetime
         );
         Assert.True(await Process(ReportQueues.Ingestion));
         Assert.True(await Process(ReportQueues.Ingestion));
-        await using (var database = new DeliveryDatabaseFactory().CreateDbContext())
+        await using (var database = geographyDatabase.CreateDbContext())
         {
             var receptions = await database
                 .MeshPacketReceptions.Where(row => row.Id == first || row.Id == second)
@@ -1116,7 +1109,7 @@ public partial class AdvertIntegrationTestsDelivery : IAsyncLifetime
             Assert.All(receptions, row => Assert.Null(row.HeardAt));
         }
         Assert.True(await Process(ReportQueues.Content));
-        await using (var database = new DeliveryDatabaseFactory().CreateDbContext())
+        await using (var database = geographyDatabase.CreateDbContext())
         {
             Assert.Null(
                 (
@@ -1131,7 +1124,7 @@ public partial class AdvertIntegrationTestsDelivery : IAsyncLifetime
                 new AdvertNodeManager(database, SystemClock.Instance)
             ))
         );
-        await using (var database = new DeliveryDatabaseFactory().CreateDbContext())
+        await using (var database = geographyDatabase.CreateDbContext())
         {
             Assert.Null(
                 (
@@ -1142,7 +1135,7 @@ public partial class AdvertIntegrationTestsDelivery : IAsyncLifetime
             );
         }
         Assert.True(await Process(ReportQueues.Content));
-        await using (var database = new DeliveryDatabaseFactory().CreateDbContext())
+        await using (var database = geographyDatabase.CreateDbContext())
         {
             Assert.Equal(
                 "synthetic-1",
@@ -1163,10 +1156,10 @@ public partial class AdvertIntegrationTestsDelivery : IAsyncLifetime
     }
 
     [GeographyFact]
-    public async Task Queue_projects_generator_adverts_into_each_real_region()
+    public async Task Queue_projects_generator_adverts_into_each_fixture_region()
     {
         using var key = AdvertSigningKey.Generate();
-        await using var scenario = new ReportScenario(4, key);
+        await using var scenario = CreateScenario(4, key);
         var regions = new[] { "KUN", "PLQ", "SQQ", "VNO" };
         var at = DateTimeOffset.UtcNow;
         for (var round = 1; round <= regions.Length; round++)
@@ -1180,7 +1173,7 @@ public partial class AdvertIntegrationTestsDelivery : IAsyncLifetime
             await scenario.ReceiveAsync(settings, report, receivedAt, round - 1);
             Assert.True(await Process(ReportQueues.Ingestion));
             Assert.True(await Process(ReportQueues.Content));
-            await using var database = new DeliveryDatabaseFactory().CreateDbContext();
+            await using var database = geographyDatabase.CreateDbContext();
             var node = await database.MeshNodes.SingleAsync(item =>
                 item.PublicKey == key.PublicKey.ToArray()
             );
@@ -1198,13 +1191,14 @@ public partial class AdvertIntegrationTestsDelivery : IAsyncLifetime
     }
 
     private static async Task CleanAsync(
+        DeliveryDatabaseFactory databases,
         Guid[] receptions,
         string broker,
         byte[] observer,
         IReadOnlyCollection<byte[]> nodes
     )
     {
-        await using var database = new DeliveryDatabaseFactory().CreateDbContext();
+        await using var database = databases.CreateDbContext();
         var packetIds = await database
             .MeshPacketReceptions.Where(row => receptions.Contains(row.Id))
             .Select(row => row.PacketId)

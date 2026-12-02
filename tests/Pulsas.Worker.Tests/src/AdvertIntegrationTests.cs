@@ -15,27 +15,17 @@ using static Pulsas.PacketProcessing.Contracts.Nodes.IAdvertNodeManager;
 
 namespace Pulsas.Worker.Tests;
 
-// Uses the retained database and removes only rows owned by each random signing key.
-public class AdvertIntegrationTests
+[Collection(nameof(GeographyDatabaseCollection))]
+public class AdvertIntegrationTests(GeographyDatabase geographyDatabase)
 {
-    private class DatabaseFactory(SaveChangesInterceptor? interceptor = null)
-        : IDbContextFactory<TrackingDbContext>
+    private class DatabaseFactory(
+        GeographyDatabase database,
+        SaveChangesInterceptor? interceptor = null
+    ) : IDbContextFactory<TrackingDbContext>
     {
-        public TrackingDbContext CreateDbContext()
-        {
-            var options = TrackingDatabase.Configure(
-                new DbContextOptionsBuilder<TrackingDbContext>(),
-                Environment.GetEnvironmentVariable("PULSAS_GEOGRAPHY_TEST_CONNECTION")!
-            );
-            if (interceptor is not null)
-            {
-                options.AddInterceptors(interceptor);
-            }
-            return new(options.Options);
-        }
+        public TrackingDbContext CreateDbContext() => database.CreateDbContext(interceptor);
     }
 
-    private static readonly DatabaseFactory Databases = new();
     private static readonly DateTimeOffset At = new(2026, 11, 14, 12, 0, 0, TimeSpan.Zero);
     private static readonly uint Timestamp = (uint)At.ToUnixTimeSeconds();
 
@@ -69,9 +59,11 @@ public class AdvertIntegrationTests
         }
     }
 
-    private static IAdvertNodeManager Manager(
-        IDbContextFactory<TrackingDbContext>? databases = null
-    ) => new ContextPerAttemptAdvertNodeManager(databases ?? Databases, SystemClock.Instance);
+    private IAdvertNodeManager Manager(IDbContextFactory<TrackingDbContext>? databases = null) =>
+        new ContextPerAttemptAdvertNodeManager(
+            databases ?? new DatabaseFactory(geographyDatabase),
+            SystemClock.Instance
+        );
 
     private static AdvertPayload Signed(
         AdvertSigningKey key,
@@ -89,16 +81,16 @@ public class AdvertIntegrationTests
                 )
         );
 
-    private static async Task<MeshNode> Read(byte[] key)
+    private async Task<MeshNode> Read(byte[] key)
     {
-        await using var database = Databases.CreateDbContext();
-        return await database.MeshNodes.AsNoTracking().SingleAsync(node => node.PublicKey == key);
+        await using var context = geographyDatabase.CreateDbContext();
+        return await context.MeshNodes.AsNoTracking().SingleAsync(node => node.PublicKey == key);
     }
 
-    private static async Task Remove(byte[] key)
+    private async Task Remove(byte[] key)
     {
-        await using var database = Databases.CreateDbContext();
-        await database.MeshNodes.Where(node => node.PublicKey == key).ExecuteDeleteAsync();
+        await using var context = geographyDatabase.CreateDbContext();
+        await context.MeshNodes.Where(node => node.PublicKey == key).ExecuteDeleteAsync();
     }
 
     private class CreationRace : SaveChangesInterceptor
@@ -139,7 +131,7 @@ public class AdvertIntegrationTests
         using var key = AdvertSigningKey.Generate();
         var publicKey = key.PublicKey.ToArray();
         var race = new CreationRace();
-        var manager = Manager(new DatabaseFactory(race));
+        var manager = Manager(new DatabaseFactory(geographyDatabase, race));
         try
         {
             var outcomes = await Task.WhenAll(
@@ -304,7 +296,7 @@ public class AdvertIntegrationTests
                 ProcessAdvertError.InvalidSignature,
                 await manager.ProcessAdvertAsync(new(tampered, At), CancellationToken.None)
             );
-            await using (var database = Databases.CreateDbContext())
+            await using (var database = geographyDatabase.CreateDbContext())
             {
                 Assert.False(
                     await database.MeshNodes.AnyAsync(node => node.PublicKey == publicKey)
@@ -364,7 +356,7 @@ public class AdvertIntegrationTests
             var node = await Read(publicKey);
             Assert.Equal("version-15", node.Name);
             Assert.Equal((long)Timestamp + 15, node.AdvertMetadataTimestamp);
-            await using (var database = Databases.CreateDbContext())
+            await using (var database = geographyDatabase.CreateDbContext())
             {
                 await database
                     .MeshNodes.Where(item => item.Id == node.Id)
