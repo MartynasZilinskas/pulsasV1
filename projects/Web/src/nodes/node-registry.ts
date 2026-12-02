@@ -5,6 +5,7 @@ export type MeshNodeRecord = RegistryNodeFragment;
 
 type NodeRegistryState = {
     nodesById: ReadonlyMap<string, MeshNodeRecord>;
+    loadGeneration: number;
     loadStatus: "idle" | "loading" | "complete" | "error" | "interrupted";
     syncStatus: "idle" | "requested" | "receiving" | "stale";
     loadError: unknown;
@@ -13,6 +14,7 @@ type NodeRegistryState = {
 
 export const nodeRegistryStore = createStore<NodeRegistryState>(() => ({
     nodesById: new Map(),
+    loadGeneration: 0,
     loadStatus: "idle",
     syncStatus: "idle",
     loadError: null,

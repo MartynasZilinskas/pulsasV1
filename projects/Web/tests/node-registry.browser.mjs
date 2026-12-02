@@ -88,8 +88,8 @@ test(
         const readRegistry = () =>
             page.evaluate(async () => {
                 const { nodeRegistryStore } = await import("/src/nodes/node-registry.ts");
-                const { nodesById, loadStatus } = nodeRegistryStore.getState();
-                return { name: nodesById.get("node-id")?.name, loadStatus };
+                const { nodesById, loadStatus, loadGeneration } = nodeRegistryStore.getState();
+                return { name: nodesById.get("node-id")?.name, loadStatus, loadGeneration };
             });
         await page.waitForFunction(async () => {
             const { nodeRegistryStore } = await import("/src/nodes/node-registry.ts");
@@ -99,18 +99,23 @@ test(
                 liveActivityStore.getState().transportStatus === "connected"
             );
         });
-        assert.deepEqual(await readRegistry(), { name: "Snapshot", loadStatus: "complete" });
+        assert.deepEqual(await readRegistry(), {
+            name: "Snapshot",
+            loadStatus: "complete",
+            loadGeneration: 1,
+        });
         const active = subscriptions.filter((operation) => operation.id);
         assert.equal(active.length, 1, "StrictMode must leave only one subscribed socket");
-        assert.ok(
-            pages >= 1 && pages <= 2,
-            "StrictMode may dispatch the first fetch before aborting it",
-        );
+        assert.equal(pages, 1, "StrictMode must not start a throwaway HTTP load");
         const pagesBeforeNavigation = pages;
 
         await page.getByRole("link", { name: "Nodes", exact: true }).click();
         await page.waitForURL(`${origin}/nodes`);
-        assert.deepEqual(await readRegistry(), { name: "Snapshot", loadStatus: "complete" });
+        assert.deepEqual(await readRegistry(), {
+            name: "Snapshot",
+            loadStatus: "complete",
+            loadGeneration: 1,
+        });
         const [{ socket, id }] = active;
         socket.send(
             JSON.stringify({

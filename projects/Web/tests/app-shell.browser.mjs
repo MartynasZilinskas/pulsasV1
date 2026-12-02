@@ -29,6 +29,10 @@ async function withShell(options, verify, useAgent = false) {
         if (target.origin === origin && target.pathname === "/graphql") {
             const empty = { edges: [], pageInfo: { hasNextPage: false, endCursor: null } };
             const { query, operationName } = request.postDataJSON();
+            if (operationName === "InitialMapCenter")
+                return route.fulfill({ json: { data: { initialMapCenter: null } } });
+            if (operationName === "NodeRegistry")
+                return route.fulfill({ json: { data: { meshNodes: empty } } });
             if (operationName === "PacketHistory")
                 return route.fulfill({ json: { data: { meshPacketReceptions: empty } } });
             if (operationName === "PacketFilterOptions")

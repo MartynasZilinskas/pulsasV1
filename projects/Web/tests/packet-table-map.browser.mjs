@@ -29,6 +29,22 @@ async function withIncomingPackets(width, touch, verify) {
     await context.route("**/*", (route) => {
         const target = new URL(route.request().url());
         if (target.origin === "https://tiles.openfreemap.org") return route.abort();
+        if (target.origin === origin && target.pathname === "/graphql") {
+            const { operationName } = route.request().postDataJSON();
+            if (operationName === "InitialMapCenter")
+                return route.fulfill({ json: { data: { initialMapCenter: null } } });
+            if (operationName === "NodeRegistry")
+                return route.fulfill({
+                    json: {
+                        data: {
+                            meshNodes: {
+                                edges: [],
+                                pageInfo: { hasNextPage: false, endCursor: null },
+                            },
+                        },
+                    },
+                });
+        }
         if (target.origin !== origin || /^\/(api|graphql)(\/|$)/.test(target.pathname)) {
             blocked.push(target.href);
             return route.abort();

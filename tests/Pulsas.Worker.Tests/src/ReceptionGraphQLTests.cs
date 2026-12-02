@@ -1,5 +1,6 @@
 using System.Buffers;
 using System.Collections.Immutable;
+using System.Globalization;
 using System.Runtime.CompilerServices;
 using System.Text.Json;
 using Funcky.Monads;
@@ -55,6 +56,84 @@ public class ReceptionGraphQLTests
           } }
         }
         """;
+
+    [Theory]
+    [InlineData(null, null)]
+    [InlineData("55.25", "23.75")]
+    [InlineData("0", "0")]
+    public async Task Initial_map_center_is_optional_configuration(
+        string? latitude,
+        string? longitude
+    )
+    {
+        await using var app = BuildMapGateway(latitude, longitude);
+        var executor = await GetExecutorAsync(app, CancellationToken.None);
+        using var result = await ExecuteAsync(
+            executor,
+            "{ initialMapCenter { latitude longitude } }",
+            null,
+            CancellationToken.None
+        );
+        Assert.False(
+            result.RootElement.TryGetProperty("errors", out _),
+            result.RootElement.ToString()
+        );
+        var center = result.RootElement.GetProperty("data").GetProperty("initialMapCenter");
+        if (latitude is null)
+        {
+            Assert.Equal(JsonValueKind.Null, center.ValueKind);
+        }
+        else
+        {
+            Assert.Equal(
+                double.Parse(latitude, CultureInfo.InvariantCulture),
+                center.GetProperty("latitude").GetDouble()
+            );
+            Assert.NotNull(longitude);
+            Assert.Equal(
+                double.Parse(longitude, CultureInfo.InvariantCulture),
+                center.GetProperty("longitude").GetDouble()
+            );
+        }
+    }
+
+    [Theory]
+    [InlineData("55", null)]
+    [InlineData(null, "23")]
+    [InlineData("91", "23")]
+    [InlineData("55", "-181")]
+    [InlineData("NaN", "23")]
+    [InlineData("55", "Infinity")]
+    public void Invalid_initial_map_center_fails_gateway_configuration(
+        string? latitude,
+        string? longitude
+    )
+    {
+        var error = Assert.Throws<InvalidOperationException>(() =>
+            BuildMapGateway(latitude, longitude)
+        );
+        Assert.Contains("Gateway:InitialMapCenter", error.Message);
+    }
+
+    private static WebApplication BuildMapGateway(string? latitude, string? longitude) =>
+        GatewayApplication.Build(new() { EnvironmentName = Environments.Development }, builder =>
+        {
+            builder.Configuration.Sources.Clear();
+            var settings = new Dictionary<string, string?>
+            {
+                ["Gateway:EnableReceptionReads"] = "true",
+                ["ConnectionStrings:pulsas"] = "Host=127.0.0.1;Database=unused",
+            };
+            if (latitude is not null)
+            {
+                settings.Add("Gateway:InitialMapCenter:Latitude", latitude);
+            }
+            if (longitude is not null)
+            {
+                settings.Add("Gateway:InitialMapCenter:Longitude", longitude);
+            }
+            builder.Configuration.AddInMemoryCollection(settings);
+        });
 
     [Theory]
     [InlineData(

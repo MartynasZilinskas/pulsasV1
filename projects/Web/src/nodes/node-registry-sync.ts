@@ -24,7 +24,17 @@ let current: RegistryRun | undefined;
 export function NodeRegistrySync() {
     useEffect(() => {
         const url = import.meta.env.PULSAS_GRAPHQL_SOCKET_URL as string | undefined;
-        if (url) return startNodeRegistrySync(url);
+        if (!url) return;
+        let disposed = false;
+        let stop: (() => void) | undefined;
+        // StrictMode's setup/cleanup probe must not start a throwaway registry load.
+        queueMicrotask(() => {
+            if (!disposed) stop = startNodeRegistrySync(url);
+        });
+        return () => {
+            disposed = true;
+            stop?.();
+        };
     }, []);
 
     return null;
@@ -52,12 +62,13 @@ export function reconnectNodeRegistry() {
 function startRun(url: string) {
     const run: RegistryRun = { url, abort: new AbortController() };
     current = run;
-    nodeRegistryStore.setState({
+    nodeRegistryStore.setState(({ loadGeneration }) => ({
+        loadGeneration: loadGeneration + 1,
         loadStatus: "loading",
         syncStatus: "requested",
         loadError: null,
         syncError: null,
-    });
+    }));
     void loadRegistry(run);
 
     const client = openGraphQLSocket(url, (reason) => endSubscription(run, reason));

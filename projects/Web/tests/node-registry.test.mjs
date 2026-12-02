@@ -199,8 +199,10 @@ test("disconnect before acknowledgment does not restart loading; operation compl
     await page(0, [node("snapshot")]);
     assert.equal(nodeRegistryStore.getState().syncStatus, "stale");
     assert.equal(nodeRegistryStore.getState().loadStatus, "complete");
+    assert.equal(nodeRegistryStore.getState().loadGeneration, 1);
 
     reconnectNodeRegistry();
+    assert.equal(nodeRegistryStore.getState().loadGeneration, 2);
     const shared = getGraphQLSocket();
     const active = sockets[1];
     await active.acknowledge();
@@ -312,8 +314,10 @@ test("setup, cleanup, and remount leave only the new run able to update the regi
     stop();
     assert.equal(first.readyState, Socket.CLOSED);
     assert.equal(requests[0].signal.aborted, true);
+    assert.equal(nodeRegistryStore.getState().loadGeneration, 1);
 
     stop = startNodeRegistrySync(socketUrl);
+    assert.equal(nodeRegistryStore.getState().loadGeneration, 2);
     await sockets[1].acknowledge();
     await page(0, [node("discarded")]);
     await page(1, [node("current")]);

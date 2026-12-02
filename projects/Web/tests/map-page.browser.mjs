@@ -3,6 +3,40 @@ import { after, before, test } from "node:test";
 import { chromium } from "playwright";
 
 const origin = `http://127.0.0.1:${process.env.PULSAS_WEB_TEST_PORT ?? 5173}`;
+const nodeId = (index) => `00000000-0000-4000-8000-${String(index).padStart(12, "0")}`;
+const firstNodeId = nodeId(1);
+const node = (index, name, location, role = "REPEATER") => ({
+    id: nodeId(index),
+    publicKey: index.toString(16).padStart(64, "0"),
+    name,
+    role,
+    sourceType: "ObservedAdvert",
+    location,
+});
+const coordinates = (longitude, latitude) => ({ longitude, latitude });
+const registryNodes = [
+    ...Array.from({ length: 36 }, (_, index) =>
+        node(
+            index + 1,
+            `Klaipėda ${String(index + 1).padStart(4, "0")}`,
+            coordinates(21.14, 55.71),
+        ),
+    ),
+    ...Array.from({ length: 32 }, (_, index) =>
+        node(index + 37, `Kaunas ${index + 1}`, coordinates(23.9 + index * 0.0002, 54.9)),
+    ),
+    node(69, "Reykjavík relay", coordinates(-21.94, 64.15)),
+    node(70, "Helsinki relay", coordinates(24.95, 60.17)),
+    node(71, "Unlocated relay", null),
+    ...Array.from({ length: 44 }, (_, index) =>
+        node(index + 72, `Kaunas east ${index + 1}`, coordinates(24.07 + index * 0.0002, 55.02)),
+    ),
+];
+const registryPage = (nodes, endCursor = null) => ({
+    edges: nodes.map((node) => ({ node })),
+    pageInfo: { hasNextPage: endCursor !== null, endCursor },
+});
+const desktop = { viewport: { width: 1440, height: 1000 } };
 let browser;
 
 before(async () => {
@@ -15,7 +49,7 @@ after(async () => {
     await browser?.close();
 });
 
-async function withMap(options, verify, prepare) {
+async function withMap(options, verify, prepare, data = {}) {
     const context = await browser.newContext({
         reducedMotion: "reduce",
         serviceWorkers: "block",
@@ -23,10 +57,41 @@ async function withMap(options, verify, prepare) {
     });
     const errors = [];
     const unexpected = [];
-    await context.routeWebSocket("**/*", (socket) => socket.close());
-    await context.route("**/*", (route) => {
+    await context.routeWebSocket("**/*", (socket) => {
+        if (!new URL(socket.url()).pathname.endsWith("/graphql/ws")) return socket.close();
+        socket.onMessage((raw) => {
+            const message = JSON.parse(raw);
+            if (message.type === "connection_init")
+                socket.send(JSON.stringify({ type: "connection_ack" }));
+            else if (
+                message.type === "subscribe" &&
+                message.payload.query.includes("meshNodeChanged")
+            )
+                data.onSubscription?.(socket, message.id);
+            else if (message.type !== "complete")
+                unexpected.push(message.payload?.query ?? message.type);
+        });
+    });
+    await context.route("**/*", async (route) => {
         const target = new URL(route.request().url());
         if (target.origin === "https://tiles.openfreemap.org") return route.abort();
+        if (target.origin === origin && target.pathname === "/graphql") {
+            const { operationName, variables } = route.request().postDataJSON();
+            if (operationName === "InitialMapCenter")
+                return route.fulfill({
+                    json: data.readCenter
+                        ? await data.readCenter()
+                        : { data: { initialMapCenter: (await data.center) ?? null } },
+                });
+            if (operationName === "NodeRegistry") {
+                const meshNodes = data.readPage
+                    ? await data.readPage(variables.after)
+                    : variables.after
+                      ? registryPage(registryNodes.slice(100))
+                      : registryPage(registryNodes.slice(0, 100), "next");
+                return route.fulfill({ json: { data: { meshNodes } } });
+            }
+        }
         if (target.origin !== origin || /^\/(api|graphql)(\/|$)/.test(target.pathname)) {
             unexpected.push(target.href);
             return route.abort();
@@ -46,7 +111,17 @@ async function withMap(options, verify, prepare) {
         assert.equal((await page.goto(`${origin}/map?mapDiagnostics`)).status(), 200);
         await page.getByRole("heading", { name: "Map", exact: true, level: 1 }).waitFor();
         await page.getByRole("region", { name: "Map workspace", exact: true }).waitFor();
+        await data.beforeRender?.(page);
         await page.waitForFunction(() => window.renderedMap?.zoom !== undefined);
+        if (!data.readPage) {
+            await page.waitForFunction(async () => {
+                const { nodeRegistryStore } = await import("/src/nodes/node-registry.ts");
+                return nodeRegistryStore.getState().loadStatus === "complete";
+            });
+            await page.waitForFunction(
+                () => window.renderedMap?.zoom < 10 && window.renderedMap.markerIds.length > 0,
+            );
+        }
         await verify(page);
         assert.deepEqual(errors, []);
         assert.deepEqual(unexpected, []);
@@ -54,6 +129,670 @@ async function withMap(options, verify, prepare) {
         await context.close();
     }
 }
+
+async function exposeWorkspaceMap(page) {
+    await page.route(/\/src\/components\/map\/map-preview\.tsx(?:\?.*)?$/, async (route) => {
+        const response = await route.fetch();
+        const source = await response.text();
+        assert.ok(source.includes("map = new MapLibre("));
+        await route.fulfill({
+            response,
+            body: source.replace(
+                "map = new MapLibre(",
+                "map = window.workspaceMap = new MapLibre(",
+            ),
+        });
+    });
+}
+
+function waitForMarkers(page, ids) {
+    return page.waitForFunction(async (expected) => {
+        const source = window.workspaceMap?.getSource("markers");
+        if (!source) return false;
+        const { features } = await source.getData();
+        const actual = features.map(({ properties }) => properties.previewId).sort();
+        return JSON.stringify(actual) === JSON.stringify([...expected].sort());
+    }, ids);
+}
+
+const readCamera = (page) =>
+    page.evaluate(() => {
+        const map = window.workspaceMap;
+        return { center: map.getCenter().toArray(), zoom: map.getZoom() };
+    });
+
+const localCenter = coordinates(23.9036, 54.8985);
+const localRelay = node(1, "Local relay", localCenter);
+const remoteRelay = node(3, "Remote relay", coordinates(-21.94, 64.15));
+
+function waitForRegistry(page, state) {
+    return page.waitForFunction(async (expected) => {
+        const { nodeRegistryStore } = await import("/src/nodes/node-registry.ts");
+        const state = nodeRegistryStore.getState();
+        return Object.entries(expected).every(([key, value]) => state[key] === value);
+    }, state);
+}
+
+test(
+    "original pagination can fit the map after the registry subscription goes stale",
+    { timeout: 30_000 },
+    async () => {
+        const lastPage = Promise.withResolvers();
+        const subscription = Promise.withResolvers();
+        await withMap(
+            desktop,
+            async (page) => {
+                await waitForMarkers(page, [localRelay.id]);
+                const [socket, id] = await subscription.promise;
+                socket.send(JSON.stringify({ type: "complete", id }));
+                await waitForRegistry(page, { loadStatus: "loading", syncStatus: "stale" });
+                assert.equal((await readCamera(page)).zoom, 11);
+                lastPage.resolve(registryPage([remoteRelay]));
+                await waitForRegistry(page, { loadStatus: "complete", syncStatus: "stale" });
+                await page.waitForFunction(
+                    () => window.workspaceMap.getZoom() < 10 && !window.workspaceMap.isMoving(),
+                );
+                assert.equal(
+                    await page.evaluate(() =>
+                        window.workspaceMap.getBounds().contains([-21.94, 64.15]),
+                    ),
+                    true,
+                );
+            },
+            exposeWorkspaceMap,
+            {
+                readPage: (after) =>
+                    after ? lastPage.promise : registryPage([localRelay], "next"),
+                onSubscription: (socket, id) => subscription.resolve([socket, id]),
+            },
+        );
+    },
+);
+
+test(
+    "a reconnect during original pagination cannot trigger automatic fitting",
+    { timeout: 30_000 },
+    async () => {
+        const lastPage = Promise.withResolvers();
+        const originalPageRequested = Promise.withResolvers();
+        const replacementPage = Promise.withResolvers();
+        let reconnecting = false;
+        await withMap(
+            desktop,
+            async (page) => {
+                await originalPageRequested.promise;
+                await waitForMarkers(page, [localRelay.id]);
+                const camera = await readCamera(page);
+                assert.equal(camera.zoom, 11);
+                reconnecting = true;
+                await page.evaluate(async () => {
+                    const { reconnectNodeRegistry } =
+                        await import("/src/nodes/node-registry-sync.ts");
+                    reconnectNodeRegistry();
+                });
+                await waitForRegistry(page, { loadStatus: "loading" });
+                lastPage.resolve(registryPage([node(4, "Abandoned relay", coordinates(0, 0))]));
+                replacementPage.resolve(registryPage([localRelay, remoteRelay]));
+                await waitForRegistry(page, { loadStatus: "complete" });
+                await waitForMarkers(page, [localRelay.id, remoteRelay.id]);
+                assert.deepEqual(await readCamera(page), camera);
+            },
+            exposeWorkspaceMap,
+            {
+                readPage: (after) => {
+                    if (reconnecting) return replacementPage.promise;
+                    if (!after) return registryPage([localRelay], "next");
+                    originalPageRequested.resolve();
+                    return lastPage.promise;
+                },
+            },
+        );
+    },
+);
+
+for (const interaction of ["canvas click", "keyboard cluster pick"]) {
+    test(
+        `${interaction} cancels automatic fitting before pagination completes`,
+        { timeout: 30_000 },
+        async () => {
+            const secondRelay = node(2, "Second relay", localCenter);
+            const lastPage = Promise.withResolvers();
+            await withMap(
+                desktop,
+                async (page) => {
+                    await waitForMarkers(page, [localRelay.id, secondRelay.id]);
+                    const camera = await readCamera(page);
+                    assert.equal(camera.zoom, 11);
+                    const canvas = page.locator(".maplibregl-canvas");
+                    if (interaction === "canvas click") {
+                        await canvas.click({ position: { x: 500, y: 120 } });
+                    } else {
+                        await page
+                            .getByRole("button", { name: "Map settings", exact: true })
+                            .click();
+                        await page.getByRole("radio", { name: "On", exact: true }).click();
+                        await page.keyboard.press("Escape");
+                        await page.waitForFunction(() =>
+                            window.renderedMap?.clusterCounts.includes(2),
+                        );
+                        await holdClusterPick(page);
+                        await canvas.press("Enter");
+                        await page.waitForFunction(() => Boolean(window.releaseClusterPick));
+                    }
+                    lastPage.resolve(registryPage([remoteRelay]));
+                    await waitForRegistry(page, { loadStatus: "complete" });
+                    await waitForMarkers(page, [localRelay.id, secondRelay.id, remoteRelay.id]);
+                    assert.deepEqual(await readCamera(page), camera);
+                    if (interaction === "keyboard cluster pick") await releaseClusterPick(page);
+                },
+                exposeWorkspaceMap,
+                {
+                    readPage: (after) =>
+                        after ? lastPage.promise : registryPage([localRelay, secondRelay], "next"),
+                },
+            );
+        },
+    );
+}
+
+test(
+    "stationary coordinate updates refresh Visible nodes without touching the map or path source",
+    { timeout: 30_000 },
+    async () => {
+        const subscription = Promise.withResolvers();
+        await withMap(
+            desktop,
+            async (page) => {
+                const [socket, id] = await subscription.promise;
+                const moved = page.getByRole("option", { name: /Remote relay/ });
+                await page.getByRole("option", { name: /Local relay/ }).waitFor();
+                assert.equal(await moved.count(), 0);
+                const camera = await readCamera(page);
+                await page.evaluate(() => {
+                    const map = window.workspaceMap;
+                    const markers = map.getSource("markers");
+                    const paths = map.getSource("paths");
+                    const writes = { markerUpdates: 0, markerReplacements: 0, pathWrites: 0 };
+                    window.stationaryMap = { map, markers, paths, writes };
+                    for (const [source, method, counter] of [
+                        [markers, "updateData", "markerUpdates"],
+                        [markers, "setData", "markerReplacements"],
+                        [paths, "updateData", "pathWrites"],
+                        [paths, "setData", "pathWrites"],
+                    ]) {
+                        const write = source[method].bind(source);
+                        source[method] = (...args) => {
+                            writes[counter]++;
+                            return write(...args);
+                        };
+                    }
+                });
+                for (const [location, state] of [
+                    [coordinates(23.95, 54.91), "visible"],
+                    [remoteRelay.location, "detached"],
+                ]) {
+                    socket.send(
+                        JSON.stringify({
+                            type: "next",
+                            id,
+                            payload: { data: { meshNodeChanged: { ...remoteRelay, location } } },
+                        }),
+                    );
+                    await moved.waitFor({ state });
+                }
+                assert.deepEqual(await readCamera(page), camera);
+                assert.deepEqual(
+                    await page.evaluate(() => {
+                        const { map, markers, paths, writes } = window.stationaryMap;
+                        return {
+                            sameMap: map === window.workspaceMap,
+                            sameMarkers: markers === map.getSource("markers"),
+                            samePaths: paths === map.getSource("paths"),
+                            ...writes,
+                        };
+                    }),
+                    {
+                        sameMap: true,
+                        sameMarkers: true,
+                        samePaths: true,
+                        markerUpdates: 2,
+                        markerReplacements: 0,
+                        pathWrites: 0,
+                    },
+                );
+            },
+            exposeWorkspaceMap,
+            {
+                center: localCenter,
+                readPage: () => registryPage([localRelay, remoteRelay]),
+                onSubscription: (socket, id) => subscription.resolve([socket, id]),
+            },
+        );
+    },
+);
+
+test(
+    "configuration failure falls back and a later configuration lookup leaves the renderer alone",
+    { timeout: 30_000 },
+    async () => {
+        const laterConfig = Promise.withResolvers();
+        const laterRequested = Promise.withResolvers();
+        let refreshing = false;
+        await withMap(
+            desktop,
+            async (page) => {
+                await waitForMarkers(page, [localRelay.id, remoteRelay.id]);
+                const fallback = await readCamera(page);
+                assert.equal(fallback.zoom, 11);
+                assert.ok(Math.abs(fallback.center[0] - localCenter.longitude) < 0.00001);
+                assert.ok(Math.abs(fallback.center[1] - localCenter.latitude) < 0.00001);
+                refreshing = true;
+                await page.evaluate(() => {
+                    window.fallbackMap = window.workspaceMap;
+                    window.refreshedConfig = window.mapQueryClient.resetQueries({
+                        queryKey: ["initial-map-center"],
+                    });
+                });
+                await laterRequested.promise;
+                await page.locator(".maplibregl-canvas").waitFor();
+                laterConfig.resolve({ data: { initialMapCenter: remoteRelay.location } });
+                await page.evaluate(async () => {
+                    await window.refreshedConfig;
+                    await new Promise((resolve) =>
+                        requestAnimationFrame(() => requestAnimationFrame(resolve)),
+                    );
+                    if (window.workspaceMap !== window.fallbackMap)
+                        throw new Error("Map renderer was replaced");
+                });
+                assert.deepEqual(await readCamera(page), fallback);
+            },
+            async (page) => {
+                await exposeWorkspaceMap(page);
+                await page.route(/\/src\/main\.tsx(?:\?.*)?$/, async (route) => {
+                    const response = await route.fetch();
+                    const source = await response.text();
+                    assert.ok(source.includes("new QueryClient()"));
+                    await route.fulfill({
+                        response,
+                        body: source.replace(
+                            "new QueryClient()",
+                            "window.mapQueryClient = new QueryClient()",
+                        ),
+                    });
+                });
+            },
+            {
+                readPage: () => registryPage([localRelay, remoteRelay]),
+                readCenter: () => {
+                    if (!refreshing) return { errors: [{ message: "Configuration unavailable" }] };
+                    laterRequested.resolve();
+                    return laterConfig.promise;
+                },
+            },
+        );
+    },
+);
+
+test(
+    "delayed cluster picks cannot replace a newer node, packet, clear, or finder action",
+    { timeout: 45_000 },
+    async () => {
+        const secondRelay = node(2, "Second relay", localCenter);
+        const selectableRelay = node(4, "Separate relay", coordinates(24.025, 54.8985));
+        for (const action of ["node", "packet", "clear", "finder"]) {
+            await withMap(
+                desktop,
+                async (page) => {
+                    await waitForMarkers(page, [localRelay.id, secondRelay.id, selectableRelay.id]);
+                    const panel = page.getByRole("region", { name: "What's active", exact: true });
+                    const packet = page
+                        .getByRole("table", { name: "Packet receptions", exact: true })
+                        .locator("tr[data-reception-id] td")
+                        .first();
+                    if (action === "clear") {
+                        await packet.click();
+                        await panel.getByRole("region", { name: "Packet overview" }).waitFor();
+                    }
+                    await page.getByRole("button", { name: "Map settings", exact: true }).click();
+                    await page.getByRole("radio", { name: "On", exact: true }).click();
+                    await page.keyboard.press("Escape");
+                    await page.waitForFunction(() => window.renderedMap?.clusterCounts.includes(2));
+                    await holdClusterPick(page);
+                    await page.locator(".maplibregl-canvas").press("Enter");
+                    await page.waitForFunction(() => Boolean(window.releaseClusterPick));
+                    if (action === "node") {
+                        await panel.getByRole("option", { name: /Separate relay/ }).click();
+                        await page.waitForFunction(
+                            () =>
+                                window.workspaceMap.getZoom() >= 13 &&
+                                !window.workspaceMap.isMoving(),
+                        );
+                    } else if (action === "packet") {
+                        await packet.click();
+                    } else if (action === "clear") {
+                        await panel
+                            .getByRole("button", { name: "Clear selection", exact: true })
+                            .click();
+                    } else {
+                        await panel
+                            .getByRole("button", { name: "Find node", exact: true })
+                            .press("Enter");
+                    }
+                    const title = {
+                        node: "Separate relay",
+                        packet: "Packet overview",
+                        clear: "Visible nodes",
+                        finder: "Find node",
+                    }[action];
+                    const heading = panel.getByRole("heading", {
+                        name: title,
+                        exact: true,
+                        level: 2,
+                    });
+                    await heading.waitFor();
+                    const camera = await readCamera(page);
+                    await releaseClusterPick(page);
+                    assert.equal(
+                        await panel.getByRole("listbox", { name: "Nodes in cluster" }).count(),
+                        0,
+                        action,
+                    );
+                    assert.equal(await heading.isVisible(), true, action);
+                    assert.deepEqual(await readCamera(page), camera, action);
+                },
+                exposeWorkspaceMap,
+                {
+                    center: localCenter,
+                    readPage: () => registryPage([localRelay, secondRelay, selectableRelay]),
+                },
+            );
+        }
+    },
+);
+
+function holdClusterPick(page) {
+    return page.evaluate(() => {
+        const source = window.workspaceMap.getSource("markers");
+        const getLeaves = source.getClusterLeaves.bind(source);
+        source.getClusterLeaves = async (...args) => {
+            const leaves = await getLeaves(...args);
+            const held = Promise.withResolvers();
+            window.releaseClusterPick = held.resolve;
+            await held.promise;
+            return leaves;
+        };
+        window.restoreClusterPicking = () => {
+            source.getClusterLeaves = getLeaves;
+        };
+    });
+}
+
+function releaseClusterPick(page) {
+    return page.evaluate(async () => {
+        window.restoreClusterPicking();
+        window.releaseClusterPick();
+        await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    });
+}
+
+test(
+    "Map follows progressive pages, live changes and completed reconciliation without reframing",
+    { timeout: 45_000 },
+    async () => {
+        const start = node(1, "First relay", coordinates(23.9036, 54.8985));
+        const unlocated = node(2, "Initially unlocated", null);
+        const distant = node(3, "Distant relay", coordinates(24.95, 60.17));
+        const invalid = node(4, "Invalid coordinates", coordinates(181, 54.9));
+        const discovered = node(5, "Discovered relay", coordinates(23.91, 54.9));
+        const pendingPage = Promise.withResolvers();
+        const subscribed = Promise.withResolvers();
+        const resubscribed = Promise.withResolvers();
+        let reconnecting = false;
+        await withMap(
+            desktop,
+            async (page) => {
+                await waitForMarkers(page, [start.id]);
+                const initialCamera = await readCamera(page);
+                assert.ok(Math.abs(initialCamera.center[0] - 23.9036) < 0.00001);
+                assert.equal(initialCamera.zoom, 11);
+                const active = page.getByRole("region", { name: "What's active", exact: true });
+                await active.getByRole("option", { name: /First relay/ }).waitFor();
+                await active.getByRole("button", { name: "Find node", exact: true }).click();
+                const search = active.getByRole("searchbox", { name: "Name or node ID" });
+                await search.fill("Initially unlocated");
+                await active.getByText("No matching nodes.", { exact: true }).first().waitFor();
+                await search.fill("Invalid coordinates");
+                await active.getByText("No matching nodes.", { exact: true }).first().waitFor();
+
+                pendingPage.resolve(registryPage([distant]));
+                await waitForMarkers(page, [start.id, distant.id]);
+                await page.waitForFunction(() => window.workspaceMap.getZoom() < 10);
+                const fittedCamera = await readCamera(page);
+                const [socket, id] = await subscribed.promise;
+                const publish = (record) =>
+                    socket.send(
+                        JSON.stringify({
+                            type: "next",
+                            id,
+                            payload: { data: { meshNodeChanged: record } },
+                        }),
+                    );
+                publish(discovered);
+                publish({ ...unlocated, location: coordinates(23.92, 54.9), role: "RESERVED5" });
+                await waitForMarkers(page, [start.id, distant.id, discovered.id, unlocated.id]);
+                assert.deepEqual(await readCamera(page), fittedCamera);
+                await search.fill(unlocated.id);
+                await active.getByRole("option", { name: /Initially unlocated/ }).click();
+                const overview = active.getByRole("region", { name: "Node overview" });
+                await overview.getByText("Unknown", { exact: true }).waitFor();
+                await page.waitForFunction(
+                    () => !window.workspaceMap.isMoving() && window.workspaceMap.getZoom() >= 13,
+                );
+                const selectedCamera = await readCamera(page);
+                publish({
+                    ...unlocated,
+                    name: "Renamed relay",
+                    location: coordinates(23.925, 54.901),
+                });
+                await active.getByRole("heading", { name: "Renamed relay" }).waitFor();
+                await overview.getByText("54.90100, 23.92500").waitFor();
+                await page.waitForFunction(async (id) => {
+                    const map = window.workspaceMap;
+                    const { features } = await map.getSource("markers").getData();
+                    const [selected] = (await map.getSource("preview-chosen").getData()).features;
+                    return (
+                        features.some(
+                            (feature) =>
+                                feature.properties.previewId === id &&
+                                feature.properties.name === "Renamed relay" &&
+                                feature.geometry.coordinates[0] === 23.925,
+                        ) && selected?.properties.name === "Renamed relay"
+                    );
+                }, unlocated.id);
+                assert.deepEqual(await readCamera(page), selectedCamera);
+
+                publish(unlocated);
+                await waitForMarkers(page, [start.id, distant.id, discovered.id]);
+                await active.getByRole("heading", { name: "Visible nodes", level: 2 }).waitFor();
+                await active.getByRole("option", { name: /Discovered relay/ }).waitFor();
+                assert.equal(await overview.count(), 0);
+                assert.equal(
+                    await page.evaluate(async (id) => {
+                        const { getMeshNode } = await import("/src/nodes/node-registry.ts");
+                        return getMeshNode(id)?.location === null;
+                    }, unlocated.id),
+                    true,
+                );
+
+                await active.getByRole("button", { name: "Find node", exact: true }).click();
+                await search.fill(discovered.id);
+                await active.getByRole("option", { name: /Discovered relay/ }).click();
+                await page.waitForFunction(
+                    () =>
+                        !window.workspaceMap.isMoving() &&
+                        Math.abs(window.workspaceMap.getCenter().lng - 23.91) < 0.00001,
+                );
+                const beforeReconnect = await readCamera(page);
+                reconnecting = true;
+                await page.evaluate(async () => {
+                    const { reconnectNodeRegistry } =
+                        await import("/src/nodes/node-registry-sync.ts");
+                    reconnectNodeRegistry();
+                });
+                await resubscribed.promise;
+                await waitForMarkers(page, [start.id, distant.id]);
+                await active.getByRole("heading", { name: "Visible nodes", level: 2 }).waitFor();
+                assert.deepEqual(await readCamera(page), beforeReconnect);
+            },
+            exposeWorkspaceMap,
+            {
+                readPage: (after) =>
+                    reconnecting
+                        ? registryPage([start, distant])
+                        : after
+                          ? pendingPage.promise
+                          : registryPage([start, unlocated, invalid], "next"),
+                onSubscription: (socket, id) =>
+                    (reconnecting ? resubscribed : subscribed).resolve([socket, id]),
+            },
+        );
+    },
+);
+
+test(
+    "configured initial center wins over a late registry page; Fit all remains explicit",
+    { timeout: 30_000 },
+    async () => {
+        const center = coordinates(24.1, 55.2);
+        const pendingCenter = Promise.withResolvers();
+        const pendingPage = Promise.withResolvers();
+        const start = node(1, "Local relay", center);
+        const remote = node(2, "Remote relay", coordinates(-21.94, 64.15));
+        await withMap(
+            desktop,
+            async (page) => {
+                await waitForMarkers(page, [start.id]);
+                const camera = await readCamera(page);
+                assert.ok(Math.abs(camera.center[0] - center.longitude) < 0.00001);
+                assert.ok(Math.abs(camera.center[1] - center.latitude) < 0.00001);
+                assert.equal(camera.zoom, 11);
+                pendingPage.resolve(registryPage([remote]));
+                await waitForMarkers(page, [start.id, remote.id]);
+                assert.deepEqual(await readCamera(page), camera);
+                await page.getByRole("button", { name: "Fit all nodes", exact: true }).click();
+                await page.waitForFunction(() => window.workspaceMap.getZoom() < 10);
+                assert.equal(
+                    await page.evaluate(() =>
+                        window.workspaceMap.getBounds().contains([-21.94, 64.15]),
+                    ),
+                    true,
+                );
+            },
+            exposeWorkspaceMap,
+            {
+                center: pendingCenter.promise,
+                beforeRender: async (page) => {
+                    await page.waitForFunction(async (id) => {
+                        const { getMeshNode } = await import("/src/nodes/node-registry.ts");
+                        return Boolean(getMeshNode(id));
+                    }, start.id);
+                    assert.equal(await page.locator(".maplibregl-canvas").count(), 0);
+                    pendingCenter.resolve(center);
+                },
+                readPage: (after) => (after ? pendingPage.promise : registryPage([start], "next")),
+            },
+        );
+    },
+);
+
+test(
+    "user zoom before registry completion prevents automatic initial fitting",
+    { timeout: 30_000 },
+    async () => {
+        const pendingPage = Promise.withResolvers();
+        const start = node(1, "Local relay", coordinates(23.9036, 54.8985));
+        const remote = node(2, "Remote relay", coordinates(-21.94, 64.15));
+        await withMap(
+            desktop,
+            async (page) => {
+                await waitForMarkers(page, [start.id]);
+                await page.getByRole("button", { name: "Zoom in", exact: true }).click();
+                await page.waitForFunction(
+                    () => window.workspaceMap.getZoom() >= 12 && !window.workspaceMap.isMoving(),
+                );
+                const camera = await readCamera(page);
+                pendingPage.resolve(registryPage([remote]));
+                await waitForMarkers(page, [start.id, remote.id]);
+                assert.deepEqual(await readCamera(page), camera);
+            },
+            exposeWorkspaceMap,
+            {
+                readPage: (after) => (after ? pendingPage.promise : registryPage([start], "next")),
+            },
+        );
+    },
+);
+
+test(
+    "an open cluster drops unavailable candidates and returns to Visible nodes when empty",
+    { timeout: 30_000 },
+    async () => {
+        const center = coordinates(21.14, 55.71);
+        const a = node(1, "Cluster A", center);
+        const b = node(2, "Cluster B", center);
+        const subscribed = Promise.withResolvers();
+        await withMap(
+            desktop,
+            async (page) => {
+                await waitForMarkers(page, [a.id, b.id]);
+                await page.getByRole("button", { name: "Map settings", exact: true }).click();
+                await page.getByRole("radio", { name: "On", exact: true }).click();
+                await page.keyboard.press("Escape");
+                await page.waitForFunction(() => window.renderedMap?.clusterCounts.includes(2));
+                const [socket, id] = await subscribed.promise;
+                const publish = (record) =>
+                    socket.send(
+                        JSON.stringify({
+                            type: "next",
+                            id,
+                            payload: { data: { meshNodeChanged: record } },
+                        }),
+                    );
+                await holdClusterPick(page);
+                const canvas = page.locator(".maplibregl-canvas");
+                await canvas.press("Enter");
+                await page.waitForFunction(() => Boolean(window.releaseClusterPick));
+                publish({ ...a, location: null });
+                await waitForMarkers(page, [b.id]);
+                await releaseClusterPick(page);
+                const list = page.getByRole("listbox", { name: "Nodes in cluster" });
+                assert.equal(await list.count(), 0);
+                assert.equal(await page.getByRole("region", { name: "Node overview" }).count(), 0);
+
+                publish(a);
+                await waitForMarkers(page, [a.id, b.id]);
+                await page.waitForFunction(() => window.renderedMap?.clusterCounts.includes(2));
+                await canvas.press("Enter");
+                await list.getByRole("option", { name: /Cluster A/ }).waitFor();
+                publish({ ...a, location: null });
+                await list
+                    .getByRole("option", { name: /Cluster A/ })
+                    .waitFor({ state: "detached" });
+                await list.getByRole("option", { name: /Cluster B/ }).waitFor();
+                publish({ ...b, location: null });
+                await page.getByRole("heading", { name: "Visible nodes", level: 2 }).waitFor();
+                await waitForMarkers(page, []);
+                assert.equal(await list.count(), 0);
+            },
+            exposeWorkspaceMap,
+            {
+                center,
+                readPage: () => registryPage([a, b]),
+                onSubscription: (socket, id) => subscribed.resolve([socket, id]),
+            },
+        );
+    },
+);
 
 test("map route uses the full viewport and a real map in both application themes", async () => {
     for (const colorScheme of ["light", "dark"]) {
@@ -93,16 +832,17 @@ test("map route uses the full viewport and a real map in both application themes
     }
 });
 
-test("node search selects the existing regional fixture on the actual map", async () => {
+test("node search selects a node by registry UUID on the actual map", async () => {
     await withMap({ viewport: { width: 1440, height: 1000 } }, async (page) => {
         await page.getByRole("button", { name: "Find node", exact: true }).click();
         const finder = page.getByRole("region", { name: "What's active", exact: true });
         await finder
             .getByRole("searchbox", { name: "Name or node ID", exact: true })
-            .fill("regional-0001");
+            .fill(firstNodeId);
         await finder.getByRole("option", { name: /Klaipėda 0001/ }).click();
-        await page.waitForFunction(() =>
-            window.renderedMap?.selectedNameplateIds?.includes("regional-0001"),
+        await page.waitForFunction(
+            (id) => window.renderedMap?.selectedNameplateIds?.includes(id),
+            firstNodeId,
         );
         await finder.getByRole("region", { name: "Node overview", exact: true }).waitFor();
         await finder
@@ -110,9 +850,30 @@ test("node search selects the existing regional fixture on the actual map", asyn
             .waitFor();
         await finder.getByRole("button", { name: "Clear selection", exact: true }).click();
         await page.waitForFunction(
-            () => !window.renderedMap?.selectedNameplateIds?.includes("regional-0001"),
+            (id) => !window.renderedMap?.selectedNameplateIds?.includes(id),
+            firstNodeId,
         );
     });
+});
+
+test("renderer retry seeds the new marker source from the current registry", async () => {
+    await withMap(
+        desktop,
+        async (page) => {
+            const ids = registryNodes.filter(({ location }) => location).map(({ id }) => id);
+            await waitForMarkers(page, ids);
+            await page.waitForFunction(() => window.workspaceMap.loaded());
+            await page.evaluate(() => {
+                window.failedWorkspaceMap = window.workspaceMap;
+                window.workspaceMap.fire("webglcontextlost");
+            });
+            await page.getByRole("button", { name: "Retry map", exact: true }).press("Enter");
+            await page.waitForFunction(() => window.workspaceMap !== window.failedWorkspaceMap);
+            await waitForMarkers(page, ids);
+            await page.locator('.map-preview[data-map-state="ready"]').waitFor();
+        },
+        exposeWorkspaceMap,
+    );
 });
 
 test("workspace has no document scrolling while packet and node panels change state", async () => {
@@ -588,8 +1349,9 @@ test("overlapping nodes use a readable finder and return to global search with k
                     .getByRole("listbox", { name: "Nodes in view", exact: true })
                     .getByRole("option", { name: /Klaipėda 0001/ })
                     .click();
-                await page.waitForFunction(() =>
-                    window.renderedMap?.selectedNameplateIds?.includes("regional-0001"),
+                await page.waitForFunction(
+                    (id) => window.renderedMap?.selectedNameplateIds?.includes(id),
+                    firstNodeId,
                 );
             },
             async (page) => {
@@ -693,20 +1455,17 @@ test("actual clustered map clicks list the complete cluster and individual map c
                 .getByRole("radio", { name: "Off", exact: true })
                 .click();
             await page.keyboard.press("Escape");
-            await page.evaluate(
-                () =>
-                    new Promise((resolve) => {
-                        const map = window.workspaceMap;
-                        map.once("idle", resolve);
-                        const node = map
-                            .getSource("markers")
-                            .serialize()
-                            .data.features.find((feature) =>
-                                feature.properties.name.startsWith("Kaunas"),
-                            );
-                        map.jumpTo({ center: node.geometry.coordinates, zoom: 18 });
-                    }),
-            );
+            await page.evaluate(async () => {
+                const map = window.workspaceMap;
+                const { features } = await map.getSource("markers").getData();
+                const node = features.find((feature) =>
+                    feature.properties.name.startsWith("Kaunas"),
+                );
+                await new Promise((resolve) => {
+                    map.once("idle", resolve);
+                    map.jumpTo({ center: node.geometry.coordinates, zoom: 18 });
+                });
+            });
             const point = await page.evaluate(() => {
                 const map = window.workspaceMap;
                 const feature = map.queryRenderedFeatures({ layers: ["preview-marker"] })[0];
@@ -799,17 +1558,15 @@ test("workspace settings preserve map controls and shell theme sync", async () =
             await page.getByRole("button", { name: "Fit all nodes", exact: true }).click();
             await page.waitForFunction((zoom) => window.renderedMap.zoom < zoom - 0.5, beforeFit);
             assert.ok(
-                await page.evaluate(() => {
+                await page.evaluate(async () => {
                     const map = window.workspaceMap;
                     const bounds = map.getBounds();
-                    return map
-                        .getSource("markers")
-                        .serialize()
-                        .data.features.every((feature) =>
-                            bounds.contains(feature.geometry.coordinates),
-                        );
+                    const { features } = await map.getSource("markers").getData();
+                    return features.every((feature) =>
+                        bounds.contains(feature.geometry.coordinates),
+                    );
                 }),
-                "Fit all nodes frames the complete regional fixture",
+                "Fit all nodes frames the complete located registry dataset",
             );
             await themes.getByRole("radio", { name: "Light", exact: true }).focus();
             await page.keyboard.press("Escape");
@@ -2176,7 +2933,7 @@ test("SDK agents can discover and operate the map workspace controls", async () 
         { viewport: { width: 1440, height: 1000 } },
         async (page) => {
             await page.getByRole("button", { name: "Find node", exact: true }).click();
-            const result = await page.evaluate(async () => {
+            const result = await page.evaluate(async (id) => {
                 const { agent } = await import("/tests/app-agent.mjs");
                 const controls = agent
                     .snapshot()
@@ -2194,7 +2951,7 @@ test("SDK agents can discover and operate the map workspace controls", async () 
                         {
                             ref: find("Name or node ID"),
                             action: "setValue",
-                            args: ["regional-0001"],
+                            args: [id],
                         },
                     ],
                 });
@@ -2205,7 +2962,7 @@ test("SDK agents can discover and operate the map workspace controls", async () 
                     resize: controls.find((entry) => entry.label === "Resize incoming packets")
                         ?.component,
                 };
-            });
+            }, firstNodeId);
             assert.deepEqual(result.unnamed, []);
             assert.equal(result.ok, true, result.error);
             assert.ok(result.resize, "resize handle is exposed to the SDK agent");

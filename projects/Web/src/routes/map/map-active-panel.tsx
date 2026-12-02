@@ -13,17 +13,22 @@ import { getPacketOverview } from "../packets/packet-overview-fixtures";
 
 export type ActiveMapContext =
     | { kind: "visible" }
-    | { kind: "cluster"; ids: readonly string[] }
+    | { kind: "cluster"; ids: readonly string[]; pick: number }
     | { kind: "node"; id: string }
     | { kind: "packet"; row: PacketTableRow };
 
+export type LocatedMapAnchor = EvidenceAnchor & {
+    coordinates: NonNullable<EvidenceAnchor["coordinates"]>;
+};
+
 type Props = {
-    anchors: readonly EvidenceAnchor[];
+    anchors: readonly LocatedMapAnchor[];
     viewportIds: readonly string[] | null;
     active: ActiveMapContext;
     headerRef?: Ref<HTMLElement>;
     onSelectNode: (id: string) => void;
     onSelectReception: (row: PacketTableRow) => void;
+    onOpenFinder: () => void;
     onClear: () => void;
     onExitCluster: (restoreFocus: boolean) => void;
 };
@@ -35,7 +40,7 @@ function ClusterNodes({
     ids,
     onSelectNode,
 }: {
-    anchors: readonly EvidenceAnchor[];
+    anchors: readonly LocatedMapAnchor[];
     ids: readonly string[];
     onSelectNode: (id: string) => void;
 }) {
@@ -43,7 +48,7 @@ function ClusterNodes({
     const input = useRef<HTMLInputElement>(null);
     const candidates = useMemo(() => {
         const byId = new Map(anchors.map((anchor) => [anchor.id, anchor]));
-        return [...new Set(ids)].flatMap((id) => {
+        return ids.flatMap((id) => {
             const anchor = byId.get(id);
             return anchor ? [anchor] : [];
         });
@@ -90,6 +95,7 @@ export function MapActivePanel({
     headerRef,
     onSelectNode,
     onSelectReception,
+    onOpenFinder,
     onClear,
     onExitCluster,
 }: Props) {
@@ -110,8 +116,8 @@ export function MapActivePanel({
     const title =
         active.kind === "packet"
             ? "Packet overview"
-            : active.kind === "node"
-              ? (node?.name ?? "Node unavailable")
+            : node
+              ? node.name
               : active.kind === "cluster"
                 ? "Cluster nodes"
                 : searching
@@ -127,6 +133,8 @@ export function MapActivePanel({
         if (active.kind !== "visible") {
             setFinding(false);
             setQuery("");
+        } else if (focusWasInside.current && document.activeElement === document.body) {
+            findButton.current?.focus({ preventScroll: true });
         }
         if (
             receptionNavigation.current ||
@@ -188,6 +196,7 @@ export function MapActivePanel({
                             aria-label="Find node"
                             title="Find node"
                             onClick={() => {
+                                onOpenFinder();
                                 setFinding(true);
                                 setFocusRequest((value) => value + 1);
                             }}
@@ -300,41 +309,32 @@ export function MapActivePanel({
                     ))}
                 {active.kind === "cluster" && (
                     <ClusterNodes
-                        key={active.ids.join("\n")}
+                        key={active.pick}
                         anchors={anchors}
                         ids={active.ids}
                         onSelectNode={selectNode}
                     />
                 )}
-                {active.kind === "node" && (
+                {node && (
                     <section className="map-active-overview" aria-label="Node overview">
-                        {node ? (
-                            <>
-                                <p className="map-active-fixture">Fixture node</p>
-                                <dl className="map-active-node-facts">
-                                    <div>
-                                        <dt>Node ID</dt>
-                                        <dd>
-                                            <code>{node.id}</code>
-                                        </dd>
-                                    </div>
-                                    <div>
-                                        <dt>Role</dt>
-                                        <dd>{nodeRoles[node.role].label}</dd>
-                                    </div>
-                                    <div>
-                                        <dt>Coordinates</dt>
-                                        <dd>
-                                            {node.coordinates
-                                                ? `${node.coordinates[1].toFixed(5)}, ${node.coordinates[0].toFixed(5)}`
-                                                : "No map location"}
-                                        </dd>
-                                    </div>
-                                </dl>
-                            </>
-                        ) : (
-                            <p role="status">This node is not available in the fixture.</p>
-                        )}
+                        <dl className="map-active-node-facts">
+                            <div>
+                                <dt>Node ID</dt>
+                                <dd>
+                                    <code>{node.id}</code>
+                                </dd>
+                            </div>
+                            <div>
+                                <dt>Role</dt>
+                                <dd>{nodeRoles[node.role].label}</dd>
+                            </div>
+                            <div>
+                                <dt>Coordinates</dt>
+                                <dd>
+                                    {`${node.coordinates[1].toFixed(5)}, ${node.coordinates[0].toFixed(5)}`}
+                                </dd>
+                            </div>
+                        </dl>
                     </section>
                 )}
                 {active.kind === "packet" && (

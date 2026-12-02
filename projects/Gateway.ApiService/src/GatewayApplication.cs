@@ -40,6 +40,7 @@ public static class GatewayApplication
             : null;
         if (readsEnabled)
         {
+            builder.Services.AddSingleton(MapConfiguration.Read(builder.Configuration));
             builder.WebHost.ConfigureKestrel(options =>
                 options.Limits.MaxRequestBodySize = MaximumRequestBytes
             );
@@ -96,6 +97,7 @@ public static class GatewayApplication
             builder
                 .Services.AddGraphQLServer()
                 .AddReceptionBrowser()
+                .AddTypeExtension<MapConfigurationQuery>()
                 .AddSubscriptionType<LiveSubscription>()
                 .AddHttpRequestInterceptor<QueryOnlyHttpInterceptor>()
                 .AddSocketSessionInterceptor<LiveSocketInterceptor>()

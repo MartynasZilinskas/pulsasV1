@@ -14,15 +14,22 @@ import {
     useState,
     useSyncExternalStore,
 } from "react";
-import { MapPreview } from "../../components/map/map-preview";
+import { useStore } from "zustand";
+import { MapPreview, type MapPreviewScene } from "../../components/map/map-preview";
+import { nodeRoles, type NodeRole } from "../../components/nodes/node-role";
 import type { PacketTableRow } from "../../components/packets/packet-table";
-import { MapActivePanel, type ActiveMapContext } from "./map-active-panel";
-import { regionalMapAnchors, regionalMapCenter, regionalMapScene } from "./regional-map-fixture";
+import { nodeRegistryStore } from "../../nodes/node-registry";
+import { MapActivePanel, type ActiveMapContext, type LocatedMapAnchor } from "./map-active-panel";
+import { useInitialMapCenter } from "./map-data";
 import { PacketTrafficReceptions } from "../packets/packet-traffic-receptions";
 import { usePacketTrafficDemo } from "../packets/use-packet-traffic-demo";
 import "./map-page.css";
 
 const compactPackets = "(width < 64rem)";
+const fallbackCenter = [23.9036, 54.8985] as const;
+const visibleContext = { kind: "visible" } as const;
+const noPaths: MapPreviewScene["paths"] = [];
+
 function subscribeToPacketWidth(notify: () => void) {
     const query = matchMedia(compactPackets);
     query.addEventListener("change", notify);
@@ -31,6 +38,60 @@ function subscribeToPacketWidth(notify: () => void) {
 
 export default function MapPage() {
     const traffic = usePacketTrafficDemo();
+    const nodes = useStore(nodeRegistryStore, (state) => state.nodesById);
+    const registryComplete = useStore(
+        nodeRegistryStore,
+        ({ loadGeneration, loadStatus }) => loadGeneration === 1 && loadStatus === "complete",
+    );
+    const registryInterrupted = useStore(
+        nodeRegistryStore,
+        ({ loadGeneration, loadStatus }) =>
+            loadGeneration > 1 ||
+            (loadGeneration === 1 && (loadStatus === "error" || loadStatus === "interrupted")),
+    );
+    const { center, pending, resolved } = useInitialMapCenter();
+    // Only a successful absent center allows auto-fit; a failed request freezes the fallback.
+    const [startupCenter, setStartupCenter] = useState<typeof center>();
+    if (startupCenter === undefined && !pending)
+        setStartupCenter(resolved ? center : fallbackCenter);
+    const initialCamera = useMemo(
+        () => ({ center: startupCenter, registryComplete, registryInterrupted }),
+        [startupCenter, registryComplete, registryInterrupted],
+    );
+    const anchorsById = useMemo(() => {
+        const located = new Map<string, LocatedMapAnchor>();
+        for (const { id, name, role, publicKey, location } of nodes.values()) {
+            if (!location) continue;
+            const { longitude, latitude } = location;
+            if (
+                !Number.isFinite(longitude) ||
+                !Number.isFinite(latitude) ||
+                Math.abs(longitude) > 180 ||
+                Math.abs(latitude) > 90
+            )
+                continue;
+            located.set(id, {
+                id,
+                name: name || id,
+                role: role && Object.hasOwn(nodeRoles, role) ? (role as NodeRole) : "NONE",
+                publicKey,
+                coordinates: [longitude, latitude],
+            });
+        }
+        return located;
+    }, [nodes]);
+    const anchors = useMemo(() => [...anchorsById.values()], [anchorsById]);
+    const markers = useMemo<MapPreviewScene["markers"]>(
+        () =>
+            anchors.map(({ id, coordinates, name, role }) => ({
+                id,
+                coordinates,
+                label: name,
+                name,
+                role,
+            })),
+        [anchors],
+    );
     const compact = useSyncExternalStore(
         subscribeToPacketWidth,
         () => matchMedia(compactPackets).matches,
@@ -39,7 +100,7 @@ export default function MapPage() {
     const [nodesOpen, setNodesOpen] = useState(() => matchMedia("(min-width: 48rem)").matches);
     const [settingsOpen, setSettingsOpen] = useState(false);
     const [layersOpen, setLayersOpen] = useState(false);
-    const [active, setActive] = useState<ActiveMapContext>({ kind: "visible" });
+    const [active, setActive] = useState<ActiveMapContext>(visibleContext);
     const [packetsOpen, setPacketsOpen] = useState(true);
     const [panels] = useState(createResizableController);
     const packetsToggle = useRef<HTMLButtonElement>(null);
@@ -50,11 +111,30 @@ export default function MapPage() {
     const [minimumPacketsHeight, setMinimumPacketsHeight] = useState<number | null>(null);
     const [minimumMapHeight, setMinimumMapHeight] = useState<number | null>(null);
     const [clustered, setClustered] = useState(false);
-    const selectedId = active.kind === "node" ? active.id : null;
     const [focusRequest, setFocusRequest] = useState(0);
     const [viewportNodes, setViewportNodes] = useState<readonly string[] | null>(null);
     const overlapOrigin = useRef<HTMLCanvasElement | null>(null);
-    const scene = useMemo(() => ({ ...regionalMapScene, clustered }), [clustered]);
+    const clusterPick = useRef(0);
+    const clusterPickRevision = useRef(0);
+    const scene = useMemo(() => ({ markers, paths: noPaths, clustered }), [markers, clustered]);
+    let currentActive = active;
+    if (active.kind === "node" && !anchorsById.has(active.id)) currentActive = visibleContext;
+    if (active.kind === "cluster") {
+        const available = active.ids.filter((id) => anchorsById.has(id));
+        if (available.length !== active.ids.length)
+            currentActive = available.length ? { ...active, ids: available } : visibleContext;
+    }
+    const selectedId = currentActive.kind === "node" ? currentActive.id : null;
+
+    useLayoutEffect(() => {
+        if (currentActive === active) return;
+        setActive(currentActive);
+        if (currentActive.kind === "visible") overlapOrigin.current = null;
+    }, [active, currentActive]);
+
+    function cancelClusterPick() {
+        clusterPickRevision.current += 1;
+    }
 
     function changeNodesOpen(open: boolean) {
         if (open && matchMedia("(max-width: 47.99rem)").matches) {
@@ -65,11 +145,13 @@ export default function MapPage() {
     }
 
     function changeSettingsOpen(open: boolean) {
+        cancelClusterPick();
         if (open && matchMedia("(max-width: 47.99rem)").matches) setNodesOpen(false);
         setSettingsOpen(open);
     }
 
     function changeLayersOpen(open: boolean) {
+        cancelClusterPick();
         if (open && matchMedia("(max-width: 47.99rem)").matches) setNodesOpen(false);
         setLayersOpen(open);
     }
@@ -167,6 +249,8 @@ export default function MapPage() {
     }, [nodesOpen]);
 
     function select(id: string) {
+        cancelClusterPick();
+        if (!anchorsById.has(id)) return;
         setActive({ kind: "node", id });
         changeNodesOpen(true);
         setFocusRequest((value) => value + 1);
@@ -174,30 +258,33 @@ export default function MapPage() {
     }
 
     function clearSelection() {
-        setActive({ kind: "visible" });
+        cancelClusterPick();
+        setActive(visibleContext);
         overlapOrigin.current = null;
     }
 
     function selectPacket(row: PacketTableRow) {
+        cancelClusterPick();
         setActive({ kind: "packet", row });
         changeNodesOpen(true);
         overlapOrigin.current = null;
     }
 
     function pick(ids: readonly string[]) {
-        changeNodesOpen(true);
-        if (ids.length === 1) select(ids[0]);
+        const available = ids.filter((id) => anchorsById.has(id));
+        if (!available.length) return;
+        if (available.length === 1) select(available[0]);
         else {
+            changeNodesOpen(true);
             const origin = document.activeElement;
             overlapOrigin.current = origin instanceof HTMLCanvasElement ? origin : null;
-            setActive({ kind: "cluster", ids });
+            setActive({ kind: "cluster", ids: available, pick: ++clusterPick.current });
         }
     }
 
     function exitOverlap(restoreFocus: boolean) {
         const origin = overlapOrigin.current;
-        setActive({ kind: "visible" });
-        overlapOrigin.current = null;
+        clearSelection();
         if (restoreFocus && origin?.isConnected) origin.focus();
     }
 
@@ -229,9 +316,10 @@ export default function MapPage() {
                 >
                     <MapPreview
                         presentation="workspace"
-                        sceneId="regional-nodes"
-                        label="Regional fixture map"
-                        center={regionalMapCenter}
+                        sceneId="node-registry"
+                        label="Node map"
+                        center={fallbackCenter}
+                        initialCamera={initialCamera}
                         settingsOpen={settingsOpen}
                         onSettingsOpenChange={changeSettingsOpen}
                         layersOpen={layersOpen}
@@ -241,14 +329,21 @@ export default function MapPage() {
                         focusRequest={focusRequest}
                         regional
                         onPick={pick}
+                        clusterPickRevision={clusterPickRevision}
                         onClearSelection={clearSelection}
-                        onClusterToggle={setClustered}
+                        onClusterToggle={(enabled) => {
+                            cancelClusterPick();
+                            setClustered(enabled);
+                        }}
                         onViewportNodesChange={setViewportNodes}
                     />
                     <Collapsible
                         className="map-workspace-nodes"
                         open={nodesOpen}
-                        onOpenChange={changeNodesOpen}
+                        onOpenChange={(open) => {
+                            cancelClusterPick();
+                            changeNodesOpen(open);
+                        }}
                     >
                         <CollapsibleTrigger
                             className="map-preview-button map-workspace-node-toggle"
@@ -274,12 +369,13 @@ export default function MapPage() {
                             keepMounted
                         >
                             <MapActivePanel
-                                anchors={regionalMapAnchors}
+                                anchors={anchors}
                                 viewportIds={viewportNodes}
-                                active={active}
+                                active={currentActive}
                                 headerRef={measureNodesHeader}
                                 onSelectNode={select}
                                 onSelectReception={selectPacket}
+                                onOpenFinder={cancelClusterPick}
                                 onClear={clearSelection}
                                 onExitCluster={exitOverlap}
                             />

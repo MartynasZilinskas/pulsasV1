@@ -108,6 +108,8 @@ type Query {
     to: Instant!
     filter: MeshObserverActivityFilterInput
   ): MeshObserverFloodOverlapResult @cost(weight: "12001")
+  "The configured initial map center, or null when none is configured."
+  initialMapCenter: MapCenter
 }
 
 type Subscription {
@@ -194,6 +196,11 @@ type GroupTextPayload implements PacketPayload {
   chatMessage: MeshChannelMessage @cost(weight: "10")
   type: Int!
   channelHash: String
+}
+
+type MapCenter {
+  latitude: Float!
+  longitude: Float!
 }
 
 type MeshChannel {

@@ -87,9 +87,10 @@ loaded receptions, or choose View overview to inspect the exact packet, path
 evidence, and related hearings. Scroll the list for older receptions.
 The full-range table shows live reception boundaries when the subscription
 actually delivers data.
-Open [Map](http://127.0.0.1:5173/map) for the regional sample scene, node finder,
-and packet overview. Receptions and regional nodes are sample data, not a live
-feed. The app loads the basemap from [OpenFreeMap](https://openfreemap.org/)
+Open [Map](http://127.0.0.1:5173/map) for the live node registry and node finder.
+Only nodes with valid coordinates appear on the map or in its lists. The incoming
+receptions and packet overview still use sample data. The app loads the basemap
+from [OpenFreeMap](https://openfreemap.org/)
 when the map opens; if the provider is unavailable, the overlays still work on
 a schematic background.
 The local Web resource is not published.
@@ -169,6 +170,15 @@ on Gateway to the exact Web origin (for example `http://127.0.0.1:5173`) and set
 `PULSAS_GATEWAY_URL` on Vite to the Gateway HTTP loopback origin. Without the
 explicit Gateway URL, Web does not start the registry. The allowlisted origin
 applies only to `/graphql/ws` upgrades; it does not change HTTP GraphQL access.
+
+For a fixed initial Map position, set both `Gateway__InitialMapCenter__Latitude`
+and `Gateway__InitialMapCenter__Longitude` in Gateway's normal .NET configuration
+and restart Gateway. They are decimal degrees in `[-90, 90]` and `[-180, 180]`,
+respectively. The guarded GraphQL query `initialMapCenter { latitude longitude }`
+returns the configured pair, or `null` when omitted. A configured center disables
+automatic initial fitting but does not change **Fit all nodes**. This setting is
+independent of the Worker's `default_view` region selector.
+
 The subscriptions are `meshPacketReceptionProcessed(filter:)`,
 `meshChannelMessageAdded(channelId:)`, and `meshNodeChanged`. Query the registry
 with `meshNodes(first:, after:)` (up to 100 nodes per page, no total cap), or
@@ -663,9 +673,9 @@ vectors and malformed-input cases. Broker integration tests are opt-in; see
 the [generator](tests/Pulsas.TrafficGenerator.Tests/README.md) and
 [Worker](tests/Pulsas.Worker.Tests/README.md) test instructions.
 
-### Web registry GraphQL types
+### Web GraphQL types
 
-GraphQL Code Generator validates `projects/Web/src/nodes/node-registry.graphql`
+GraphQL Code Generator validates the operations listed in `projects/Web/codegen.yml`
 against `projects/Web/graphql/gateway.graphql`. Edit the operations, not the
 generated output at `projects/Web/src/generated/graphql.ts`. The schema exporter
 builds the actual Gateway schema without starting the host, using real

@@ -4,13 +4,25 @@ import { MapWorkspaceControls } from "./map-workspace-controls";
 import { MapOverlap } from "./map-overlap-view";
 import { screenOverlaps, type ScreenOverlap } from "./map-overlap";
 import {
+    ErrorEvent as MapLibreErrorEvent,
     LngLatBounds,
     Map as MapLibre,
     Popup,
     type GeoJSONSource,
+    type GeoJSONFeatureDiff,
     type MapGeoJSONFeature,
 } from "maplibre-gl";
-import { useEffect, useEffectEvent, useId, useRef, useState, type ReactNode } from "react";
+import {
+    useEffect,
+    useEffectEvent,
+    useId,
+    useLayoutEffect,
+    useMemo,
+    useRef,
+    useState,
+    type ReactNode,
+    type RefObject,
+} from "react";
 import {
     clearBasemap,
     installBasemap,
@@ -82,11 +94,17 @@ type MapPreviewProps = {
     sceneId: string;
     label: string;
     center: Coordinates;
+    initialCamera?: {
+        center: Coordinates | null | undefined;
+        registryComplete: boolean;
+        registryInterrupted: boolean;
+    };
     scene: MapPreviewScene;
     selectedId: string | null;
     focusRequest: number;
     regional?: boolean;
     onPick: (ids: readonly string[]) => void;
+    clusterPickRevision?: RefObject<number>;
     onClearSelection?: () => void;
     onClusterToggle?: (clustered: boolean) => void;
     onViewportNodesChange?: (ids: readonly string[] | null) => void;
@@ -110,25 +128,82 @@ function renderedIds(features: readonly MapGeoJSONFeature[]): string[] {
     return [...ids];
 }
 
+function markerProperties(marker: Marker, roleColors: PreviewRoleColors) {
+    const { id, label, name, role, confidence, ambiguous, presentation, prefix } = marker;
+    return {
+        [previewId]: id,
+        name: name ?? label,
+        presentation: presentation ?? "node",
+        ...(role && { roleImage: roleImageId(role), ...roleColors.get(role) }),
+        ...(confidence && { confidence, hopLabel: label }),
+        ...(presentation === "gap" && { prefix, hopLabel: label }),
+        ambiguous: ambiguous ?? false,
+    };
+}
+
 function markerFeature(
     marker: Marker,
     roleColors: PreviewRoleColors,
 ): GeoJSON.Feature<GeoJSON.Point> {
-    const { id, coordinates, label, name, role, confidence, ambiguous, presentation, prefix } =
-        marker;
     return {
         type: "Feature",
-        geometry: { type: "Point", coordinates: [...coordinates] },
-        properties: {
-            [previewId]: id,
-            name: name ?? label,
-            presentation: presentation ?? "node",
-            ...(role && { roleImage: roleImageId(role), ...roleColors.get(role) }),
-            ...(confidence && { confidence, hopLabel: label }),
-            ...(presentation === "gap" && { prefix, hopLabel: label }),
-            ambiguous: ambiguous ?? false,
-        },
+        geometry: { type: "Point", coordinates: [...marker.coordinates] },
+        properties: markerProperties(marker, roleColors),
     };
+}
+
+function updateMarkers(
+    source: GeoJSONSource,
+    previous: ReadonlyMap<string, Marker> | undefined,
+    next: ReadonlyMap<string, Marker>,
+    roleColors: PreviewRoleColors,
+) {
+    if (!previous) {
+        return source.setData({
+            type: "FeatureCollection",
+            features: [...next.values()].map((marker) => markerFeature(marker, roleColors)),
+        });
+    }
+    const remove = [...previous.keys()].filter((id) => !next.has(id));
+    const add: GeoJSON.Feature<GeoJSON.Point>[] = [];
+    const update: GeoJSONFeatureDiff[] = [];
+    for (const [id, marker] of next) {
+        const old = previous.get(id);
+        if (!old) {
+            add.push(markerFeature(marker, roleColors));
+            continue;
+        }
+        if (marker === old) continue;
+        const moved =
+            marker.coordinates[0] !== old.coordinates[0] ||
+            marker.coordinates[1] !== old.coordinates[1];
+        const propertiesChanged =
+            marker.label !== old.label ||
+            marker.name !== old.name ||
+            marker.role !== old.role ||
+            marker.confidence !== old.confidence ||
+            marker.ambiguous !== old.ambiguous ||
+            marker.presentation !== old.presentation ||
+            marker.prefix !== old.prefix;
+        if (!moved && !propertiesChanged) continue;
+        update.push({
+            id,
+            ...(moved && { newGeometry: { type: "Point", coordinates: [...marker.coordinates] } }),
+            ...(propertiesChanged && {
+                removeAllProperties: true,
+                addOrUpdateProperties: Object.entries(markerProperties(marker, roleColors)).map(
+                    ([key, value]) => ({ key, value }),
+                ),
+            }),
+        });
+    }
+    if (remove.length || add.length || update.length)
+        return source.updateData({ remove, add, update });
+}
+
+function fitBounds(map: MapLibre, bounds: LngLatBounds) {
+    const padding = Math.min(64, Math.floor(map.getContainer().clientWidth * 0.22));
+    map.fitBounds(bounds, { padding, maxZoom: 14.5, duration: 0 });
 }
 
 function fitScene(
@@ -152,8 +227,7 @@ function fitScene(
     }
     const bounds = new LngLatBounds();
     for (const point of points) bounds.extend([...point]);
-    const padding = Math.min(64, Math.floor(map.getContainer().clientWidth * 0.22));
-    map.fitBounds(bounds, { padding, maxZoom: 14.5, duration: 0 });
+    fitBounds(map, bounds);
 }
 
 function visibleClusters(map: MapLibre) {
@@ -211,11 +285,13 @@ export function MapPreview({
     sceneId,
     label,
     center,
+    initialCamera,
     scene,
     selectedId,
     focusRequest,
     regional = false,
     onPick,
+    clusterPickRevision,
     onClearSelection,
     onClusterToggle,
     onViewportNodesChange,
@@ -232,6 +308,15 @@ export function MapPreview({
     const container = useRef<HTMLDivElement>(null);
     const artwork = useRef<HTMLDivElement>(null);
     const framing = useRef<{ map: MapLibre; sceneId: string } | null>(null);
+    const initialCameraDone = useRef(false);
+    const initialBounds = useRef<LngLatBounds | null | undefined>(undefined);
+    const savedView = useRef<{ center: Coordinates; zoom: number } | null>(null);
+    const markerSnapshot = useRef<{
+        source: GeoJSONSource;
+        byId: ReadonlyMap<string, Marker>;
+    } | null>(null);
+    const markerRevision = useRef(0);
+    const clusterRequest = useRef(0);
     const basemapErrors = useRef<{
         map: MapLibre;
         installing: boolean;
@@ -287,7 +372,7 @@ export function MapPreview({
         onClearSelection?.();
     });
     const finishFlow = useEffectEvent(() => onFlowFinish?.());
-    const initialFrame = useEffectEvent((map: MapLibre) =>
+    const frameSpecimen = useEffectEvent((map: MapLibre) =>
         fitScene(map, scene, center, selectedId),
     );
     const reportViewportNodes = useEffectEvent((ids: readonly string[] | null) =>
@@ -295,6 +380,19 @@ export function MapPreview({
     );
     const trackViewportNodes = onViewportNodesChange !== undefined;
     const [longitude, latitude] = center;
+    const usesInitialCamera = initialCamera !== undefined;
+    const awaitingInitialCenter = usesInitialCamera && initialCamera.center === undefined;
+    const mapCenter = initialCamera?.center ?? center;
+    const clustered = scene.clustered ?? false;
+    const markerIndex = useMemo(
+        () => new Map(scene.markers.map((marker) => [marker.id, marker])),
+        [scene.markers],
+    );
+    const selected = selectedId === null ? undefined : markerIndex.get(selectedId);
+    const startingView = useEffectEvent(() => {
+        if (initialCamera && savedView.current) return savedView.current;
+        return { center: mapCenter, zoom: 11 };
+    });
 
     useEffect(() => {
         if (presentation !== "workspace") return;
@@ -312,12 +410,22 @@ export function MapPreview({
         coordinates: Coordinates,
         control?: HTMLElement,
     ) {
-        const scene = framing.current;
+        const source = map.getSource<GeoJSONSource>("markers");
+        if (!source || !map.isSourceLoaded("markers")) return;
+        const frame = framing.current;
+        const revision = markerRevision.current;
+        const request = ++clusterRequest.current;
+        const pickRevision = clusterPickRevision?.current;
+        const current = () =>
+            framing.current === frame &&
+            markerRevision.current === revision &&
+            clusterRequest.current === request &&
+            clusterPickRevision?.current === pickRevision &&
+            map.getSource("markers") === source;
         try {
-            const source = map.getSource<GeoJSONSource>("markers");
-            if (presentation === "workspace" && source) {
+            if (presentation === "workspace") {
                 const leaves = await source.getClusterLeaves(id, Infinity, 0);
-                if (framing.current !== scene || map.getSource("markers") !== source) return;
+                if (!current()) return;
                 const ids = leaves.flatMap((feature) =>
                     typeof feature.properties?.[previewId] === "string"
                         ? [feature.properties[previewId] as string]
@@ -326,9 +434,8 @@ export function MapPreview({
                 if (ids.length) pick([...new Set(ids)]);
                 return;
             }
-            const zoom = await source?.getClusterExpansionZoom(id);
-            if (zoom === undefined || framing.current !== scene || !map.getSource("markers"))
-                return;
+            const zoom = await source.getClusterExpansionZoom(id);
+            if (!current()) return;
             map.easeTo({
                 center: [...coordinates],
                 zoom: Math.max(zoom, map.getZoom(), zoomTarget.current ?? minZoom),
@@ -336,21 +443,23 @@ export function MapPreview({
             });
             if (document.activeElement === control) map.getCanvas().focus({ preventScroll: true });
         } catch {
-            if (map.getSource("markers")) setClusterError(true);
+            if (current()) setClusterError(true);
         }
     }
 
     useEffect(() => {
+        if (awaitingInitialCenter) return;
         const element = container.current;
         const roleArtwork = artwork.current;
         if (!element || !roleArtwork) return;
         let map: MapLibre;
         try {
+            const view = startingView();
             map = new MapLibre({
                 container: element,
                 style: offlineStyle(),
-                center: [longitude, latitude],
-                zoom: 11,
+                center: usesInitialCamera ? [...view.center] : [longitude, latitude],
+                zoom: view.zoom,
                 minZoom,
                 maxZoom,
                 scrollZoom: presentation === "workspace",
@@ -373,6 +482,7 @@ export function MapPreview({
         const showMapError = () => {
             if (disposed || failed) return;
             failed = true;
+            markerRevision.current += 1;
             setLoadedPreview(null);
             setStatus("error");
             finishFlow();
@@ -421,6 +531,8 @@ export function MapPreview({
             });
         }
         function pickAt(x: number, y: number) {
+            initialCameraDone.current = true;
+            clusterRequest.current += 1;
             if (failed || !map.getLayer(markerLayer)) return false;
             const box: [[number, number], [number, number]] = [
                 [x - 9, y - 9],
@@ -445,22 +557,37 @@ export function MapPreview({
         });
         const canvas = map.getCanvas();
         const pickCenter = (event: KeyboardEvent) => {
-            if (event.key !== "Enter" || event.defaultPrevented || event.repeat) return;
+            if (event.defaultPrevented || event.repeat || event.isComposing) return;
+            if (event.key === "Escape") clusterRequest.current += 1;
+            if (event.key !== "Enter") return;
             event.preventDefault();
             setCenterPickMissed(!pickAt(canvas.clientWidth / 2, canvas.clientHeight / 2));
         };
         const clearPickMiss = () => setCenterPickMissed(false);
         canvas.addEventListener("keydown", pickCenter);
         canvas.addEventListener("blur", clearPickMiss);
-        map.on("movestart", clearPickMiss);
+        map.on("boxzoomstart", () => {
+            initialCameraDone.current = true;
+            clusterRequest.current += 1;
+        });
+        map.on("movestart", ({ originalEvent }) => {
+            if (originalEvent) {
+                initialCameraDone.current = true;
+                clusterRequest.current += 1;
+            }
+            clearPickMiss();
+        });
         return () => {
             disposed = true;
+            markerRevision.current += 1;
+            if (usesInitialCamera)
+                savedView.current = { center: map.getCenter().toArray(), zoom: map.getZoom() };
             zoomTarget.current = null;
             canvas.removeEventListener("keydown", pickCenter);
             canvas.removeEventListener("blur", clearPickMiss);
             map.remove();
         };
-    }, [attempt, longitude, latitude, presentation]);
+    }, [attempt, longitude, latitude, presentation, usesInitialCamera, awaitingInitialCenter]);
 
     useEffect(() => {
         if (!loadedMap) return;
@@ -840,31 +967,118 @@ export function MapPreview({
         };
     }, [loadedMap, regional]);
 
+    useLayoutEffect(() => {
+        if (!initialCamera) return;
+        if (focusRequest !== 0 || initialCamera.registryInterrupted || initialCamera.center)
+            initialCameraDone.current = true;
+        if (initialCameraDone.current) return;
+        if (initialCamera.registryComplete && initialBounds.current === undefined) {
+            const bounds = new LngLatBounds();
+            for (const { coordinates } of scene.markers) bounds.extend([...coordinates]);
+            initialBounds.current = bounds.isEmpty() ? null : bounds;
+        }
+        if (!loadedMap || initialBounds.current === undefined) return;
+        initialCameraDone.current = true;
+        if (initialBounds.current) fitBounds(loadedMap, initialBounds.current);
+    }, [loadedMap, initialCamera, scene.markers, focusRequest]);
+
+    useEffect(() => {
+        if (!loadedMap || usesInitialCamera) return;
+        if (framing.current?.map === loadedMap && framing.current.sceneId === sceneId) return;
+        framing.current = { map: loadedMap, sceneId };
+        frameSpecimen(loadedMap);
+    }, [loadedMap, sceneId, usesInitialCamera]);
+
+    useLayoutEffect(() => {
+        if (!loadedMap || !roleColors) return;
+        const source = loadedMap.getSource<GeoJSONSource>("markers");
+        if (!source) return;
+        const previous = markerSnapshot.current;
+        const update = updateMarkers(
+            source,
+            previous?.source === source ? previous.byId : undefined,
+            markerIndex,
+            roleColors,
+        );
+        markerSnapshot.current = { source, byId: markerIndex };
+        const clusterUpdate =
+            source.getClusterOptions().cluster !== clustered
+                ? source.setClusterOptions({ cluster: clustered })
+                : undefined;
+        if (!update && !clusterUpdate) return;
+        markerRevision.current += 1;
+        setClusterError(false);
+        void Promise.all([update, clusterUpdate]).catch((error: Error) => {
+            if (loadedMap.getSource("markers") === source)
+                loadedMap.fire(new MapLibreErrorEvent(error));
+        });
+    }, [loadedMap, roleColors, markerIndex, clustered]);
+
+    useEffect(() => {
+        const paths = loadedMap?.getSource<GeoJSONSource>("paths");
+        if (!loadedMap || !paths) return;
+        void paths
+            .setData({
+                type: "FeatureCollection",
+                features: scene.paths.map(({ id, coordinates, confidence }) => ({
+                    type: "Feature",
+                    properties: { [previewId]: id, confidence: confidence ?? "strong" },
+                    geometry: {
+                        type: "LineString",
+                        coordinates: coordinates.map((point) => [...point]),
+                    },
+                })),
+            })
+            .catch((error: Error) => {
+                if (loadedMap.getSource("paths") === paths)
+                    loadedMap.fire(new MapLibreErrorEvent(error));
+            });
+    }, [loadedMap, scene.paths]);
+
     useEffect(() => {
         if (!loadedMap || !roleColors) return;
-        const markers = loadedMap.getSource<GeoJSONSource>("markers");
-        const paths = loadedMap.getSource<GeoJSONSource>("paths");
-        if (!markers || !paths) return;
-        let obsolete = false;
-        let committed = false;
+        const chosen = loadedMap.getSource<GeoJSONSource>(chosenSource);
+        if (!chosen) return;
+        void chosen
+            .setData(
+                selected
+                    ? { type: "FeatureCollection", features: [markerFeature(selected, roleColors)] }
+                    : empty,
+            )
+            .catch(() => {
+                // MapLibre reports source errors through the map's error handler.
+            });
+    }, [loadedMap, roleColors, selected]);
+
+    useEffect(() => {
+        if (!loadedMap) return;
+        if (selected && focusRequest !== lastFocus.current) {
+            const zoom = Math.max(
+                labelZoom + (regional ? 1 : 0.5),
+                loadedMap.getZoom(),
+                zoomTarget.current ?? minZoom,
+            );
+            loadedMap.easeTo({ center: [...selected.coordinates], zoom, duration: 420 });
+        }
+        lastFocus.current = focusRequest;
+    }, [loadedMap, selected, focusRequest, regional]);
+
+    useEffect(() => {
+        if (!loadedMap) return;
         let reportedReady = false;
         let previousReport: string | undefined;
         const diagnostics = frameDiagnosticsEnabled();
-        const listClusters = Boolean(scene.clustered && !regional);
-        setClusterError(false);
+        const listClusters = clustered && !regional;
         const reportRenderedScene = () => {
-            // Playback changes its source continuously; neither it nor the basemap gates fixture readiness.
-            if (
-                !committed ||
-                !["markers", "paths", chosenSource].every((id) => loadedMap.isSourceLoaded(id))
-            )
+            // Neither playback nor the basemap gates preview readiness.
+            if (!["markers", "paths", chosenSource].every((id) => loadedMap.isSourceLoaded(id)))
                 return;
             if (!reportedReady) {
                 reportedReady = true;
-                setStatus("ready");
+                setStatus((current) => (current === "loading" ? "ready" : current));
             }
             const visible =
-                scene.clustered && (listClusters || diagnostics) ? visibleClusters(loadedMap) : [];
+                clustered && (listClusters || diagnostics) ? visibleClusters(loadedMap) : [];
             if (!regional) {
                 const nextClusters = JSON.stringify(visible);
                 if (nextClusters !== clusterSignature.current) {
@@ -940,74 +1154,11 @@ export function MapPreview({
         };
 
         loadedMap.on("render", reportRenderedScene);
-        if (framing.current?.map !== loadedMap || framing.current.sceneId !== sceneId) {
-            framing.current = { map: loadedMap, sceneId };
-            initialFrame(loadedMap);
-        }
-        const clustered = scene.clustered ?? false;
-        const updates = [
-            markers.setData({
-                type: "FeatureCollection",
-                features: scene.markers.map((marker) => markerFeature(marker, roleColors)),
-            }),
-        ];
-        if (markers.getClusterOptions().cluster !== clustered)
-            updates.push(markers.setClusterOptions({ cluster: clustered }));
-        updates.push(
-            paths.setData({
-                type: "FeatureCollection",
-                features: scene.paths.map(({ id, coordinates, confidence }) => ({
-                    type: "Feature",
-                    properties: { [previewId]: id, confidence: confidence ?? "strong" },
-                    geometry: {
-                        type: "LineString",
-                        coordinates: coordinates.map((point) => [...point]),
-                    },
-                })),
-            }),
-        );
-        void Promise.all(updates)
-            .then(() => {
-                if (obsolete) return;
-                committed = true;
-                loadedMap.triggerRepaint();
-            })
-            .catch((error: unknown) => {
-                if (obsolete) return;
-                console.error("Could not load the map example.", error);
-                setLoadedPreview(null);
-                setStatus("error");
-            });
+        loadedMap.triggerRepaint();
         return () => {
-            obsolete = true;
             loadedMap.off("render", reportRenderedScene);
         };
-    }, [loadedMap, roleColors, sceneId, scene, regional]);
-
-    useEffect(() => {
-        if (!loadedMap || !roleColors) return;
-        const chosen = loadedMap.getSource<GeoJSONSource>(chosenSource);
-        if (!chosen) return;
-        const selected = scene.markers.find(({ id }) => id === selectedId);
-        void chosen
-            .setData(
-                selected
-                    ? { type: "FeatureCollection", features: [markerFeature(selected, roleColors)] }
-                    : empty,
-            )
-            .catch(() => {
-                // MapLibre reports source errors through the map's error handler.
-            });
-        if (selected && focusRequest !== lastFocus.current) {
-            const zoom = Math.max(
-                labelZoom + (regional ? 1 : 0.5),
-                loadedMap.getZoom(),
-                zoomTarget.current ?? minZoom,
-            );
-            loadedMap.easeTo({ center: [...selected.coordinates], zoom, duration: 420 });
-        }
-        lastFocus.current = focusRequest;
-    }, [loadedMap, roleColors, scene, selectedId, focusRequest, regional]);
+    }, [loadedMap, sceneId, clustered, regional]);
 
     useEffect(() => {
         if (!trackViewportNodes) return;
@@ -1097,8 +1248,17 @@ export function MapPreview({
         const previous = zoomTarget.current ?? loadedMap.getZoom();
         const next = Math.max(minZoom, Math.min(maxZoom, previous + direction));
         if (next === previous) return;
+        initialCameraDone.current = true;
+        clusterRequest.current += 1;
         zoomTarget.current = next;
         loadedMap.zoomTo(next, { duration: 320, easeId: "preview-zoom" });
+    }
+
+    function fitAll() {
+        if (!loadedMap) return;
+        initialCameraDone.current = true;
+        clusterRequest.current += 1;
+        fitScene(loadedMap, scene, mapCenter, selectedId);
     }
 
     const zoomLevel =
@@ -1152,13 +1312,7 @@ export function MapPreview({
                     )}
                 </div>
             )}
-            <Button
-                className="map-preview-button"
-                disabled={!ready}
-                onClick={() => {
-                    if (loadedMap) fitScene(loadedMap, scene, center, selectedId);
-                }}
-            >
+            <Button className="map-preview-button" disabled={!ready} onClick={fitAll}>
                 {regional ? "Fit all nodes" : "Fit example"}
             </Button>
             {presentation === "specimen" && (
@@ -1224,9 +1378,7 @@ export function MapPreview({
                     canZoomIn={zoom < maxZoom}
                     canZoomOut={zoom > minZoom}
                     onZoom={changeZoom}
-                    onFit={() => {
-                        if (loadedMap) fitScene(loadedMap, scene, center, selectedId);
-                    }}
+                    onFit={fitAll}
                 />
             )}
             {renderControls?.(ready)}
@@ -1254,9 +1406,15 @@ export function MapPreview({
                     </span>
                 )}
                 <div className="map-preview-status" role="status">
-                    {status === "loading" && <p>Loading map example…</p>}
+                    {status === "loading" && (
+                        <p>{usesInitialCamera ? "Loading map…" : "Loading map example…"}</p>
+                    )}
                     {status === "error" && (
-                        <p>The map couldn’t load. The example details are still available.</p>
+                        <p>
+                            {usesInitialCamera
+                                ? "The map couldn’t load. You can still use Find node."
+                                : "The map couldn’t load. The example details are still available."}
+                        </p>
                     )}
                     {ready && centerPickMissed && (
                         <p>
