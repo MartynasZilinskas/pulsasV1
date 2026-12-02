@@ -1,0 +1,909 @@
+schema {
+  query: Query
+  subscription: Subscription
+}
+
+type Query {
+  meshChannels(first: Int, after: Cursor): MeshChannelConnection!
+    @cost(weight: "5")
+    @listSize(
+      assumedSize: 100
+      slicingArguments: ["first"]
+      slicingArgumentDefaultValue: 20
+      sizedFields: ["edges"]
+      requireOneSlicingArgument: false
+    )
+  meshChannelById(id: ID!): MeshChannelByIdResult @cost(weight: "10")
+  meshChannelMessageById(id: ID!): MeshChannelMessageByIdResult
+    @cost(weight: "10")
+  meshNodeById(id: ID!): MeshNode @cost(weight: "10")
+  meshNodes(first: Int, after: Cursor): MeshNodeConnection!
+    @listSize(
+      assumedSize: 100
+      slicingArguments: ["first"]
+      slicingArgumentDefaultValue: 20
+      sizedFields: ["edges"]
+      requireOneSlicingArgument: false
+    )
+    @cost(weight: "10")
+  meshPacketReceptions(
+    first: Int
+    after: Cursor
+    filter: MeshPacketReceptionFilterInput
+  ): MeshPacketReceptionConnection!
+    @listSize(
+      assumedSize: 100
+      slicingArguments: ["first"]
+      slicingArgumentDefaultValue: 20
+      sizedFields: ["edges"]
+      requireOneSlicingArgument: false
+    )
+    @cost(weight: "10")
+  observers(first: Int, after: Cursor, filter: MeshObserverFilterInput): MeshObserverConnection!
+    @listSize(
+      assumedSize: 100
+      slicingArguments: ["first"]
+      slicingArgumentDefaultValue: 20
+      sizedFields: ["edges"]
+      requireOneSlicingArgument: false
+    )
+    @cost(weight: "10")
+  regions(first: Int, after: Cursor): RegionConnection!
+    @listSize(
+      assumedSize: 100
+      slicingArguments: ["first"]
+      slicingArgumentDefaultValue: 20
+      sizedFields: ["edges"]
+      requireOneSlicingArgument: false
+    )
+    @cost(weight: "10")
+  "Looks up a recorded reception by its UUID."
+  meshPacketReceptionById(id: ID!): MeshPacketReceptionByIdResult
+    @cost(weight: "10")
+  meshPacketReceptionHistogram(
+    filter: MeshPacketReceptionFilterInput
+    refreshCursor: Cursor
+  ): MeshPacketReceptionHistogram! @cost(weight: "10")
+  "Shared encoded payloads with retained receptions, newest first arrival first. First defaults to 20 (range 1–100); after is scoped to this feed."
+  meshPacketPayloads(first: Int, after: Cursor): MeshPacketPayloadConnection!
+    @cost(weight: "9001")
+    @listSize(
+      assumedSize: 100
+      slicingArguments: ["first"]
+      slicingArgumentDefaultValue: 20
+      sizedFields: ["edges"]
+      requireOneSlicingArgument: false
+    )
+  meshPacketPayloadById(id: ID!): MeshPacketPayloadByIdResult
+    @cost(weight: "9001")
+  "Looks up an exact wire packet by UUID. Its shared payload must have a retained reception."
+  meshPacketById(id: ID!): MeshPacketByIdResult @cost(weight: "9001")
+  "Frame-size and signal histograms for stored observations in the exact [from, to) server-arrival window, up to 30 days."
+  meshTrafficDistributions(
+    from: Instant!
+    to: Instant!
+    filter: MeshTrafficFilterInput
+  ): MeshTrafficDistributions @cost(weight: "12001")
+  "Counts currently stored records in the exact [from, to) server-arrival window, up to 30 days. A zero count does not establish historical coverage."
+  meshTrafficSummary(
+    from: Instant!
+    to: Instant!
+    filter: MeshTrafficFilterInput
+  ): MeshTrafficSummary @cost(weight: "12001")
+  "Traffic counts and reception-level signal averages in automatically sized UTC buckets. Bounds are exact [from, to), up to 30 days."
+  meshTrafficTrend(from: Instant!, to: Instant!, filter: MeshTrafficFilterInput): MeshTrafficTrend
+    @cost(weight: "12001")
+  "Observed activity for one observer in the exact [from, to) server-arrival window, up to 30 days. Empty counts do not establish downtime."
+  observerActivitySummary(
+    observerId: ID!
+    from: Instant!
+    to: Instant!
+    filter: MeshObserverActivityFilterInput
+  ): MeshObserverActivitySummaryResult @cost(weight: "12001")
+  "Observed overlap of distinct exact wire packets with Flood or TransportFlood routing in the [from, to) server-arrival window, up to 30 days. Nonoverlap does not measure packet loss."
+  observerFloodOverlap(
+    observerAId: ID!
+    observerBId: ID!
+    from: Instant!
+    to: Instant!
+    filter: MeshObserverActivityFilterInput
+  ): MeshObserverFloodOverlapResult @cost(weight: "12001")
+}
+
+type Subscription {
+  meshPacketReceptionProcessed(filter: MeshPacketReceptionFilterInput): MeshPacketReception
+  meshChannelMessageAdded(channelId: ID!): MeshChannelMessage
+    @cost(weight: "10")
+  meshNodeChanged: MeshNode @cost(weight: "10")
+}
+
+type AckPayload implements PacketPayload & DecodedPayload {
+  type: Int!
+  checksumHex: String
+}
+
+type AdvertPayload implements PacketPayload {
+  type: Int!
+  publicKey: String
+  name: String
+  role: MeshNodeRole
+  advertisedTimestamp: Instant
+  signatureStatus: AdvertSignatureStatus!
+}
+
+type AnonymousRequestPayload implements PacketPayload & DecodedPayload {
+  type: Int!
+  destinationHash: String
+  publicKey: String
+}
+
+type Broker {
+  id: ID!
+  name: String!
+}
+
+type ControlDiscoveryRequest {
+  tag: Long!
+  "Bitmask with bit n selecting MeshCore role code n."
+  roleFilter: Int!
+  prefixOnly: Boolean!
+  "Null when the wire timestamp is absent; the Unix epoch represents an explicit zero."
+  since: Instant
+}
+
+"Unsigned claims in a MeshCore discovery response, not verified node identity."
+type ControlDiscoveryResponse {
+  tag: Long!
+  claimedRoleCode: Int!
+  "SNR in dB reported by the responder for the request, not the observer's SNR for this reception."
+  reportedSnrDb: Float!
+  "Claimed 32-byte public key, or null for a prefix-only response."
+  publicKey: String
+  "Claimed 8-byte key prefix, or null for a full-key response."
+  publicKeyPrefix: String
+}
+
+type ControlPayload implements PacketPayload & DecodedPayload {
+  type: Int!
+  subtype: ControlSubtype
+  "The full first byte, including the subtype and low-nibble flags."
+  subtypeCode: Int
+  "Null unless this is a well-formed discovery request or response."
+  discovery: ControlDiscovery
+}
+
+type DecodedAdvertPayload implements DecodedPayload {
+  type: Int!
+  publicKey: String
+  name: String
+  role: MeshNodeRole
+  advertisedTimestamp: Instant
+}
+
+type DecodedGroupTextPayload implements DecodedPayload {
+  type: Int!
+  channelHash: String
+}
+
+type GroupDataPayload implements PacketPayload & DecodedPayload {
+  type: Int!
+  channelHash: String
+}
+
+type GroupTextPayload implements PacketPayload {
+  chatMessage: MeshChannelMessage @cost(weight: "10")
+  type: Int!
+  channelHash: String
+}
+
+type MeshChannel {
+  messages(first: Int, after: Cursor): MeshChannelMessageConnection!
+    @listSize(
+      assumedSize: 100
+      slicingArguments: ["first"]
+      slicingArgumentDefaultValue: 20
+      sizedFields: ["edges"]
+      requireOneSlicingArgument: false
+    )
+    @cost(weight: "10")
+  latestMessage: MeshChannelMessage @cost(weight: "10")
+  id: ID!
+  name: String!
+  kind: MeshChannelKind!
+}
+
+type MeshChannelConnection {
+  edges: [MeshChannelEdge!]!
+  pageInfo: PageInfo!
+}
+
+type MeshChannelEdge {
+  cursor: Cursor!
+  node: MeshChannel!
+}
+
+type MeshChannelMessage {
+  "The single encoded wire payload represented by this channel message."
+  packetPayload: MeshPacketPayload! @cost(weight: "9001")
+  receptions(first: Int, after: Cursor): MeshChannelMessageReceptionConnection!
+    @cost(weight: "10")
+    @listSize(
+      assumedSize: 100
+      slicingArguments: ["first"]
+      slicingArgumentDefaultValue: 20
+      sizedFields: ["edges"]
+      requireOneSlicingArgument: false
+    )
+  firstPacket: MeshPacket! @cost(weight: "10")
+  id: ID!
+  text: String!
+  claimedSenderName: String
+  sentAt: Instant!
+  firstArrivedAt: Instant!
+  lastArrivedAt: Instant!
+}
+
+type MeshChannelMessageConnection {
+  edges: [MeshChannelMessageEdge!]!
+  pageInfo: PageInfo!
+}
+
+type MeshChannelMessageEdge {
+  cursor: Cursor!
+  node: MeshChannelMessage!
+}
+
+type MeshChannelMessageNotFoundError {
+  message: String!
+}
+
+type MeshChannelMessageReceptionConnection {
+  edges: [MeshChannelMessageReceptionEdge!]!
+  pageInfo: PageInfo!
+  totalCount: Long!
+}
+
+type MeshChannelMessageReceptionEdge {
+  cursor: Cursor!
+  node: MeshPacketReception!
+}
+
+type MeshChannelNotFoundError {
+  message: String!
+}
+
+type MeshNode {
+  id: ID!
+  publicKey: String!
+  name: String
+  role: MeshNodeRole
+  sourceType: String!
+  location: NodeLocation
+}
+
+type MeshNodeConnection {
+  edges: [MeshNodeEdge!]!
+  pageInfo: PageInfo!
+}
+
+type MeshNodeEdge {
+  cursor: Cursor!
+  node: MeshNode!
+}
+
+type MeshObserver {
+  id: ID!
+  publicKey: String!
+  name: String
+  modifiedAt: Instant!
+  lastOnlineAt: Instant
+  online: Boolean!
+}
+
+type MeshObserverActivityBucket {
+  from: Instant!
+  to: Instant!
+  receptionCount: Long!
+}
+
+type MeshObserverActivitySummary {
+  from: Instant!
+  to: Instant!
+  intervalSeconds: Int!
+  historyCoverage: MeshTrafficHistoryCoverage!
+  receptionCount: Long!
+  "Earliest matching server arrival, or null when no reception matches."
+  firstArrivedAt: Instant
+  "Latest matching server arrival, or null when no reception matches."
+  lastArrivedAt: Instant
+  snr: MeshTrafficSignalSummary!
+  rssi: MeshTrafficSignalSummary!
+  "Matching receptions by packet type. A null type counts unlinked receptions."
+  packetTypeCounts: [MeshPacketReceptionTypeCount!]!
+    @listSize(assumedSize: 17, requireOneSlicingArgument: false)
+  buckets: [MeshObserverActivityBucket!]!
+    @listSize(assumedSize: 120, requireOneSlicingArgument: false)
+}
+
+type MeshObserverConnection {
+  edges: [MeshObserverEdge!]!
+  pageInfo: PageInfo!
+}
+
+type MeshObserverEdge {
+  cursor: Cursor!
+  node: MeshObserver!
+}
+
+type MeshObserverFloodOverlap {
+  observerAId: ID!
+  observerBId: ID!
+  from: Instant!
+  to: Instant!
+  historyCoverage: MeshTrafficHistoryCoverage!
+  onlyACount: Long!
+  onlyBCount: Long!
+  bothCount: Long!
+  unionCount: Long!
+}
+
+type MeshObserverFloodOverlapNotFoundError {
+  missingObserverIds: [ID!]!
+    @listSize(assumedSize: 2, requireOneSlicingArgument: false)
+  message: String!
+}
+
+type MeshObserverNotFoundError {
+  message: String!
+}
+
+type MeshPacket {
+  sharedPayload: MeshPacketPayload @cost(weight: "9001")
+  "Receptions of this exact wire packet, newest server arrival first. First defaults to 20 (range 1–100); after is scoped to this packet's reception history."
+  receptions(first: Int, after: Cursor): MeshPacketReceptionConnection!
+    @cost(weight: "9001")
+    @listSize(
+      assumedSize: 100
+      slicingArguments: ["first"]
+      slicingArgumentDefaultValue: 20
+      sizedFields: ["edges"]
+      requireOneSlicingArgument: false
+    )
+  receptionCount: Long! @cost(weight: "250")
+  firstArrivedAt: Instant @cost(weight: "250")
+  lastArrivedAt: Instant @cost(weight: "250")
+  id: ID!
+  shortHash: String!
+  packetHash: String!
+  routeType: RouteType!
+  pathPrefixWidth: MeshPacketPathPrefixWidth!
+  pathHops: [MeshPacketPathHop!]
+    @listSize(assumedSize: 64, requireOneSlicingArgument: false)
+  payload: PacketPayload
+}
+
+type MeshPacketConnection {
+  edges: [MeshPacketEdge!]!
+  pageInfo: PageInfo!
+}
+
+type MeshPacketDecodeError {
+  message: String!
+}
+
+type MeshPacketEdge {
+  cursor: Cursor!
+  node: MeshPacket!
+}
+
+type MeshPacketNotFoundError {
+  message: String!
+}
+
+type MeshPacketPathHop {
+  prefix: String!
+}
+
+type MeshPacketPayload {
+  "Wire packets in packet ID order. First defaults to 20 (range 1–100); after is scoped to this payload's packet list."
+  packets(first: Int, after: Cursor): MeshPacketConnection!
+    @cost(weight: "9001")
+    @listSize(
+      assumedSize: 100
+      slicingArguments: ["first"]
+      slicingArgumentDefaultValue: 20
+      sizedFields: ["edges"]
+      requireOneSlicingArgument: false
+    )
+  "Receptions across this payload's packets, newest server arrival first. First defaults to 20 (range 1–100); after is scoped to this payload's reception history."
+  receptions(first: Int, after: Cursor): MeshPacketReceptionConnection!
+    @cost(weight: "9001")
+    @listSize(
+      assumedSize: 100
+      slicingArguments: ["first"]
+      slicingArgumentDefaultValue: 20
+      sizedFields: ["edges"]
+      requireOneSlicingArgument: false
+    )
+  id: ID!
+  payloadType: MeshPacketType!
+  payloadVersion: Int!
+  packetCount: Long!
+  receptionCount: Long!
+  firstArrivedAt: Instant!
+  lastArrivedAt: Instant!
+  "Stored partial payload metadata without packet context. Does not include decrypted message text, chat linkage, or signature status. Null while pending or for unsupported payload versions or types."
+  decodedPayload: DecodedPayload
+  "The exact wire packet from the earliest retained reception, by server arrival time. This is not an inference about the original transmission."
+  firstPacket: MeshPacket!
+}
+
+type MeshPacketPayloadConnection {
+  edges: [MeshPacketPayloadEdge!]!
+  pageInfo: PageInfo!
+}
+
+type MeshPacketPayloadEdge {
+  cursor: Cursor!
+  node: MeshPacketPayload!
+}
+
+type MeshPacketPayloadNotFoundError {
+  message: String!
+}
+
+type MeshPacketReception {
+  observer: MeshObserver
+  "The stored point-in-time result, or null if no assessment was recorded."
+  pathAssessment: ReceptionPathAssessment @cost(weight: "15000")
+  id: ID!
+  arrivedAt: Instant!
+  heardAt: Instant
+  rssi: Int
+  snr: Float
+  packetId: ID
+  broker: Broker
+  region: Region
+  packet: MeshPacketResult!
+}
+
+type MeshPacketReceptionConnection {
+  edges: [MeshPacketReceptionEdge!]!
+  pageInfo: PageInfo!
+}
+
+type MeshPacketReceptionEdge {
+  cursor: Cursor!
+  node: MeshPacketReception!
+}
+
+type MeshPacketReceptionHistogram {
+  from: Instant!
+  to: Instant!
+  intervalSeconds: Int!
+  isSnapshot: Boolean!
+  nextRefreshCursor: Cursor
+  buckets: [MeshPacketReceptionHistogramBucket!]!
+    @listSize(assumedSize: 120, requireOneSlicingArgument: false)
+}
+
+type MeshPacketReceptionHistogramBucket {
+  from: Instant!
+  to: Instant!
+  count: Long!
+  packetTypes: [MeshPacketReceptionTypeCount!]!
+    @listSize(assumedSize: 17, requireOneSlicingArgument: false)
+}
+
+type MeshPacketReceptionNotFoundError {
+  message: String!
+}
+
+type MeshPacketReceptionTypeCount {
+  packetType: MeshPacketType
+  count: Long!
+}
+
+type MeshTrafficDistribution {
+  sampleCount: Long!
+  buckets: [MeshTrafficDistributionBucket!]!
+    @listSize(assumedSize: 12, requireOneSlicingArgument: false)
+}
+
+type MeshTrafficDistributionBucket {
+  lowerInclusive: Int
+  upperExclusive: Int
+  count: Long!
+}
+
+type MeshTrafficDistributions {
+  from: Instant!
+  to: Instant!
+  historyCoverage: MeshTrafficHistoryCoverage!
+  "Stored frame lengths in bytes, one sample per distinct linked wire packet."
+  frameSizeBytes: MeshTrafficDistribution!
+  "Finite SNR values in dB, one sample per matching reception with a valid reading."
+  snr: MeshTrafficDistribution!
+  "RSSI values in dBm, one sample per matching reception with a stored reading."
+  rssi: MeshTrafficDistribution!
+}
+
+type MeshTrafficSignalSummary {
+  sampleCount: Long!
+  average: Float
+}
+
+type MeshTrafficSummary {
+  from: Instant!
+  to: Instant!
+  "Whether historical data coverage is known, independent of stored counts."
+  historyCoverage: MeshTrafficHistoryCoverage!
+  receptionCount: Long!
+  wirePacketCount: Long!
+  sharedPayloadCount: Long!
+  "Distinct observers with at least one matching stored reception."
+  activeObserverCount: Long!
+  "Distinct exact region codes with at least one matching stored reception."
+  activeRegionCount: Long!
+  "Matching receptions by stored packet type. A null packet type counts receptions without a linked packet."
+  packetTypeCounts: [MeshPacketReceptionTypeCount!]!
+    @listSize(assumedSize: 17, requireOneSlicingArgument: false)
+  snr: MeshTrafficSignalSummary!
+  rssi: MeshTrafficSignalSummary!
+  "Counts by current stored tag, sorted by tag. Counts can overlap."
+  tags: [MeshTrafficTagCount!]!
+    @listSize(assumedSize: 256, requireOneSlicingArgument: false)
+}
+
+type MeshTrafficTagCount {
+  tag: String!
+  sharedPayloadCount: Long!
+  receptionCount: Long!
+}
+
+type MeshTrafficTrend {
+  from: Instant!
+  to: Instant!
+  intervalSeconds: Int!
+  buckets: [MeshTrafficTrendBucket!]!
+    @listSize(assumedSize: 120, requireOneSlicingArgument: false)
+  historyCoverage: MeshTrafficHistoryCoverage!
+}
+
+type MeshTrafficTrendBucket {
+  from: Instant!
+  to: Instant!
+  receptionCount: Long!
+  wirePacketCount: Long!
+  sharedPayloadCount: Long!
+  snr: MeshTrafficSignalSummary!
+  rssi: MeshTrafficSignalSummary!
+}
+
+type MultipartPayload implements PacketPayload & DecodedPayload {
+  type: Int!
+  remaining: Int
+  payloadType: Int
+  checksumHex: String
+}
+
+type NodeLocation {
+  latitude: Float!
+  longitude: Float!
+}
+
+type PageInfo {
+  hasNextPage: Boolean!
+  hasPreviousPage: Boolean!
+  startCursor: Cursor
+  endCursor: Cursor
+}
+
+type PathPayload implements PacketPayload & DecodedPayload {
+  type: Int!
+  destinationHash: String
+  sourceHash: String
+}
+
+type RawCustomPayload implements PacketPayload & DecodedPayload {
+  type: Int!
+}
+
+type ReceptionPathAssessment {
+  assessedAt: Instant!
+  policyVersion: String!
+  pathKind: PathAssessmentKind!
+  status: PathAssessmentStatus!
+  hops: [ReceptionPathHop!]!
+    @listSize(assumedSize: 64, requireOneSlicingArgument: false)
+}
+
+type ReceptionPathCandidate {
+  nodeId: ID!
+  publicKey: String!
+  confidence: PathCandidateConfidence!
+  selected: Boolean!
+  reasons: [PathCandidateReason!]!
+    @listSize(assumedSize: 3, requireOneSlicingArgument: false)
+  supportCount: Int!
+}
+
+type ReceptionPathCandidatePage {
+  items: [ReceptionPathCandidate!]!
+  totalCount: Int!
+  hasMore: Boolean!
+}
+
+type ReceptionPathHop {
+  candidates(first: Int! = 8, offset: Int! = 0): ReceptionPathCandidatePage!
+    @listSize(
+      assumedSize: 20
+      slicingArguments: ["first"]
+      slicingArgumentDefaultValue: 8
+      sizedFields: ["items"]
+      requireOneSlicingArgument: false
+    )
+  position: Int!
+  width: Int!
+  prefix: String!
+  outcome: PathHopOutcome!
+  selectedCandidate: ReceptionPathCandidate
+}
+
+type Region {
+  id: ID!
+  code: String!
+  name: String
+  countryCode: String!
+}
+
+type RegionConnection {
+  edges: [RegionEdge!]!
+  pageInfo: PageInfo!
+}
+
+type RegionEdge {
+  cursor: Cursor!
+  node: Region!
+}
+
+type RequestPayload implements PacketPayload & DecodedPayload {
+  type: Int!
+  destinationHash: String
+  sourceHash: String
+}
+
+type Reserved12Payload implements PacketPayload & DecodedPayload {
+  type: Int!
+}
+
+type Reserved13Payload implements PacketPayload & DecodedPayload {
+  type: Int!
+}
+
+type Reserved14Payload implements PacketPayload & DecodedPayload {
+  type: Int!
+}
+
+type ResponsePayload implements PacketPayload & DecodedPayload {
+  type: Int!
+  destinationHash: String
+  sourceHash: String
+}
+
+type TextPayload implements PacketPayload & DecodedPayload {
+  type: Int!
+  destinationHash: String
+  sourceHash: String
+}
+
+type TracePayload implements PacketPayload & DecodedPayload {
+  type: Int!
+  tag: Long
+  flags: Int
+}
+
+interface DecodedPayload {
+  type: Int!
+}
+
+interface PacketPayload {
+  type: Int!
+}
+
+union ControlDiscovery = ControlDiscoveryRequest | ControlDiscoveryResponse
+
+union MeshChannelByIdResult = MeshChannel | MeshChannelNotFoundError
+
+union MeshChannelMessageByIdResult =
+  | MeshChannelMessage
+  | MeshChannelMessageNotFoundError
+
+union MeshObserverActivitySummaryResult =
+  | MeshObserverActivitySummary
+  | MeshObserverNotFoundError
+
+union MeshObserverFloodOverlapResult =
+  | MeshObserverFloodOverlap
+  | MeshObserverFloodOverlapNotFoundError
+
+union MeshPacketByIdResult = MeshPacket | MeshPacketNotFoundError
+
+union MeshPacketPayloadByIdResult =
+  | MeshPacketPayload
+  | MeshPacketPayloadNotFoundError
+
+union MeshPacketReceptionByIdResult =
+  | MeshPacketReception
+  | MeshPacketReceptionNotFoundError
+
+union MeshPacketResult = MeshPacket | MeshPacketDecodeError
+
+input MeshObserverActivityFilterInput {
+  regionCodes: [String!]
+  packetTypes: [MeshPacketType!]
+}
+
+input MeshObserverFilterInput {
+  name: String
+  online: Boolean
+}
+
+input MeshPacketReceptionFilterInput {
+  observerIds: [ID!]
+  regionCodes: [String!]
+  packetTypes: [MeshPacketType!]
+  arrivedFrom: Instant
+  arrivedTo: Instant
+}
+
+input MeshTrafficFilterInput {
+  observerIds: [ID!]
+  regionCodes: [String!]
+  packetTypes: [MeshPacketType!]
+}
+
+enum AdvertSignatureStatus {
+  NOT_CHECKED
+  MALFORMED
+  INVALID_SIGNATURE
+  VERIFIED
+}
+
+enum ControlSubtype {
+  DISCOVERY_REQUEST
+  DISCOVERY_RESPONSE
+  UNKNOWN
+}
+
+enum MeshChannelKind {
+  UNKNOWN
+  STANDARD_PUBLIC
+  HASHTAG
+  EXPLICIT_KEY
+}
+
+enum MeshNodeRole {
+  NONE
+  CLIENT
+  REPEATER
+  ROOM_SERVER
+  SENSOR
+  RESERVED5
+  RESERVED6
+  RESERVED7
+  RESERVED8
+  RESERVED9
+  RESERVED10
+  RESERVED11
+  RESERVED12
+  RESERVED13
+  RESERVED14
+  RESERVED15
+}
+
+enum MeshPacketPathPrefixWidth {
+  ONE_BYTE
+  TWO_BYTES
+  THREE_BYTES
+  RESERVED
+}
+
+enum MeshPacketType {
+  REQUEST
+  RESPONSE
+  TEXT
+  ACK
+  ADVERT
+  GROUP_TEXT
+  GROUP_DATA
+  ANONYMOUS_REQUEST
+  PATH
+  TRACE
+  MULTIPART
+  CONTROL
+  RESERVED12
+  RESERVED13
+  RESERVED14
+  RAW_CUSTOM
+}
+
+enum MeshTrafficHistoryCoverage {
+  UNKNOWN
+}
+
+enum PathAssessmentKind {
+  TRACE_PROGRESS
+  FLOOD_HISTORY
+  DIRECT_REMAINING_ROUTE
+}
+
+enum PathAssessmentStatus {
+  EMPTY
+  RESOLVED
+  PARTIAL
+  UNRESOLVED
+  UNSUPPORTED_VERSION
+  UNSUPPORTED_TRACE_ASSESSMENT
+  UNSUPPORTED_WIDTH
+  UNSUPPORTED_DIRECT_ASSESSMENT
+}
+
+enum PathCandidateConfidence {
+  WEAK
+  STRONG
+}
+
+enum PathCandidateReason {
+  PREFIX_MATCH
+  UNIQUE_KNOWN_PREFIX_MATCH
+  NEIGHBOUR_SUPPORT
+}
+
+enum PathHopOutcome {
+  UNKNOWN
+  RESOLVED
+  UNRESOLVED
+  AMBIGUOUS
+}
+
+enum RouteType {
+  TRANSPORT_FLOOD
+  FLOOD
+  DIRECT
+  TRANSPORT_DIRECT
+}
+
+scalar Cursor
+
+scalar Instant
+
+"The `Long` scalar type represents a signed 64-bit integer."
+scalar Long
+  @specifiedBy(url: "https://scalars.graphql.org/chillicream/long.html")
+
+"The purpose of the `cost` directive is to define a `weight` for GraphQL types, fields, and arguments. Static analysis can use these weights when calculating the overall cost of a query or response."
+directive @cost(
+  "The `weight` argument defines what value to add to the overall cost for every appearance, or possible appearance, of a type, field, argument, etc."
+  weight: String!
+) on
+  | SCALAR
+  | OBJECT
+  | FIELD_DEFINITION
+  | ARGUMENT_DEFINITION
+  | ENUM
+  | INPUT_FIELD_DEFINITION
+
+"The purpose of the `@listSize` directive is to either inform the static analysis about the size of returned lists (if that information is statically available), or to point the analysis to where to find that information."
+directive @listSize(
+  "The `assumedSize` argument can be used to statically define the maximum length of a list returned by a field."
+  assumedSize: Int
+  "The `slicingArguments` argument can be used to define which of the field's arguments with numeric type are slicing arguments, so that their value determines the size of the list returned by that field. It may specify a list of multiple slicing arguments."
+  slicingArguments: [String!]
+  "The `slicingArgumentDefaultValue` argument can be used to define a default value for a slicing argument, which is used if the argument is not present in a query."
+  slicingArgumentDefaultValue: Int
+  "The `sizedFields` argument can be used to define that the value of the `assumedSize` argument or of a slicing argument does not affect the size of a list returned by a field itself, but that of a list returned by one of its sub-fields."
+  sizedFields: [String!]
+  "The `requireOneSlicingArgument` argument can be used to inform the static analysis that it should expect that exactly one of the defined slicing arguments is present in a query. If that is not the case (i.e., if none or multiple slicing arguments are present), the static analysis may throw an error."
+  requireOneSlicingArgument: Boolean = true
+) on FIELD_DEFINITION

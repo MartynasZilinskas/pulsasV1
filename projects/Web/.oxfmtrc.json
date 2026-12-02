@@ -1,0 +1,11 @@
+{
+  "ignorePatterns": [
+    ".opencode/",
+    "AGENTS.md",
+    "graphql/gateway.graphql",
+    "package-lock.json",
+    "pnpm-lock.yaml",
+    "public/",
+    "src/generated/"
+  ]
+}

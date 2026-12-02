@@ -159,8 +159,14 @@ does not expose GraphQL or require a database connection.
 
 The same opt-in enables the native `graphql-transport-ws` endpoint at
 `/graphql/ws` for direct, trusted loopback clients. HTTP `/graphql` remains
-query-only. The Web app and its development proxy do not connect to this socket
-yet. The subscriptions are `meshPacketReceptionProcessed(filter:)`,
+query-only. In Aspire, open Web at `http://127.0.0.1:5173` to initialize the node
+registry. Aspire waits for Gateway's HTTP health check before starting Web in
+this mode. For standalone local development, set `Gateway__WebSocketFrontendOrigin`
+on Gateway to the exact Web origin (for example `http://127.0.0.1:5173`) and set
+`PULSAS_GATEWAY_URL` on Vite to the Gateway HTTP loopback origin. Without the
+explicit Gateway URL, Web does not start the registry. The allowlisted origin
+applies only to `/graphql/ws` upgrades; it does not change HTTP GraphQL access.
+The subscriptions are `meshPacketReceptionProcessed(filter:)`,
 `meshChannelMessageAdded(channelId:)`, and `meshNodeChanged`. Query the registry
 with `meshNodes(first:, after:)` (up to 100 nodes per page, no total cap), or
 look up a node with `meshNodeById(id:)`. A node without coordinates has a null
@@ -177,8 +183,12 @@ existing delivery transaction; no new migration, queues, or deployment services
 are needed. Old Workers can continue processing during a rollout, but they will
 not publish notifications. Enable clients after both Workers and Gateways finish
 rolling. A terminated stream, including one ended by listener loss or an
-overfull subscriber buffer, should trigger a fresh query before resubscribing.
-There is no replay or guarantee of a gap-free query-to-stream handoff.
+overfull subscriber buffer, leaves the Web registry available but stale.
+`reconnectNodeRegistry()` opens a fresh socket and reloads the registry from the
+first cursor; no automatic reconnect or replay runs. Page reload is the current
+user-facing recovery. Gateway HTTP health does not prove the PostgreSQL listener
+is ready. Pagination completion and socket acknowledgment do not guarantee a
+gap-free handoff to the stream.
 
 Use `/graphql/ui` or POST the following operation to `/graphql` with a reception
 UUID (not a packet UUID) as the `id` variable:
@@ -644,3 +654,28 @@ CSharpier **1.4.0** is pinned. Codec tests include independent cryptographic
 vectors and malformed-input cases. Broker integration tests are opt-in; see
 the [generator](tests/Pulsas.TrafficGenerator.Tests/README.md) and
 [Worker](tests/Pulsas.Worker.Tests/README.md) test instructions.
+
+### Web registry GraphQL types
+
+GraphQL Code Generator validates `projects/Web/src/nodes/node-registry.graphql`
+against `projects/Web/graphql/gateway.graphql`. Edit the operations, not the
+generated output at `projects/Web/src/generated/graphql.ts`. The schema exporter
+builds the actual Gateway schema without starting the host, using real
+credentials, or connecting to a database.
+
+From the repository root, with the normal Gateway dependencies already in the
+local NuGet cache and the locked Web dependencies installed, refresh the schema
+and generate the documents and types without live introspection:
+
+```sh
+dotnet restore tools/GatewaySchemaExport --source tools/GatewaySchemaExport -p:NuGetAudit=false
+dotnet run --project tools/GatewaySchemaExport --no-restore -- --write projects/Web/graphql/gateway.graphql
+npm --prefix projects/Web run codegen
+```
+
+Check both artifacts without rewriting them:
+
+```sh
+dotnet run --project tools/GatewaySchemaExport --no-restore -- --check projects/Web/graphql/gateway.graphql
+npm --prefix projects/Web run codegen:check
+```

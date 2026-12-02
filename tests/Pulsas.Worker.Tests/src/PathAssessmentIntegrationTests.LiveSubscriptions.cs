@@ -2,6 +2,7 @@ using System.Data.Common;
 using System.Net;
 using System.Net.WebSockets;
 using System.Runtime.CompilerServices;
+using System.Text;
 using System.Text.Json;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
@@ -11,6 +12,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging.Abstractions;
 using NodaTime;
 using NodaTime.Text;
@@ -460,6 +462,109 @@ public partial class PathAssessmentIntegrationTests
         }
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Live_native_transport_accepts_only_the_configured_frontend_origin(
+        bool enabled
+    )
+    {
+        const string frontendOrigin = "http://127.0.0.1:5173";
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var token = timeout.Token;
+        await using var gateway = BuildSocketOriginGateway(enabled ? frontendOrigin : null);
+        gateway.Urls.Add("http://127.0.0.1:0");
+        await gateway.StartAsync(token);
+        using var http = LiveHttpClient(gateway);
+        using var health = await http.GetAsync("/health", token);
+        Assert.Equal(HttpStatusCode.OK, health.StatusCode);
+        var url = LiveSocketUrl(gateway);
+
+        if (enabled)
+        {
+            using var socket = await OpenLiveSocketAsync(gateway, token, frontendOrigin);
+            await CloseLiveSocketAsync(socket, token);
+        }
+        else
+        {
+            await AssertRejectedAsync(frontendOrigin, HttpStatusCode.Forbidden);
+        }
+
+        await AssertRejectedAsync("http://localhost:5173", HttpStatusCode.Forbidden);
+        await AssertRejectedAsync("http://127.0.0.1:5174", HttpStatusCode.Forbidden);
+        await AssertRejectedAsync("https://127.0.0.1:5173", HttpStatusCode.Forbidden);
+        await AssertRejectedAsync("null", HttpStatusCode.Forbidden);
+        await AssertRejectedAsync($"{frontendOrigin}, {frontendOrigin}", HttpStatusCode.Forbidden);
+        if (enabled)
+        {
+            await AssertRejectedAsync(frontendOrigin, HttpStatusCode.BadRequest, "graphql-ws");
+        }
+
+        http.DefaultRequestHeaders.Add("Origin", frontendOrigin);
+        using var request = new StringContent(
+            "{\"query\":\"{ __typename }\"}",
+            Encoding.UTF8,
+            "application/json"
+        );
+        using var response = await http.PostAsync("/graphql", request, token);
+        Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
+        using var nonUpgrade = await http.GetAsync("/graphql/ws", token);
+        Assert.Equal(HttpStatusCode.Forbidden, nonUpgrade.StatusCode);
+
+        async Task AssertRejectedAsync(
+            string origin,
+            HttpStatusCode status,
+            string protocol = "graphql-transport-ws"
+        )
+        {
+            using var socket = new ClientWebSocket();
+            socket.Options.CollectHttpResponseDetails = true;
+            socket.Options.AddSubProtocol(protocol);
+            socket.Options.SetRequestHeader("Origin", origin);
+            await Assert.ThrowsAsync<WebSocketException>(() => socket.ConnectAsync(url, token));
+            Assert.Equal(status, socket.HttpStatusCode);
+        }
+    }
+
+    [Theory]
+    [InlineData("http://example.org")]
+    [InlineData("http://user@localhost")]
+    [InlineData("http://@localhost:5173")]
+    [InlineData("http://127.0.0.1:5173/")]
+    [InlineData("http://127.0.0.1:5173?x=1")]
+    [InlineData("https://127.0.0.1:5173")]
+    public void Live_native_transport_rejects_invalid_frontend_origin_configuration(string origin)
+    {
+        var exception = Assert.Throws<InvalidOperationException>(() =>
+            BuildSocketOriginGateway(origin)
+        );
+        Assert.Contains("Gateway:WebSocketFrontendOrigin", exception.Message);
+    }
+
+    private static WebApplication BuildSocketOriginGateway(string? frontendOrigin) =>
+        GatewayApplication.Build(new() { EnvironmentName = Environments.Development }, builder =>
+        {
+            builder.Configuration.Sources.Clear();
+            builder.Configuration.AddInMemoryCollection(
+                new Dictionary<string, string?>
+                {
+                    ["Gateway:EnableReceptionReads"] = "true",
+                    ["Gateway:WebSocketFrontendOrigin"] = frontendOrigin,
+                    ["ConnectionStrings:pulsas"] = "Host=127.0.0.1;Database=unused",
+                }
+            );
+            // Exercise the real upgrade and origin guards without starting the PostgreSQL listener.
+            builder.Host.ConfigureContainer<IServiceCollection>(services =>
+            {
+                var listener = services.Single(service =>
+                    service.ServiceType == typeof(IHostedService)
+                    && service.ImplementationFactory?.Method.ReturnType
+                        == typeof(PostgresSubscriptionListener)
+                );
+                services.Remove(listener);
+            });
+        });
+
     [PgmqFact]
     public async Task Live_native_transport_restricts_upgrades_and_releases_operations_on_listener_loss()
     {
@@ -817,14 +922,15 @@ public partial class PathAssessmentIntegrationTests
 
     private static async Task<ClientWebSocket> OpenLiveSocketAsync(
         WebApplication gateway,
-        CancellationToken token
+        CancellationToken token,
+        string? origin = null
     )
     {
         var socket = new ClientWebSocket();
         try
         {
             socket.Options.AddSubProtocol("graphql-transport-ws");
-            socket.Options.SetRequestHeader("Origin", gateway.Urls.Single());
+            socket.Options.SetRequestHeader("Origin", origin ?? gateway.Urls.Single());
             await socket.ConnectAsync(LiveSocketUrl(gateway), token);
             await SendLiveAsync(socket, new { type = "connection_init" }, token);
             Assert.Equal(

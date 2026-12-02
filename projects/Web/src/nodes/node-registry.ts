@@ -1,0 +1,56 @@
+import { createStore } from "zustand/vanilla";
+import type { RegistryNodeFragment } from "../generated/graphql.ts";
+
+export type MeshNodeRecord = RegistryNodeFragment;
+
+type NodeRegistryState = {
+    nodesById: ReadonlyMap<string, MeshNodeRecord>;
+    loadStatus: "idle" | "loading" | "complete" | "error" | "interrupted";
+    syncStatus: "idle" | "requested" | "receiving" | "stale";
+    loadError: unknown;
+    syncError: unknown;
+};
+
+export const nodeRegistryStore = createStore<NodeRegistryState>(() => ({
+    nodesById: new Map(),
+    loadStatus: "idle",
+    syncStatus: "idle",
+    loadError: null,
+    syncError: null,
+}));
+
+export function upsertMeshNode(node: MeshNodeRecord) {
+    nodeRegistryStore.setState(({ nodesById }) => ({
+        nodesById: new Map(nodesById).set(node.id, node),
+    }));
+}
+
+export function applyRegistryPage(
+    nodes: readonly MeshNodeRecord[],
+    completedIds?: ReadonlySet<string>,
+) {
+    nodeRegistryStore.setState((state) => {
+        const nodesById = new Map(state.nodesById);
+        for (const node of nodes) nodesById.set(node.id, node);
+        if (!completedIds) return { nodesById };
+
+        for (const id of nodesById.keys()) {
+            if (!completedIds.has(id)) nodesById.delete(id);
+        }
+        return { nodesById, loadStatus: "complete" };
+    });
+}
+
+export function getMeshNode(id: string) {
+    return nodeRegistryStore.getState().nodesById.get(id);
+}
+
+export function searchMeshNodes(nodesById: ReadonlyMap<string, MeshNodeRecord>, text: string) {
+    const term = text.trim().toLowerCase();
+    return Array.from(nodesById.values()).filter(
+        (node) =>
+            node.name?.toLowerCase().includes(term) ||
+            node.publicKey.toLowerCase().includes(term) ||
+            node.id.toLowerCase().includes(term),
+    );
+}

@@ -1,18 +1,21 @@
-import react from '@vitejs/plugin-react'
-import { storybookTest } from '@storybook/addon-vitest/vitest-plugin'
-import { playwright } from '@vitest/browser-playwright'
-import { fileURLToPath } from 'node:url'
-import { defineConfig } from 'vitest/config'
+import react from "@vitejs/plugin-react";
+import { storybookTest } from "@storybook/addon-vitest/vitest-plugin";
+import { playwright } from "@vitest/browser-playwright";
+import { fileURLToPath } from "node:url";
+import { defineConfig } from "vitest/config";
 
 export default defineConfig({
-  plugins: [react(), storybookTest({ configDir: fileURLToPath(new URL('./.storybook', import.meta.url)) })],
-  optimizeDeps: { include: ['@tanstack/react-query', '@ui-sdk/react/accordion'] },
-  test: {
-    browser: {
-      enabled: true,
-      provider: playwright(),
-      headless: true,
-      instances: [{ browser: 'chromium' }],
+    plugins: [
+        react(),
+        storybookTest({ configDir: fileURLToPath(new URL("./.storybook", import.meta.url)) }),
+    ],
+    optimizeDeps: { include: ["@tanstack/react-query", "@ui-sdk/react/accordion"] },
+    test: {
+        browser: {
+            enabled: true,
+            provider: playwright(),
+            headless: true,
+            instances: [{ browser: "chromium" }],
+        },
     },
-  },
-})
+});

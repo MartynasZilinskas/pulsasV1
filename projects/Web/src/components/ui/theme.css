@@ -1,66 +1,121 @@
 @layer ui-sdk;
 
 :root {
-  color-scheme: light;
-  --ks-ground: light-dark(#f3f5f7, #1f1f1f);
-  --ks-paper: light-dark(#ffffff, #1f1f1f);
-  --ks-chrome: light-dark(#f8f9fa, #181818);
-  --ks-rail: light-dark(transparent, #181818);
-  --ks-chrome-heading: light-dark(#f3f5f7, #181818);
-  --ks-raised: light-dark(#ffffff, #222222);
-  --ks-input: light-dark(#ffffff, #313131);
-  --ks-input-ground: light-dark(#f3f5f7, #313131);
-  --ks-ink: light-dark(#232a30, #cccccc);
-  --ks-muted: light-dark(#565d66, #9d9d9d);
-  --ks-rule: light-dark(#d5d9de, #2b2b2b);
-  --ks-control-edge: light-dark(#6f767e, #808080);
-  --ks-appearance-edge: light-dark(#d5d9de, #808080);
-  --ks-accent: light-dark(#2857a4, #4daafc);
-  --ks-accent-wash: light-dark(#e7edf7, #23354a);
-  --ks-action: light-dark(#2857a4, #0078d4);
-  --ks-action-hover: light-dark(#232a30, #0070c4);
-  --ks-on-accent: #fff;
-  --ks-focus: light-dark(#2857a4, #c0dfff);
-  --ks-calendar-focus: light-dark(#232a30, #c0dfff);
-  --ks-calendar-selected-focus: light-dark(#ffffff, #c0dfff);
-  --ks-warning: light-dark(#855514, #f0c37b);
-  --ks-error: light-dark(#a02e3b, #ffadb7);
-  --ks-shadow: light-dark(rgb(26 32 41 / 12%), rgb(0 0 0 / 32%));
-  --ks-grain: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160' viewBox='0 0 160 160'%3E%3Cfilter id='grain'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.82' numOctaves='3' stitchTiles='stitch'/%3E%3CfeColorMatrix type='saturate' values='0'/%3E%3C/filter%3E%3Cpath fill='%23808080' opacity='.13' filter='url(%23grain)' d='M0 0h160v160H0z'/%3E%3C/svg%3E");
-  --ks-blue-fill: light-dark(#e7f0fa, #293d55);
-  --ks-green-fill: light-dark(#e5f4eb, #233f34);
-  --ks-violet-fill: light-dark(#f0eaf9, #3a2e50);
-  --ks-amber-fill: light-dark(#faf0dc, #4a3823);
-  --ks-radius: 0.25rem;
-  --ks-mono: ui-monospace, 'Cascadia Mono', 'Segoe UI Mono', monospace;
-  --ks-sans: system-ui, sans-serif;
-  --ks-mark-fill: var(--ks-paper);
-  background: var(--ks-ground);
-  color: var(--ks-ink);
+    color-scheme: light;
+    --ks-ground: light-dark(#f3f5f7, #1f1f1f);
+    --ks-paper: light-dark(#ffffff, #1f1f1f);
+    --ks-chrome: light-dark(#f8f9fa, #181818);
+    --ks-rail: light-dark(transparent, #181818);
+    --ks-chrome-heading: light-dark(#f3f5f7, #181818);
+    --ks-raised: light-dark(#ffffff, #222222);
+    --ks-input: light-dark(#ffffff, #313131);
+    --ks-input-ground: light-dark(#f3f5f7, #313131);
+    --ks-ink: light-dark(#232a30, #cccccc);
+    --ks-muted: light-dark(#565d66, #9d9d9d);
+    --ks-rule: light-dark(#d5d9de, #2b2b2b);
+    --ks-control-edge: light-dark(#6f767e, #808080);
+    --ks-appearance-edge: light-dark(#d5d9de, #808080);
+    --ks-accent: light-dark(#2857a4, #4daafc);
+    --ks-accent-wash: light-dark(#e7edf7, #23354a);
+    --ks-action: light-dark(#2857a4, #0078d4);
+    --ks-action-hover: light-dark(#232a30, #0070c4);
+    --ks-on-accent: #fff;
+    --ks-focus: light-dark(#2857a4, #c0dfff);
+    --ks-calendar-focus: light-dark(#232a30, #c0dfff);
+    --ks-calendar-selected-focus: light-dark(#ffffff, #c0dfff);
+    --ks-warning: light-dark(#855514, #f0c37b);
+    --ks-error: light-dark(#a02e3b, #ffadb7);
+    --ks-shadow: light-dark(rgb(26 32 41 / 12%), rgb(0 0 0 / 32%));
+    --ks-grain: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160' viewBox='0 0 160 160'%3E%3Cfilter id='grain'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.82' numOctaves='3' stitchTiles='stitch'/%3E%3CfeColorMatrix type='saturate' values='0'/%3E%3C/filter%3E%3Cpath fill='%23808080' opacity='.13' filter='url(%23grain)' d='M0 0h160v160H0z'/%3E%3C/svg%3E");
+    --ks-blue-fill: light-dark(#e7f0fa, #293d55);
+    --ks-green-fill: light-dark(#e5f4eb, #233f34);
+    --ks-violet-fill: light-dark(#f0eaf9, #3a2e50);
+    --ks-amber-fill: light-dark(#faf0dc, #4a3823);
+    --ks-radius: 0.25rem;
+    --ks-mono: ui-monospace, "Cascadia Mono", "Segoe UI Mono", monospace;
+    --ks-sans: system-ui, sans-serif;
+    --ks-mark-fill: var(--ks-paper);
+    background: var(--ks-ground);
+    color: var(--ks-ink);
 }
 
-[data-theme='light'] { color-scheme: light; }
-[data-theme='dark'] { color-scheme: dark; }
+[data-theme="light"] {
+    color-scheme: light;
+}
+[data-theme="dark"] {
+    color-scheme: dark;
+}
 
 [data-tone] {
-  --ks-tone-fill: light-dark(var(--ks-tone-light-fill), var(--ks-tone-dark-fill));
-  --ks-tone-ink: light-dark(var(--ks-tone-light-ink), var(--ks-tone-dark-ink));
+    --ks-tone-fill: light-dark(var(--ks-tone-light-fill), var(--ks-tone-dark-fill));
+    --ks-tone-ink: light-dark(var(--ks-tone-light-ink), var(--ks-tone-dark-ink));
 }
-[data-tone='neutral'] { --ks-tone-light-fill: #f3f5f7; --ks-tone-light-ink: #565d66; --ks-tone-dark-fill: #313131; --ks-tone-dark-ink: #cccccc; }
-[data-tone='green'] { --ks-tone-light-fill: #e5f4eb; --ks-tone-light-ink: #1d5c43; --ks-tone-dark-fill: #233f34; --ks-tone-dark-ink: #a9e2c3; }
-[data-tone='violet'] { --ks-tone-light-fill: #f0eaf9; --ks-tone-light-ink: #574184; --ks-tone-dark-fill: #3a2e50; --ks-tone-dark-ink: #dec8ff; }
-[data-tone='blue'] { --ks-tone-light-fill: #e7f0fa; --ks-tone-light-ink: #294e7e; --ks-tone-dark-fill: #293d55; --ks-tone-dark-ink: #bddaff; }
-[data-tone='amber'] { --ks-tone-light-fill: #faf0dc; --ks-tone-light-ink: #684a15; --ks-tone-dark-fill: #4a3823; --ks-tone-dark-ink: #f7d38c; }
+[data-tone="neutral"] {
+    --ks-tone-light-fill: #f3f5f7;
+    --ks-tone-light-ink: #565d66;
+    --ks-tone-dark-fill: #313131;
+    --ks-tone-dark-ink: #cccccc;
+}
+[data-tone="green"] {
+    --ks-tone-light-fill: #e5f4eb;
+    --ks-tone-light-ink: #1d5c43;
+    --ks-tone-dark-fill: #233f34;
+    --ks-tone-dark-ink: #a9e2c3;
+}
+[data-tone="violet"] {
+    --ks-tone-light-fill: #f0eaf9;
+    --ks-tone-light-ink: #574184;
+    --ks-tone-dark-fill: #3a2e50;
+    --ks-tone-dark-ink: #dec8ff;
+}
+[data-tone="blue"] {
+    --ks-tone-light-fill: #e7f0fa;
+    --ks-tone-light-ink: #294e7e;
+    --ks-tone-dark-fill: #293d55;
+    --ks-tone-dark-ink: #bddaff;
+}
+[data-tone="amber"] {
+    --ks-tone-light-fill: #faf0dc;
+    --ks-tone-light-ink: #684a15;
+    --ks-tone-dark-fill: #4a3823;
+    --ks-tone-dark-ink: #f7d38c;
+}
 
-.ks-glyph { display: block; flex: none; inline-size: 1rem; block-size: 1rem; }
-.ks-mesh-mark, .ks-lucide-glyph { display: block; flex: none; }
-.ks-visually-hidden { position: absolute; inline-size: 1px; block-size: 1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
-.ks-public-key { font-family: var(--ks-mono); overflow-wrap: anywhere; }
+.ks-glyph {
+    display: block;
+    flex: none;
+    inline-size: 1rem;
+    block-size: 1rem;
+}
+.ks-mesh-mark,
+.ks-lucide-glyph {
+    display: block;
+    flex: none;
+}
+.ks-visually-hidden {
+    position: absolute;
+    inline-size: 1px;
+    block-size: 1px;
+    padding: 0;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+}
+.ks-public-key {
+    font-family: var(--ks-mono);
+    overflow-wrap: anywhere;
+}
 
 @media (forced-colors: active) {
-  :root { --ks-focus: Highlight; --ks-calendar-focus: Highlight; --ks-calendar-selected-focus: Highlight; }
+    :root {
+        --ks-focus: Highlight;
+        --ks-calendar-focus: Highlight;
+        --ks-calendar-selected-focus: Highlight;
+    }
 }
 
 @media (forced-colors: active), print {
-  :root { --ks-grain: none; }
+    :root {
+        --ks-grain: none;
+    }
 }

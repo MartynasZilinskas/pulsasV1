@@ -35,6 +35,9 @@ public static class GatewayApplication
         var readsEnabled =
             builder.Environment.IsDevelopment()
             && builder.Configuration.GetValue<bool>("Gateway:EnableReceptionReads");
+        var frontendOrigin = readsEnabled
+            ? ReadWebSocketFrontendOrigin(builder.Configuration)
+            : null;
         if (readsEnabled)
         {
             builder.WebHost.ConfigureKestrel(options =>
@@ -134,7 +137,15 @@ public static class GatewayApplication
                             context.Response.StatusCode = StatusCodes.Status404NotFound;
                             return;
                         }
-                        if (!HasLocalOrigin(context.Request))
+                        if (
+                            !HasLocalOrigin(
+                                context.Request,
+                                context.Request.Path == SocketPath
+                                && context.WebSockets.IsWebSocketRequest
+                                    ? frontendOrigin
+                                    : null
+                            )
+                        )
                         {
                             context.Response.StatusCode = StatusCodes.Status403Forbidden;
                             return;
@@ -240,14 +251,37 @@ public static class GatewayApplication
         string.Equals(host, "localhost", StringComparison.OrdinalIgnoreCase)
         || host is "127.0.0.1" or "[::1]";
 
-    private static bool HasLocalOrigin(HttpRequest request) =>
+    private static string? ReadWebSocketFrontendOrigin(IConfiguration configuration)
+    {
+        const string key = "Gateway:WebSocketFrontendOrigin";
+        var value = configuration[key];
+        if (
+            value is not null
+            && (
+                !Uri.TryCreate(value, UriKind.Absolute, out var origin)
+                || origin.Scheme != Uri.UriSchemeHttp
+                || !IsLoopbackHost(origin.Host)
+                || value.Contains('@')
+                || value != origin.GetLeftPart(UriPartial.Authority)
+            )
+        )
+        {
+            throw new InvalidOperationException($"{key} must be an HTTP loopback origin.");
+        }
+        return value;
+    }
+
+    private static bool HasLocalOrigin(HttpRequest request, string? frontendOrigin) =>
         !request.Headers.TryGetValue(HeaderNames.Origin, out var origins)
         || (
             origins.Count == 1
-            && string.Equals(
-                origins[0],
-                $"{request.Scheme}://{request.Host.Value}",
-                StringComparison.OrdinalIgnoreCase
+            && (
+                (frontendOrigin is not null && origins[0] == frontendOrigin)
+                || string.Equals(
+                    origins[0],
+                    $"{request.Scheme}://{request.Host.Value}",
+                    StringComparison.OrdinalIgnoreCase
+                )
             )
         );
 }

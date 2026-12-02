@@ -1,5 +1,11 @@
 {
   "extends": "./tsconfig.json",
   "compilerOptions": { "skipLibCheck": true },
-  "include": [".storybook/*.ts", ".storybook/*.tsx", "stories", "vitest.storybook.config.ts", "playwright.storybook.config.ts"]
+  "include": [
+    ".storybook/*.ts",
+    ".storybook/*.tsx",
+    "stories",
+    "vitest.storybook.config.ts",
+    "playwright.storybook.config.ts"
+  ]
 }

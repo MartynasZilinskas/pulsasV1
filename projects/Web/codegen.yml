@@ -1,0 +1,16 @@
+schema: ./graphql/gateway.graphql
+documents: ./src/nodes/node-registry.graphql
+generates:
+  ./src/generated/graphql.ts:
+    plugins:
+      - typescript-operations
+      - typed-document-node
+    config:
+      useTypeImports: true
+      immutableTypes: true
+      skipTypename: true
+      strictScalars: true
+      scalars:
+        Cursor: string
+        Instant: string
+        Long: unknown

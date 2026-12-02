@@ -2,13 +2,15 @@ using Microsoft.Extensions.Configuration;
 
 var builder = DistributedApplication.CreateBuilder(args);
 IResourceBuilder<ExecutableResource>? web = null;
+const string webHost = "127.0.0.1";
+const int webPort = 5173;
 
 if (builder.ExecutionContext.IsRunMode)
 {
     web = builder
         .AddExecutable("web", "mise", "../Web", "exec", "--", "npm", "run", "dev")
-        .WithHttpEndpoint(port: 5173, targetPort: 5173, env: "PORT", isProxied: false)
-        .WithEndpoint("http", endpoint => endpoint.TargetHost = "127.0.0.1")
+        .WithHttpEndpoint(port: webPort, targetPort: webPort, env: "PORT", isProxied: false)
+        .WithEndpoint("http", endpoint => endpoint.TargetHost = webHost)
         .WithHttpHealthCheck("/health");
 
     if (builder.Configuration.GetValue<bool>("Web:ShowcaseOnly"))
@@ -79,7 +81,12 @@ if (
         .WithReference(database)
         .WaitForCompletion(databaseSetup)
         .WithEnvironment("Gateway__EnableReceptionReads", "true");
-    web?.WithEnvironment("PULSAS_GATEWAY_URL", gateway.GetEndpoint("http"));
+    if (web is not null)
+    {
+        var webOrigin = $"http://{webHost}:{webPort}";
+        gateway.WithEnvironment("Gateway__WebSocketFrontendOrigin", webOrigin);
+        web.WithEnvironment("PULSAS_GATEWAY_URL", gateway.GetEndpoint("http")).WaitFor(gateway);
+    }
 }
 
 if (builder.ExecutionContext.IsRunMode)

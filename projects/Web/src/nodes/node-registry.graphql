@@ -1,0 +1,31 @@
+fragment RegistryNode on MeshNode {
+    id
+    publicKey
+    name
+    role
+    sourceType
+    location {
+        latitude
+        longitude
+    }
+}
+
+query NodeRegistry($after: Cursor) {
+    meshNodes(first: 100, after: $after) {
+        edges {
+            node {
+                ...RegistryNode
+            }
+        }
+        pageInfo {
+            hasNextPage
+            endCursor
+        }
+    }
+}
+
+subscription NodeRegistryChanges {
+    meshNodeChanged {
+        ...RegistryNode
+    }
+}
