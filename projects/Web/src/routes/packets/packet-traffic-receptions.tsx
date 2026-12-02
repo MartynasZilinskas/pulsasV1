@@ -1,6 +1,9 @@
 import { PacketReceptionCards } from "../../components/packets/packet-reception-cards";
-import { PacketTable, type PacketTableRow } from "../../components/packets/packet-table";
-import type { usePacketTrafficDemo } from "./use-packet-traffic-demo";
+import {
+    PacketTable,
+    type PacketTableRow,
+    type PacketTableStatusRow,
+} from "../../components/packets/packet-table";
 
 export const trafficTimeZone = "Europe/Vilnius";
 export const trafficTimeZoneLabel = "Vilnius";
@@ -10,13 +13,20 @@ const sampleStatusLabels = {
     "lost-connection": "Fixture connection gap",
 };
 
-type TrafficList = Pick<
-    ReturnType<typeof usePacketTrafficDemo>,
-    "rows" | "referenceTime" | "resetKey" | "hasMore" | "isLoadingMore" | "loadMore"
->;
+export type TrafficList = {
+    rows: readonly (PacketTableRow | PacketTableStatusRow)[];
+    referenceTime: string;
+    resetKey: string;
+    paginationKey?: number;
+    historyReady?: boolean;
+    hasMore: boolean;
+    isLoadingMore: boolean;
+    loadMore: () => void;
+    statusLabels?: Partial<Record<PacketTableStatusRow["status"], string>>;
+};
 
 export function PacketTrafficReceptions({
-    traffic: { rows, referenceTime, resetKey, hasMore, isLoadingMore, loadMore },
+    traffic,
     selectedId,
     onActivate,
     heading,
@@ -25,6 +35,7 @@ export function PacketTrafficReceptions({
     passiveCells,
     onNavigate,
     selectionControls,
+    preserveScroll,
 }: {
     traffic: TrafficList;
     selectedId?: string;
@@ -35,30 +46,34 @@ export function PacketTrafficReceptions({
     passiveCells?: boolean;
     onNavigate?: (row: PacketTableRow) => void;
     selectionControls?: string;
+    preserveScroll?: boolean;
 }) {
     const list = {
-        rows,
-        referenceTime,
-        resetKey,
-        hasMore,
-        isLoadingMore,
-        loadMore,
+        rows: traffic.rows,
+        referenceTime: traffic.referenceTime,
+        resetKey: traffic.resetKey,
+        historyReady: traffic.historyReady,
+        hasMore: traffic.hasMore,
+        isLoadingMore: traffic.isLoadingMore,
+        loadMore: traffic.loadMore,
         selectedId,
         onActivate,
+        preserveScroll,
+        statusLabels: traffic.statusLabels ?? sampleStatusLabels,
         timeZone: trafficTimeZone,
         timeZoneLabel: trafficTimeZoneLabel,
     };
     return heading ? (
-        <PacketReceptionCards {...list} heading={heading} statusLabels={sampleStatusLabels} />
+        <PacketReceptionCards {...list} heading={heading} />
     ) : (
         <PacketTable
             {...list}
+            paginationKey={traffic.paginationKey}
             compact={compact}
             opensDialog={opensDialog}
             passiveCells={passiveCells}
             onNavigate={onNavigate}
             selectionControls={selectionControls}
-            statusLabels={sampleStatusLabels}
         />
     );
 }

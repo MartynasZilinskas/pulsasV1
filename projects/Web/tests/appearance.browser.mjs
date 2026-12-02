@@ -28,6 +28,12 @@ async function withAppearance(options, verify) {
     await context.routeWebSocket("**/*", (socket) => socket.close());
     await context.route("**/*", (route) => {
         const target = new URL(route.request().url());
+        if (target.origin === origin && target.pathname === "/src/routes/packets/page.tsx") {
+            return route.fulfill({
+                contentType: "text/javascript",
+                body: 'export { PacketTrafficDemoWorkspace as default } from "/stories/packets/packet-traffic-demo-workspace.tsx";',
+            });
+        }
         if (target.origin !== origin || /^\/(graphql|api)(\/|$)/.test(target.pathname)) {
             unexpected.push(target.href);
             return route.abort();

@@ -5,12 +5,18 @@ import { useRef, useState, type ReactNode } from "react";
 import { LucideGlyph } from "./lucide-glyph";
 import "./searchable-multi-select.css";
 
-export type SearchableMultiSelectOption<T extends string = string> = { value: T; label: string };
+export type SearchableMultiSelectOption<T extends string = string> = {
+    value: T;
+    label: string;
+    disabled?: boolean;
+};
 
 export function SearchableMultiSelect<T extends string>({
     label,
     searchLabel,
     options,
+    optionsReady = true,
+    disabled,
     value,
     onValueChange,
     renderOptionLabel,
@@ -18,6 +24,8 @@ export function SearchableMultiSelect<T extends string>({
     label: string;
     searchLabel: string;
     options: readonly SearchableMultiSelectOption<T>[];
+    optionsReady?: boolean;
+    disabled?: boolean;
     value: readonly T[];
     onValueChange: (value: readonly T[]) => void;
     // Render non-interactive content; the option's label still names its checkbox.
@@ -29,13 +37,14 @@ export function SearchableMultiSelect<T extends string>({
     const visibleOptions = options.filter((option) => option.label.toLowerCase().includes(query));
 
     return (
-        <fieldset className="ks-searchable-multi-select">
+        <fieldset className="ks-searchable-multi-select" disabled={disabled}>
             <legend className="ks-searchable-multi-select-legend">{label}</legend>
             <Input
                 type="search"
                 className="ks-searchable-multi-select-input"
                 placeholder="Search…"
                 aria-label={searchLabel}
+                disabled={disabled}
                 autoComplete="off"
                 spellCheck={false}
                 value={search}
@@ -47,12 +56,14 @@ export function SearchableMultiSelect<T extends string>({
             <div className="ks-searchable-multi-select-scroll" ref={list}>
                 {visibleOptions.map((option) => {
                     const checked = value.includes(option.value);
+                    const unavailable = disabled || option.disabled;
                     return (
                         <div className="ks-searchable-multi-select-row" key={option.value}>
                             <label className="ks-searchable-multi-select-choice">
                                 <Checkbox
                                     className="ks-searchable-multi-select-check"
                                     aria-label={option.label}
+                                    disabled={unavailable}
                                     checked={checked}
                                     onCheckedChange={(next) => {
                                         if ((next === true) === checked) return;
@@ -78,6 +89,7 @@ export function SearchableMultiSelect<T extends string>({
                                 type="button"
                                 className="ks-searchable-multi-select-only"
                                 aria-label={`Only ${option.label}`}
+                                disabled={unavailable}
                                 onClick={() => {
                                     if (!checked || value.length !== 1)
                                         onValueChange([option.value]);
@@ -88,11 +100,13 @@ export function SearchableMultiSelect<T extends string>({
                         </div>
                     );
                 })}
-                {visibleOptions.length === 0 && (
-                    <p className="ks-searchable-multi-select-empty" role="status">
-                        {options.length ? "No matching options." : "No options available."}
-                    </p>
-                )}
+                {!disabled &&
+                    (optionsReady || options.length > 0) &&
+                    visibleOptions.length === 0 && (
+                        <p className="ks-searchable-multi-select-empty" role="status">
+                            {options.length ? "No matching options." : "No options available."}
+                        </p>
+                    )}
             </div>
         </fieldset>
     );

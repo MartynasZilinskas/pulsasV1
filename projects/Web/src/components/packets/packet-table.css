@@ -138,7 +138,7 @@
 .packet-feed-status-content strong {
     font-weight: 660;
 }
-.packet-feed-status-content time {
+.packet-feed-status-times {
     padding-inline-start: 0.5rem;
     border-inline-start: 1px solid var(--ks-rule);
     color: var(--ks-muted);

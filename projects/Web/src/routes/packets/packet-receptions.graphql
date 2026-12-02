@@ -1,0 +1,174 @@
+query PacketHistory($after: Cursor, $filter: MeshPacketReceptionFilterInput!) {
+    meshPacketReceptions(first: 32, after: $after, filter: $filter) {
+        edges {
+            node {
+                ...LiveReception
+            }
+        }
+        pageInfo {
+            hasNextPage
+            endCursor
+        }
+    }
+}
+
+query PacketFilterOptions(
+    $observersAfter: Cursor
+    $regionsAfter: Cursor
+    $readObservers: Boolean!
+    $readRegions: Boolean!
+) {
+    observers(first: 100, after: $observersAfter) @include(if: $readObservers) {
+        edges {
+            node {
+                id
+                name
+                publicKey
+            }
+        }
+        pageInfo {
+            hasNextPage
+            endCursor
+        }
+    }
+    regions(first: 100, after: $regionsAfter) @include(if: $readRegions) {
+        edges {
+            node {
+                code
+            }
+        }
+        pageInfo {
+            hasNextPage
+            endCursor
+        }
+    }
+}
+
+query PacketReceptionOverview($id: ID!) {
+    meshPacketReceptionById(id: $id) {
+        __typename
+        ... on MeshPacketReceptionNotFoundError {
+            message
+        }
+        ... on MeshPacketReception {
+            ...LiveReception
+            observer {
+                name
+                publicKey
+            }
+            broker {
+                name
+            }
+            heardAt
+            rssi
+            snr
+            packet {
+                ... on MeshPacket {
+                    id
+                    pathPrefixWidth
+                    pathHops {
+                        prefix
+                    }
+                    payload {
+                        __typename
+                        ... on AdvertPayload {
+                            name
+                            role
+                            signatureStatus
+                        }
+                        ... on TextPayload {
+                            sourceHash
+                            destinationHash
+                        }
+                        ... on AckPayload {
+                            checksumHex
+                        }
+                        ... on TracePayload {
+                            tag
+                            flags
+                        }
+                    }
+                }
+            }
+            pathAssessment {
+                assessedAt
+                pathKind
+                status
+                hops {
+                    position
+                    width
+                    prefix
+                    outcome
+                }
+            }
+        }
+    }
+}
+
+query PacketPathCandidates($id: ID!, $candidateOffset: Int!, $candidateCount: Int!) {
+    meshPacketReceptionById(id: $id) {
+        __typename
+        ... on MeshPacketReceptionNotFoundError {
+            message
+        }
+        ... on MeshPacketReception {
+            pathAssessment {
+                hops {
+                    position
+                    candidates(first: $candidateCount, offset: $candidateOffset) {
+                        hasMore
+                        items {
+                            nodeId
+                            publicKey
+                            confidence
+                            selected
+                            reasons
+                            supportCount
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+query PacketHearingPayload($id: ID!) {
+    meshPacketById(id: $id) {
+        __typename
+        ... on MeshPacketNotFoundError {
+            message
+        }
+        ... on MeshPacket {
+            sharedPayload {
+                id
+            }
+        }
+    }
+}
+
+query PacketOtherHearings($id: ID!, $after: Cursor) {
+    meshPacketPayloadById(id: $id) {
+        __typename
+        ... on MeshPacketPayloadNotFoundError {
+            message
+        }
+        ... on MeshPacketPayload {
+            receptions(first: 32, after: $after) {
+                edges {
+                    node {
+                        ...LiveReception
+                        packetId
+                        observer {
+                            name
+                            publicKey
+                        }
+                    }
+                }
+                pageInfo {
+                    hasNextPage
+                    endCursor
+                }
+            }
+        }
+    }
+}

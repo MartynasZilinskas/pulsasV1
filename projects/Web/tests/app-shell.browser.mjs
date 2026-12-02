@@ -26,17 +26,16 @@ async function withShell(options, verify, useAgent = false) {
     await page.route("**/*", async (route) => {
         const request = route.request();
         const target = new URL(request.url());
-        if (target.origin === origin && target.pathname === "/graphql")
-            return route.fulfill({
-                json: {
-                    data: {
-                        meshChannels: {
-                            edges: [],
-                            pageInfo: { hasNextPage: false, endCursor: null },
-                        },
-                    },
-                },
-            });
+        if (target.origin === origin && target.pathname === "/graphql") {
+            const empty = { edges: [], pageInfo: { hasNextPage: false, endCursor: null } };
+            const { query, operationName } = request.postDataJSON();
+            if (operationName === "PacketHistory")
+                return route.fulfill({ json: { data: { meshPacketReceptions: empty } } });
+            if (operationName === "PacketFilterOptions")
+                return route.fulfill({ json: { data: { observers: empty, regions: empty } } });
+            if (query.includes("meshChannels"))
+                return route.fulfill({ json: { data: { meshChannels: empty } } });
+        }
         if (target.origin === "https://tiles.openfreemap.org") return route.abort();
         if (
             target.origin !== origin ||
@@ -85,7 +84,6 @@ async function assertSection(page, name) {
             .evaluate((node) => getComputedStyle(node).position === "fixed");
         assert.equal(await page.getByRole("contentinfo").isVisible(), !bottomNav);
         await page.getByRole("region", { name: `${name} workspace`, exact: true }).waitFor();
-        if (name === "Packets") assert.match(await page.getByRole("main").innerText(), /fixture/i);
         return;
     }
     assert.match(await page.getByRole("main").innerText(), /not built yet/);
@@ -504,14 +502,14 @@ test("SDK agents discover and operate shell navigation at desktop and mobile wid
                 for (const entry of snapshot)
                     assert.ok(entry.label, `${entry.component} ${entry.ref} has no name`);
                 const labels = snapshot.map((entry) => entry.label);
-                for (const label of [
-                    "Pulsas home",
-                    "Skip to content",
-                    ...primarySections,
-                    "Search by packet code",
-                ]) {
+                for (const label of ["Pulsas home", "Skip to content", ...primarySections]) {
                     assert.ok(labels.includes(label), `${label} is missing from the SDK snapshot`);
                 }
+                const search = page.getByRole("searchbox", {
+                    name: "Search by packet code",
+                    exact: true,
+                });
+                assert.ok(await search.isDisabled());
                 if (width === 1440) {
                     assert.ok(!labels.includes("More"), "More must not be discoverable on desktop");
                     for (const label of overflowSections)
@@ -542,18 +540,8 @@ test("SDK agents discover and operate shell navigation at desktop and mobile wid
                         !singlePane.some((entry) => entry.component === "resizable"),
                         "With the desktop filters hidden, there is no splitter to operate",
                     );
-                    const search = singlePane.find(
-                        (entry) => entry.label === "Search by packet code",
-                    );
-                    assert.equal(
-                        search?.ref,
-                        snapshot.find((entry) => entry.label === "Search by packet code").ref,
-                        "The packet search must stay mounted",
-                    );
-                    assert.ok(
-                        search.actions.includes("setValue"),
-                        "The agent can still operate the packet search",
-                    );
+                    assert.ok(await search.isVisible());
+                    assert.ok(await search.isDisabled());
                     await showFilters.press("Enter");
                     assert.ok(
                         await toggle.evaluate((node) => node === document.activeElement),
@@ -609,12 +597,13 @@ test("SDK agents discover and operate shell navigation at desktop and mobile wid
                         .getByRole("main")
                         .evaluate((node) => node === document.activeElement),
                 );
-                await act([{ ref: "Search by packet code", action: "setValue", args: ["a41000"] }]);
-                assert.equal(
-                    await page
-                        .getByRole("searchbox", { name: "Search by packet code", exact: true })
-                        .inputValue(),
-                    "a41000",
+                assert.ok(await search.isDisabled());
+                assert.ok(
+                    !(await visibleSnapshot()).some(
+                        ({ label, actions }) =>
+                            label === "Search by packet code" && actions.length > 0,
+                    ),
+                    "Disabled packet code search must not offer SDK actions",
                 );
             },
             true,

@@ -10,14 +10,14 @@ import {
 import { Button } from "@ui-sdk/react/button";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "@ui-sdk/react/collapsible";
 import { useId } from "react";
-import type { FixturePacketOverview } from "../../routes/packets/packet-overview-fixtures";
+import type { PacketOverviewData } from "../../routes/packets/packet-overview";
 import { PacketTypeBadge } from "./packet-type-badge";
 import type { PacketTableRow } from "./packet-table";
 import { RouteBadge } from "./route-badge";
 import "../ui/badge.css";
 import "./reception-packet-overview.css";
 
-type ExactPacket = NonNullable<FixturePacketOverview["packet"]>;
+type ExactPacket = NonNullable<PacketOverviewData["packet"]>;
 
 const timestamp = new Intl.DateTimeFormat("en-GB", {
     day: "2-digit",
@@ -56,7 +56,11 @@ function PacketPath({ path }: { path: ExactPacket["path"] }) {
             {path.kind === "trace" ? (
                 <p className="reception-packet-note">SNR samples, not a node path.</p>
             ) : path.kind === "unavailable" ? (
-                <p className="reception-packet-note">Route not decoded.</p>
+                <p className="reception-packet-note">
+                    {path.status === "Unsupported"
+                        ? "Path assessment is not supported for this route."
+                        : "Route not decoded."}
+                </p>
             ) : (
                 <>
                     <dl className="reception-packet-facts reception-packet-path-meta">
@@ -94,90 +98,100 @@ function PacketPath({ path }: { path: ExactPacket["path"] }) {
                         aria-label="Packet prefix evidence"
                         multiple
                     >
-                        {path.hops.map((hop, index) => (
-                            <AccordionItem
-                                key={hop.id}
-                                value={hop.id}
-                                className="reception-packet-hop"
-                            >
-                                <AccordionHeader render={<h4 />}>
-                                    <AccordionTrigger
-                                        className="reception-packet-hop-trigger"
-                                        aria-label={`Inspect prefix ${index + 1}: ${hop.prefix}, ${hop.outcome}, ${hop.candidates.length} candidates`}
-                                    >
-                                        <span className="reception-packet-hop-number">
-                                            {index + 1}
-                                        </span>{" "}
-                                        <code>{hop.prefix}</code>{" "}
-                                        <span className="reception-packet-hop-summary">
-                                            {hop.outcome}{" "}
-                                            <span>
-                                                {hop.candidates.length}{" "}
-                                                {hop.candidates.length === 1
-                                                    ? "candidate"
-                                                    : "candidates"}
-                                            </span>
-                                        </span>
-                                        <svg
-                                            aria-hidden="true"
-                                            width="14"
-                                            height="14"
-                                            viewBox="0 0 24 24"
-                                            fill="none"
-                                            stroke="currentColor"
-                                            strokeWidth="2"
+                        {path.hops.map((hop, index) => {
+                            const { candidates } = hop;
+                            const candidatesUnknown =
+                                hop.outcome === "Unknown" && candidates?.length === 0;
+                            const candidateCount =
+                                candidates === undefined
+                                    ? undefined
+                                    : candidatesUnknown
+                                      ? "Candidates unknown"
+                                      : `${candidates.length} ${candidates.length === 1 ? "candidate" : "candidates"}`;
+                            return (
+                                <AccordionItem
+                                    key={hop.id}
+                                    value={hop.id}
+                                    className="reception-packet-hop"
+                                >
+                                    <AccordionHeader render={<h4 />}>
+                                        <AccordionTrigger
+                                            className="reception-packet-hop-trigger"
+                                            aria-label={`Inspect prefix ${index + 1}: ${hop.prefix}, ${hop.outcome}${candidateCount ? `, ${candidateCount}` : ""}`}
                                         >
-                                            <path d="m6 9 6 6 6-6" />
-                                        </svg>
-                                    </AccordionTrigger>
-                                </AccordionHeader>
-                                <AccordionPanel className="reception-packet-hop-details">
-                                    {hop.candidates.length === 0 ? (
-                                        <p className="reception-packet-note">
-                                            No matching candidates.
-                                        </p>
-                                    ) : (
-                                        <ul className="reception-packet-candidates">
-                                            {hop.candidates.map((candidate) => (
-                                                <li
-                                                    key={candidate.id}
-                                                    data-assessment-selected={
-                                                        candidate.selected ? "" : undefined
-                                                    }
-                                                >
-                                                    <div className="reception-packet-candidate-heading">
-                                                        <strong>{candidate.name}</strong>{" "}
-                                                        <span
-                                                            className="ks-badge"
-                                                            data-tone={
-                                                                candidate.confidence === "Strong"
-                                                                    ? "green"
-                                                                    : "amber"
-                                                            }
-                                                        >
-                                                            {candidate.confidence}
-                                                        </span>
-                                                    </div>
-                                                    <p className="reception-packet-candidate-selection">
-                                                        {candidate.selected
-                                                            ? "Assessment pick"
-                                                            : "Alternative"}
-                                                    </p>
-                                                    <code className="reception-packet-public-key">
-                                                        {candidate.publicKey}
-                                                    </code>
-                                                    <p className="reception-packet-note">
-                                                        {candidate.reasons.join(" · ")}
-                                                        <br />
-                                                        Support: {candidate.supportCount}
-                                                    </p>
-                                                </li>
-                                            ))}
-                                        </ul>
-                                    )}
-                                </AccordionPanel>
-                            </AccordionItem>
-                        ))}
+                                            <span className="reception-packet-hop-number">
+                                                {index + 1}
+                                            </span>{" "}
+                                            <code>{hop.prefix}</code>{" "}
+                                            <span className="reception-packet-hop-summary">
+                                                {hop.outcome}{" "}
+                                                {candidateCount && <span>{candidateCount}</span>}
+                                            </span>
+                                            <svg
+                                                aria-hidden="true"
+                                                width="14"
+                                                height="14"
+                                                viewBox="0 0 24 24"
+                                                fill="none"
+                                                stroke="currentColor"
+                                                strokeWidth="2"
+                                            >
+                                                <path d="m6 9 6 6 6-6" />
+                                            </svg>
+                                        </AccordionTrigger>
+                                    </AccordionHeader>
+                                    <AccordionPanel className="reception-packet-hop-details">
+                                        {candidates?.length === 0 && (
+                                            <p className="reception-packet-note">
+                                                {candidatesUnknown
+                                                    ? "No candidate assessment recorded."
+                                                    : "No matching candidates."}
+                                            </p>
+                                        )}
+                                        {!!candidates?.length && (
+                                            <ul className="reception-packet-candidates">
+                                                {candidates.map((candidate) => (
+                                                    <li
+                                                        key={candidate.id}
+                                                        data-assessment-selected={
+                                                            candidate.selected ? "" : undefined
+                                                        }
+                                                    >
+                                                        <div className="reception-packet-candidate-heading">
+                                                            <strong>{candidate.name}</strong>{" "}
+                                                            <span
+                                                                className="ks-badge"
+                                                                data-tone={
+                                                                    candidate.confidence ===
+                                                                    "Strong"
+                                                                        ? "green"
+                                                                        : "amber"
+                                                                }
+                                                            >
+                                                                {candidate.confidence}
+                                                            </span>
+                                                        </div>
+                                                        <p className="reception-packet-candidate-selection">
+                                                            {candidate.selected
+                                                                ? "Assessment pick"
+                                                                : "Alternative"}
+                                                        </p>
+                                                        <code className="reception-packet-public-key">
+                                                            {candidate.publicKey}
+                                                        </code>
+                                                        <p className="reception-packet-note">
+                                                            {candidate.reasons.join(" · ")}
+                                                            <br />
+                                                            Support: {candidate.supportCount}
+                                                        </p>
+                                                    </li>
+                                                ))}
+                                            </ul>
+                                        )}
+                                    </AccordionPanel>
+                                </AccordionItem>
+                            );
+                        })}
                     </Accordion>
                 ))}
         </section>
@@ -187,14 +201,16 @@ function PacketPath({ path }: { path: ExactPacket["path"] }) {
 export function ReceptionPacketOverview({
     overview,
     onSelectReception,
+    fixture = true,
 }: {
-    overview: FixturePacketOverview;
+    overview: PacketOverviewData;
     onSelectReception: (row: PacketTableRow) => void;
+    fixture?: boolean;
 }) {
     const { reception, packet, otherHearings } = overview;
     const hearingContext = useId();
     const { row } = reception;
-    const hearings = otherHearings.filter((hearing) => hearing.row.id !== row.id);
+    const hearings = otherHearings?.filter((hearing) => hearing.row.id !== row.id);
 
     return (
         <section
@@ -202,7 +218,7 @@ export function ReceptionPacketOverview({
             aria-label="Packet overview"
             data-overview-reception={row.id}
         >
-            <p className="reception-packet-fixture">Synthetic fixture</p>
+            {fixture && <p className="reception-packet-fixture">Synthetic fixture</p>}
             <section className="reception-packet-section" aria-label="Reception">
                 <h3>Reception</h3>
                 <dl className="reception-packet-facts">
@@ -262,7 +278,10 @@ export function ReceptionPacketOverview({
                             </div>
                             <div>
                                 <dt>Scope</dt>
-                                <dd>{row.scope ?? "No scope"}</dd>
+                                <dd>
+                                    {row.scope ??
+                                        (row.scopeUnavailable ? "Unavailable" : "No scope")}
+                                </dd>
                             </div>
                             {packet.facts.map((fact) => (
                                 <div key={fact.label}>
@@ -279,9 +298,8 @@ export function ReceptionPacketOverview({
             {packet && <PacketPath path={packet.path} />}
             <section className="reception-packet-section" aria-label="Other hearings">
                 <h3>Other hearings</h3>
-                {hearings.length === 0 ? (
-                    <p className="reception-packet-note">None.</p>
-                ) : (
+                {hearings?.length === 0 && <p className="reception-packet-note">None.</p>}
+                {!!hearings?.length && (
                     <>
                         <Collapsible>
                             <CollapsibleTrigger className="reception-packet-hearings-toggle">

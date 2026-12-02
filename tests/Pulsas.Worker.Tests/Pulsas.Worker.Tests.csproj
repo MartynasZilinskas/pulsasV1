@@ -5,6 +5,16 @@
   </PropertyGroup>
   <ItemGroup>
     <None
+      Include="../../projects/Web/src/receptions/live-receptions.graphql"
+      Link="fixtures/graphql/live-receptions.graphql"
+      CopyToOutputDirectory="PreserveNewest"
+    />
+    <None
+      Include="../../projects/Web/src/routes/packets/packet-receptions.graphql"
+      Link="fixtures/graphql/packet-receptions.graphql"
+      CopyToOutputDirectory="PreserveNewest"
+    />
+    <None
       Include="../fixtures/graphql/*.graphql"
       Link="fixtures/graphql/%(Filename)%(Extension)"
       CopyToOutputDirectory="PreserveNewest"

@@ -2,24 +2,31 @@ import { createClient } from "graphql-ws";
 import type { Client } from "graphql-ws";
 import { liveActivityStore } from "../live-activity.ts";
 
-let shared: { client: Client; dispose: () => void } | undefined;
+let disposeSharedSocket: (() => void) | undefined;
 
 export function getGraphQLSocket() {
-    return shared?.client;
+    return liveActivityStore.getState().socketClient;
 }
 
 export function openGraphQLSocket(url: string, onDisconnect: (reason: unknown) => void) {
-    if (shared) closeGraphQLSocket();
+    if (getGraphQLSocket()) closeGraphQLSocket();
     let acknowledged = false;
     const client = createClient({
         url,
         retryAttempts: 0,
         connectionAckWaitTimeout: 5000,
         on: {
-            connecting: () => liveActivityStore.setState({ transportStatus: "connecting" }),
+            connecting: () => {
+                if (getGraphQLSocket() === client)
+                    liveActivityStore.setState({ transportStatus: "connecting" });
+            },
             connected: () => {
+                if (getGraphQLSocket() !== client) return;
                 acknowledged = true;
-                liveActivityStore.setState({ transportStatus: "connected" });
+                liveActivityStore.setState({
+                    transportStatus: "connected",
+                    disconnectedAt: undefined,
+                });
             },
             closed: disconnect,
             error: disconnect,
@@ -27,30 +34,36 @@ export function openGraphQLSocket(url: string, onDisconnect: (reason: unknown) =
     });
 
     function disconnect(reason: unknown) {
-        if (shared?.client !== client) return;
-        shared = undefined;
+        if (getGraphQLSocket() !== client) return;
+        disposeSharedSocket = undefined;
+        liveActivityStore.setState({
+            socketClient: undefined,
+            transportStatus: "disconnected",
+            disconnectedAt: Date.now(),
+        });
         // Disposing also prevents graphql-ws from reconnecting after a normal close.
         disposeClient(client);
-        liveActivityStore.setState({ transportStatus: "disconnected" });
         onDisconnect(reason);
     }
 
-    shared = {
-        client,
-        dispose: () => {
-            // dispose() alone waits for the connection acknowledgment.
-            if (!acknowledged) client.terminate();
-            disposeClient(client);
-        },
+    disposeSharedSocket = () => {
+        // dispose() alone waits for the connection acknowledgment.
+        if (!acknowledged) client.terminate();
+        disposeClient(client);
     };
+    liveActivityStore.setState({ socketClient: client, transportStatus: "idle" });
     return client;
 }
 
 export function closeGraphQLSocket() {
-    const socket = shared;
-    shared = undefined;
-    socket?.dispose();
-    liveActivityStore.setState({ transportStatus: "idle" });
+    const dispose = disposeSharedSocket;
+    disposeSharedSocket = undefined;
+    liveActivityStore.setState({
+        socketClient: undefined,
+        transportStatus: "idle",
+        disconnectedAt: undefined,
+    });
+    dispose?.();
 }
 
 function disposeClient(client: Client) {

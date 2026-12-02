@@ -1,0 +1,35 @@
+fragment LiveReception on MeshPacketReception {
+    id
+    arrivedAt
+    observer {
+        id
+    }
+    region {
+        code
+    }
+    packet {
+        __typename
+        ... on MeshPacket {
+            shortHash
+            routeType
+            payload {
+                type
+                ... on AdvertPayload {
+                    name
+                }
+                ... on GroupTextPayload {
+                    channelHash
+                }
+            }
+        }
+        ... on MeshPacketDecodeError {
+            message
+        }
+    }
+}
+
+subscription LivePacketReceptions {
+    meshPacketReceptionProcessed {
+        ...LiveReception
+    }
+}

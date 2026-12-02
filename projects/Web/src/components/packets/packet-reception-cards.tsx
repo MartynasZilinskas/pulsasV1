@@ -1,5 +1,5 @@
 import { Button } from "@ui-sdk/react/button";
-import { useId, useLayoutEffect, useMemo, useRef } from "react";
+import { Component, useId, useMemo, useRef, type ReactNode, type RefObject } from "react";
 import { createTimestampFormatter } from "../ui/timestamp-format";
 import {
     PacketFeedStatusContent,
@@ -12,12 +12,79 @@ import { PacketTypeBadge } from "./packet-type-badge";
 import { RouteBadge } from "./route-badge";
 import "./packet-reception-cards.css";
 
+type CardListScrollProps = {
+    scroller: RefObject<HTMLDivElement | null>;
+    rows: readonly (PacketTableRow | PacketTableStatusRow)[];
+    resetKey: string;
+    preserveScroll: boolean;
+    children: ReactNode;
+};
+
+type CardSnapshot = {
+    anchor: { row: HTMLElement; top: number } | null;
+    focused: HTMLElement | null;
+};
+
+class CardListScroll extends Component<CardListScrollProps, object, CardSnapshot | null> {
+    getSnapshotBeforeUpdate(previous: CardListScrollProps) {
+        const { rows, resetKey, preserveScroll, scroller } = this.props;
+        const root = scroller.current;
+        if (!root || previous.rows === rows) return null;
+
+        const focused = root.querySelector<HTMLElement>("[data-reception-id]:focus");
+        const frame = root.getBoundingClientRect();
+        if (
+            !preserveScroll ||
+            previous.resetKey !== resetKey ||
+            (!root.scrollTop && (!focused || focused.getBoundingClientRect().top >= frame.bottom))
+        )
+            return { anchor: null, focused };
+
+        const retained = new Set(rows.filter((row) => !("status" in row)).map((row) => row.id));
+        let fallback: { row: HTMLElement; top: number } | null = null;
+        for (const row of root.querySelectorAll<HTMLElement>("[data-reception-id]")) {
+            if (!retained.has(row.dataset.receptionId!)) continue;
+            const rect = row.getBoundingClientRect();
+            const anchor = { row, top: rect.top - frame.top };
+            if (rect.bottom > frame.top) return { anchor, focused };
+            fallback = anchor;
+        }
+        return { anchor: fallback, focused };
+    }
+
+    componentDidUpdate(
+        previous: CardListScrollProps,
+        _state: object,
+        snapshot: CardSnapshot | null,
+    ) {
+        const root = this.props.scroller.current;
+        if (!root) return;
+        const anchor = snapshot?.anchor;
+        if (previous.resetKey !== this.props.resetKey) root.scrollTop = 0;
+        else if (anchor) {
+            root.scrollTop +=
+                anchor.row.getBoundingClientRect().top -
+                root.getBoundingClientRect().top -
+                anchor.top;
+        }
+        const focused = snapshot?.focused;
+        if (focused && root.ownerDocument.activeElement === root.ownerDocument.body) {
+            (root.contains(focused) ? focused : root).focus({ preventScroll: true });
+        }
+    }
+
+    render() {
+        return this.props.children;
+    }
+}
+
 export function PacketReceptionCards({
     rows,
     referenceTime,
     timeZone,
     timeZoneLabel,
     resetKey,
+    historyReady = true,
     hasMore,
     isLoadingMore,
     loadMore,
@@ -25,19 +92,22 @@ export function PacketReceptionCards({
     onActivate,
     heading,
     statusLabels,
+    preserveScroll = false,
 }: {
     rows: readonly (PacketTableRow | PacketTableStatusRow)[];
     referenceTime: string;
     timeZone: string;
     timeZoneLabel: string;
     resetKey: string;
+    historyReady?: boolean;
     hasMore: boolean;
     isLoadingMore: boolean;
     loadMore: () => void;
     selectedId?: string;
     onActivate: (row: PacketTableRow) => void;
     heading: string;
-    statusLabels: Record<PacketTableStatusRow["status"], string>;
+    statusLabels?: Partial<Record<PacketTableStatusRow["status"], string>>;
+    preserveScroll?: boolean;
 }) {
     const scroller = useRef<HTMLDivElement>(null);
     const loadAction = useRef<HTMLButtonElement>(null);
@@ -54,11 +124,7 @@ export function PacketReceptionCards({
         [timeZone],
     );
 
-    useLayoutEffect(() => {
-        if (scroller.current) scroller.current.scrollTop = 0;
-    }, [resetKey]);
-
-    return (
+    const cards = (
         <div
             className="packet-reception-cards-scroll"
             data-packet-cards-scroll
@@ -93,7 +159,7 @@ export function PacketReceptionCards({
                                     clock={clock}
                                     timestamp={timestamp}
                                     timeZoneLabel={timeZoneLabel}
-                                    label={statusLabels[row.status]}
+                                    label={statusLabels?.[row.status]}
                                 />
                             </li>
                         ) : (
@@ -110,12 +176,12 @@ export function PacketReceptionCards({
                     )}
                 </ul>
             )}
-            {!rows.length && !hasMore && (
+            {historyReady && !hasMore && !rows.some((row) => !("status" in row)) && (
                 <p className="packet-reception-cards-message" role="status">
                     No receptions match the current filters.
                 </p>
             )}
-            {(rows.length > 0 || hasMore) && (
+            {((historyReady && rows.length > 0) || hasMore) && (
                 <div className="packet-reception-cards-tail">
                     <Button
                         ref={loadAction}
@@ -137,6 +203,16 @@ export function PacketReceptionCards({
                 </div>
             )}
         </div>
+    );
+    return (
+        <CardListScroll
+            scroller={scroller}
+            rows={rows}
+            resetKey={resetKey}
+            preserveScroll={preserveScroll}
+        >
+            {cards}
+        </CardListScroll>
     );
 }
 

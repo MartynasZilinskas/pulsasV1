@@ -1,14 +1,14 @@
 import type { Meta, StoryObj } from "@storybook/react-vite";
 import { createAgent } from "@ui-sdk/react/agent";
 import { expect } from "storybook/test";
-import PacketsPage from "../../src/routes/packets/page";
+import { PacketTrafficDemoWorkspace } from "./packet-traffic-demo-workspace";
 import "../workspace-content.css";
 
 const agent = createAgent();
 
 const meta = {
     title: "Packets/Packets Page",
-    component: PacketsPage,
+    component: PacketTrafficDemoWorkspace,
     parameters: { layout: "fullscreen", controls: { disable: true } },
     decorators: [
         (Story) => (
@@ -17,7 +17,7 @@ const meta = {
             </main>
         ),
     ],
-} satisfies Meta<typeof PacketsPage>;
+} satisfies Meta<typeof PacketTrafficDemoWorkspace>;
 
 export default meta;
 type Story = StoryObj<typeof meta>;
@@ -31,7 +31,9 @@ async function openReception({ canvas, userEvent }: Parameters<NonNullable<Story
     });
     await expect(result.ok, result.error?.message).toBe(true);
     await expect(search).toHaveValue("a41000");
-    await expect(await canvas.findByText("2 receptions loaded")).toBeVisible();
+    await expect(
+        await canvas.findByText("2 receptions loaded", { selector: ".packets-results-count" }),
+    ).toBeVisible();
 
     const [reception] = canvas.queryAllByRole("row", { name: /\bA41000\b/ });
     const opener =

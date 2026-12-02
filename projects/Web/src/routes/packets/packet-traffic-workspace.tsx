@@ -31,6 +31,7 @@ import {
 } from "@ui-sdk/react/popover";
 import {
     useCallback,
+    useEffect,
     useId,
     useLayoutEffect,
     useMemo,
@@ -40,26 +41,31 @@ import {
     type FormEvent,
     type KeyboardEvent,
     type ReactNode,
+    type Ref,
 } from "react";
 import { flushSync } from "react-dom";
 import type { PacketTableRow } from "../../components/packets/packet-table";
 import { PacketTypeBadge, type PacketTypeCode } from "../../components/packets/packet-type-badge";
-import { ReceptionPacketOverview } from "../../components/packets/reception-packet-overview";
 import { RouteBadge } from "../../components/packets/route-badge";
 import { LucideGlyph } from "../../components/ui/lucide-glyph";
 import { Panel, PanelActionBar, PanelHeader } from "../../components/ui/panel";
 import { SearchableMultiSelect } from "../../components/ui/searchable-multi-select";
-import { TimeHistogram, type HistogramRange } from "../../components/ui/time-histogram";
+import {
+    TimeHistogram,
+    type HistogramBucket,
+    type HistogramRange,
+    type HistogramSeries,
+} from "../../components/ui/time-histogram";
 import { createTimestampFormatter } from "../../components/ui/timestamp-format";
-import { getPacketOverview } from "./packet-overview-fixtures";
 import { PacketSplitLayout } from "./packet-split-layout";
 import {
     PacketTrafficReceptions,
     trafficTimeZone as timeZone,
     trafficTimeZoneLabel as timeZoneLabel,
+    type TrafficList,
 } from "./packet-traffic-receptions";
 import { formatArrivalDateTime, parseArrivalTime, withArrivalDate } from "./arrival-time-range";
-import { usePacketTrafficDemo, type TrafficFilterGroup } from "./use-packet-traffic-demo";
+import type { TrafficFilterGroup } from "./use-packet-traffic";
 import "./packet-traffic-workspace.css";
 
 const count = new Intl.NumberFormat();
@@ -69,6 +75,31 @@ const inlineDetailsQuery = "(min-width: 64rem)";
 const phoneQuery = "(width < 48rem)";
 const detailsTitle = "Reception details";
 const detailsHint = "Use the Up and Down arrow keys to browse loaded receptions.";
+
+export type PacketTrafficWorkspaceData = TrafficList & {
+    buckets: readonly HistogramBucket[];
+    series: readonly HistogramSeries[];
+    loadedReceptions: number;
+    range: HistogramRange | null;
+    setRange: (range: HistogramRange | null) => void;
+    histogramReferenceTime?: string;
+    filterGroups: readonly TrafficFilterGroup[];
+    filterValues: Readonly<Record<TrafficFilterGroup["key"], readonly string[]>>;
+    setFilterValues: (key: TrafficFilterGroup["key"], values: readonly string[]) => void;
+    activeFilterCount: number;
+    matchesReception: (row: PacketTableRow) => boolean;
+    searchUnavailable?: boolean;
+    hashQuery: string;
+    setHashQuery: (query: string) => void;
+};
+
+type RenderOverview = (
+    row: PacketTableRow,
+    onHearing: (row: PacketTableRow) => void,
+    fallback: (ref: Ref<HTMLDivElement>) => ReactNode,
+    onFallbackFocusLost: () => void,
+) => ReactNode;
+
 const packetsDrawerPhysics = { response: 0.07 };
 const closeIcon = (
     <svg
@@ -285,6 +316,7 @@ function TrafficFilterSection({
             className="ks-traffic-filter-section"
             data-filter-group={group.key}
             defaultOpen
+            disabled={group.disabled}
         >
             <CollapsibleTrigger
                 className="ks-traffic-filter-heading"
@@ -317,6 +349,8 @@ function TrafficFilterSection({
                     label={`${group.label} options`}
                     searchLabel={`Search ${group.label.toLowerCase()}`}
                     options={group.options}
+                    optionsReady={group.optionsReady}
+                    disabled={group.disabled}
                     value={values}
                     onValueChange={onValuesChange}
                     renderOptionLabel={
@@ -396,7 +430,9 @@ function ReceptionFacts({ row }: { row: PacketTableRow }) {
                     {row.scope ? (
                         <code data-tone="green">{row.scope}</code>
                     ) : (
-                        <span className="ks-reception-no-scope">No scope</span>
+                        <span className="ks-reception-no-scope">
+                            {row.scopeUnavailable ? "Unavailable" : "No scope"}
+                        </span>
                     )}
                 </dd>
             </div>
@@ -422,11 +458,11 @@ function ReceptionDetails({
     title,
     hint,
     row,
-    announcement,
     filterNote,
     previous,
     next,
     overviewRow,
+    renderOverview,
     onOverview,
     onHearing,
     onBack,
@@ -437,11 +473,11 @@ function ReceptionDetails({
     title: string;
     hint: string;
     row?: PacketTableRow;
-    announcement?: string;
     filterNote?: string;
     previous?: () => void;
     next?: () => void;
     overviewRow?: PacketTableRow;
+    renderOverview: RenderOverview;
     onOverview: () => void;
     onHearing: (row: PacketTableRow) => void;
     onBack: () => void;
@@ -449,26 +485,28 @@ function ReceptionDetails({
 }) {
     const Title = drawer ? DrawerTitle : "h3";
     const Hint = drawer ? DrawerDescription : "p";
-    const overview = useMemo(() => overviewRow && getPacketOverview(overviewRow), [overviewRow]);
     const overviewId = overviewRow?.id;
     const previousOverview = useRef(overviewId);
     const heading = useRef<HTMLHeadingElement>(null);
     const viewOverview = useRef<HTMLButtonElement>(null);
+    const focusOverviewHeading = useCallback(() => {
+        heading.current?.focus({ preventScroll: true });
+    }, []);
 
     useLayoutEffect(() => {
         if (previousOverview.current === overviewId) return;
         previousOverview.current = overviewId;
         if (!open) return;
-        if (overviewId) heading.current?.focus({ preventScroll: true });
+        if (overviewId) focusOverviewHeading();
         else viewOverview.current?.focus({ preventScroll: true });
-    }, [open, overviewId]);
+    }, [focusOverviewHeading, open, overviewId]);
 
     return (
         <>
             <PanelHeader
                 className="packets-reception-header"
                 leading={
-                    overview && (
+                    overviewRow && (
                         <Button
                             className="ks-reception-step packets-reception-back"
                             aria-label="Back to reception details"
@@ -482,7 +520,7 @@ function ReceptionDetails({
                 }
                 title={
                     <Title id={title} ref={heading} tabIndex={-1}>
-                        {overview ? "Packet overview" : detailsTitle}
+                        {overviewRow ? "Packet overview" : detailsTitle}
                     </Title>
                 }
                 trailing={
@@ -506,20 +544,27 @@ function ReceptionDetails({
                 }
             />
             <Hint id={hint} className="ks-visually-hidden">
-                {overview
+                {overviewRow
                     ? "Use Back to reception details to return to the selected hearing."
                     : detailsHint}
             </Hint>
-            {overview ? (
-                <>
-                    <div className="packets-reception-overview" data-drawer-no-drag="">
-                        <ReceptionPacketOverview
-                            key={overviewId}
-                            overview={overview}
-                            onSelectReception={onHearing}
-                        />
-                    </div>
-                </>
+            {overviewRow ? (
+                <div className="packets-reception-overview" key={overviewId} data-drawer-no-drag="">
+                    {renderOverview(
+                        overviewRow,
+                        onHearing,
+                        (ref) => (
+                            <div
+                                className="ks-reception-details-scroll"
+                                ref={ref}
+                                data-drawer-no-drag=""
+                            >
+                                <ReceptionFacts row={overviewRow} />
+                            </div>
+                        ),
+                        focusOverviewHeading,
+                    )}
+                </div>
             ) : (
                 <>
                     <PanelActionBar className="ks-reception-browse" data-drawer-no-drag="">
@@ -555,11 +600,6 @@ function ReceptionDetails({
                             <LucideGlyph name="arrow-up-right" />
                         </Button>
                     </PanelActionBar>
-                    {drawer && (
-                        <div className="ks-visually-hidden" role="status">
-                            {announcement}
-                        </div>
-                    )}
                     {row && (
                         <div className="ks-reception-details-scroll">
                             {filterNote && <p className="ks-reception-filter-note">{filterNote}</p>}
@@ -610,7 +650,93 @@ function HistogramControls({
     );
 }
 
-export function PacketTrafficWorkspace() {
+function receptionCountLabel(loaded: number) {
+    return `${count.format(loaded)} ${loaded === 1 ? "reception" : "receptions"} loaded`;
+}
+
+function receptionSelectionLabel(row: PacketTableRow, index: number, loaded: number) {
+    if (index >= 0)
+        return `Reception ${index + 1} of ${loaded}: ${row.code}, ${row.region}, ${timestamp.format(Date.parse(row.arrivedAt))}`;
+}
+
+type ResultsSurface = "workspace" | "filters" | "details";
+
+function useReceptionResultsStatus(
+    {
+        resetKey,
+        historyReady = true,
+        paginationKey,
+        isLoadingMore,
+        loadedReceptions,
+    }: PacketTrafficWorkspaceData,
+    surface: ResultsSurface,
+) {
+    const progress = useRef<{
+        resetKey: string;
+        paginationKey?: number;
+        isLoadingMore: boolean;
+        loadedReceptions: number;
+        filterPending: boolean;
+    }>(null);
+    const [announcement, setAnnouncement] = useState<{
+        surface: ResultsSurface;
+        count: number;
+        revision: number;
+    }>();
+
+    useEffect(() => {
+        const previous = progress.current;
+        const filterChanged =
+            previous && (previous.filterPending || previous.resetKey !== resetKey);
+        progress.current = {
+            resetKey,
+            paginationKey,
+            isLoadingMore,
+            loadedReceptions,
+            filterPending: !historyReady && Boolean(filterChanged),
+        };
+        if (!previous) return;
+
+        // Fixtures without page keys have no live arrivals; their loading edge marks completion.
+        const pageCompleted =
+            paginationKey === undefined
+                ? previous.isLoadingMore && !isLoadingMore
+                : previous.paginationKey !== undefined && paginationKey > previous.paginationKey;
+        if (
+            historyReady &&
+            (filterChanged || (pageCompleted && previous.loadedReceptions !== loadedReceptions))
+        ) {
+            setAnnouncement((last) => ({
+                surface,
+                count: loadedReceptions,
+                revision: (last?.revision ?? 0) + 1,
+            }));
+        } else {
+            setAnnouncement((last) => (last?.surface === surface ? last : undefined));
+        }
+    }, [historyReady, isLoadingMore, loadedReceptions, paginationKey, resetKey, surface]);
+
+    return (at: ResultsSurface) => (
+        <div
+            className="ks-visually-hidden"
+            role="status"
+            aria-label="Reception results"
+            aria-atomic="true"
+        >
+            {at === surface && announcement?.surface === at && (
+                <span key={announcement.revision}>{receptionCountLabel(announcement.count)}</span>
+            )}
+        </div>
+    );
+}
+
+export function PacketTrafficWorkspace({
+    traffic,
+    renderOverview,
+}: {
+    traffic: PacketTrafficWorkspaceData;
+    renderOverview: RenderOverview;
+}) {
     const heading = useId();
     const rangeStatus = useId();
     const activeFilterStatus = useId();
@@ -683,7 +809,6 @@ export function PacketTrafficWorkspace() {
     const editTrigger = useRef<HTMLButtonElement>(null);
     const fromInput = useRef<HTMLInputElement>(null);
     const toInput = useRef<HTMLInputElement>(null);
-    const traffic = usePacketTrafficDemo();
     const {
         buckets,
         series,
@@ -692,13 +817,17 @@ export function PacketTrafficWorkspace() {
         range,
         setRange,
         referenceTime,
+        histogramReferenceTime = referenceTime,
         filterGroups,
         filterValues,
         setFilterValues,
         activeFilterCount,
         matchesReception,
+        searchUnavailable,
         hashQuery,
         setHashQuery,
+        resetKey,
+        historyReady = true,
     } = traffic;
     const [railVisible, setRailVisible] = useState(true);
     const [filterDrawerOpen, setFilterDrawerOpen] = useState(false);
@@ -715,14 +844,16 @@ export function PacketTrafficWorkspace() {
         open: boolean;
         returnToDetailsButton: boolean;
         openerId?: string;
+        announcement?: string;
     }>();
+    const excludedSelection = useRef<{ id: string; resetKey: string }>(null);
     const appliedValues = useMemo(() => rangeValues(range), [range]);
     const values = edits ?? appliedValues;
     const fromDate = arrivalDate(values.from);
     const toDate = arrivalDate(values.to);
     const calendarDates: CalendarValue<"range"> =
         fromDate && toDate && fromDate <= toDate ? [fromDate, toDate] : null;
-    const referenceMonth = formatArrivalDateTime(referenceTime, timeZone).slice(0, 7);
+    const referenceMonth = formatArrivalDateTime(histogramReferenceTime, timeZone).slice(0, 7);
     const validation = useMemo(() => validateArrivalRange(values), [values]);
     const fromError = submitted ? validation.fromError : undefined;
     const toError = submitted ? validation.toError : undefined;
@@ -735,17 +866,22 @@ export function PacketTrafficWorkspace() {
     const selectedIndex = selected ? receptions.findIndex((row) => row.id === selected.id) : -1;
     const previous = selectedIndex > 0 ? receptions[selectedIndex - 1] : undefined;
     const next = selectedIndex >= 0 ? receptions[selectedIndex + 1] : undefined;
-    const filterNote =
-        selected && !matchesReception(selected.id)
-            ? "Outside the current filter"
-            : selected && selectedIndex < 0
-              ? "Not in the loaded receptions"
-              : undefined;
-    const announcement =
-        filterNote ??
-        (selected && selectedIndex >= 0
-            ? `Reception ${selectedIndex + 1} of ${receptions.length}: ${selected.code}, ${selected.region}, ${timestamp.format(Date.parse(selected.arrivedAt))}`
-            : undefined);
+    const currentHearing = overviewRow ?? selected;
+    const currentHearingIndex = overviewRow
+        ? receptions.findIndex(({ id }) => id === overviewRow.id)
+        : selectedIndex;
+    const outsideCurrentFilter = currentHearing && !matchesReception(currentHearing);
+    const filterNote = outsideCurrentFilter
+        ? "Outside the current filter"
+        : currentHearing && currentHearingIndex < 0
+          ? "Not in the loaded receptions"
+          : undefined;
+    const selectionLoss = outsideCurrentFilter || historyReady ? filterNote : undefined;
+    const selectionAnnouncement = selectionLoss ?? (selected ? details?.announcement : undefined);
+    const renderResultsStatus = useReceptionResultsStatus(
+        traffic,
+        inline ? "workspace" : filterDrawerOpen ? "filters" : selected ? "details" : "workspace",
+    );
     const showActiveFilterCount = !filtersVisible && activeFilterCount > 0;
     const filterToggleDescription = showActiveFilterCount
         ? range
@@ -797,6 +933,43 @@ export function PacketTrafficWorkspace() {
         setEditorOpen(false);
     }, [inline]);
 
+    useEffect(() => {
+        const excluded = excludedSelection.current;
+        const id = currentHearing?.id;
+        if (id && outsideCurrentFilter) {
+            excludedSelection.current = { id, resetKey };
+        } else if (historyReady || excluded?.id !== id) {
+            excludedSelection.current = null;
+        }
+        const restoredByFilter =
+            historyReady &&
+            !outsideCurrentFilter &&
+            excluded &&
+            excluded.id === id &&
+            excluded.resetKey !== resetKey;
+        if (!selectionLoss && !restoredByFilter) return;
+
+        const announcement =
+            !selectionLoss && currentHearing
+                ? receptionSelectionLabel(currentHearing, currentHearingIndex, receptions.length)
+                : undefined;
+        setDetails((current) =>
+            current?.open &&
+            (current.overviewRow ?? current.row).id === id &&
+            current.announcement !== announcement
+                ? { ...current, announcement }
+                : current,
+        );
+    }, [
+        currentHearing,
+        currentHearingIndex,
+        historyReady,
+        outsideCurrentFilter,
+        receptions.length,
+        resetKey,
+        selectionLoss,
+    ]);
+
     function updateDraft(bound: keyof HistogramRange, value: string) {
         setEdits((current) => ({ ...(current ?? appliedValues), [bound]: value }));
     }
@@ -844,7 +1017,9 @@ export function PacketTrafficWorkspace() {
         returnToDetailsButton = false,
         openerId = row.id,
     ) {
-        setDetails({ row, open: true, returnToDetailsButton, openerId });
+        const index = receptions.findIndex((reception) => reception.id === row.id);
+        const announcement = receptionSelectionLabel(row, index, receptions.length);
+        setDetails({ row, open: true, returnToDetailsButton, openerId, announcement });
     }
 
     function browseReception(row: PacketTableRow) {
@@ -866,20 +1041,30 @@ export function PacketTrafficWorkspace() {
 
     function openOverview() {
         setDetails((current) =>
-            current?.open ? { ...current, overviewRow: current.row } : current,
+            current?.open
+                ? { ...current, overviewRow: current.row, announcement: undefined }
+                : current,
         );
     }
 
     function selectOverviewHearing(row: PacketTableRow) {
         setDetails((current) =>
-            current?.overviewRow ? { ...current, overviewRow: row } : current,
+            current?.overviewRow
+                ? { ...current, overviewRow: row, announcement: undefined }
+                : current,
         );
     }
 
     function backToReception() {
+        if (!overviewRow) return;
+        const announcement = receptionSelectionLabel(
+            overviewRow,
+            currentHearingIndex,
+            receptions.length,
+        );
         setDetails((current) =>
-            current?.overviewRow
-                ? { ...current, row: current.overviewRow, overviewRow: undefined }
+            current?.overviewRow?.id === overviewRow.id
+                ? { ...current, row: current.overviewRow, overviewRow: undefined, announcement }
                 : current,
         );
     }
@@ -1243,6 +1428,7 @@ export function PacketTrafficWorkspace() {
                         </DrawerClose>
                     }
                 />
+                {renderResultsStatus("filters")}
                 <div
                     className="packets-panel-scroll packets-drawer-scroll"
                     ref={filterDrawerBody}
@@ -1257,7 +1443,11 @@ export function PacketTrafficWorkspace() {
     const receptionList = (
         <div className="ks-traffic-list" onKeyDown={onListKeys}>
             <div className="ks-traffic-overview">
-                <Field name="packetCode" className="packets-search-field">
+                <Field
+                    name="packetCode"
+                    className="packets-search-field"
+                    disabled={searchUnavailable}
+                >
                     <FieldLabel className="ks-visually-hidden">Search by packet code</FieldLabel>
                     {packetSearch}
                 </Field>
@@ -1302,9 +1492,8 @@ export function PacketTrafficWorkspace() {
             <h2 className="ks-visually-hidden" id={resultsHeading}>
                 Packet receptions
             </h2>
-            <p className="packets-results-count ks-traffic-count" role="status">
-                {count.format(loadedReceptions)}{" "}
-                {loadedReceptions === 1 ? "reception" : "receptions"} loaded
+            <p className="packets-results-count ks-traffic-count">
+                {receptionCountLabel(loadedReceptions)}
             </p>
             <PacketTrafficReceptions
                 traffic={traffic}
@@ -1313,6 +1502,7 @@ export function PacketTrafficWorkspace() {
                 heading={cards ? resultsHeading : undefined}
                 opensDialog={!inline}
                 passiveCells
+                preserveScroll
                 onNavigate={inline && selected ? browseReception : undefined}
                 selectionControls={inline ? detailsId : undefined}
             />
@@ -1326,16 +1516,36 @@ export function PacketTrafficWorkspace() {
             title={title}
             hint={hint}
             row={details?.row}
-            announcement={announcement}
             filterNote={filterNote}
             previous={previous && (() => browseReception(previous))}
             next={next && (() => browseReception(next))}
             overviewRow={overviewRow}
+            renderOverview={renderOverview}
             onOverview={openOverview}
             onHearing={selectOverviewHearing}
             onBack={backToReception}
             close={closeInspector}
         />
+    );
+    const selectedReceptionStatus = (
+        <div
+            className="ks-visually-hidden"
+            role="status"
+            aria-label="Selected reception"
+            aria-atomic="true"
+        >
+            {selectionAnnouncement && (
+                <span
+                    key={
+                        overviewRow && !selectionLoss
+                            ? `overview:${overviewRow.id}`
+                            : currentHearing?.id
+                    }
+                >
+                    {selectionAnnouncement}
+                </span>
+            )}
+        </div>
     );
 
     const receptionInspector =
@@ -1365,11 +1575,8 @@ export function PacketTrafficWorkspace() {
                 </div>
             </PacketSplitLayout>
             {pageFilterDrawer}
-            {inline && (
-                <div className="ks-visually-hidden" role="status">
-                    {announcement}
-                </div>
-            )}
+            {inline && selectedReceptionStatus}
+            {renderResultsStatus("workspace")}
             {!inline && (
                 <Drawer
                     side="right"
@@ -1389,6 +1596,8 @@ export function PacketTrafficWorkspace() {
                         finalFocus={detailsReturnTarget}
                         onKeyDown={onDetailsKeys}
                     >
+                        {renderResultsStatus("details")}
+                        {selectedReceptionStatus}
                         {receptionDetails}
                     </DrawerContent>
                 </Drawer>

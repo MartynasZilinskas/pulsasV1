@@ -1,5 +1,6 @@
 import { Button } from "@ui-sdk/react/button";
 import {
+    Component,
     useCallback,
     useEffect,
     useId,
@@ -10,6 +11,7 @@ import {
     type KeyboardEvent,
     type MouseEvent,
     type ReactNode,
+    type RefObject,
 } from "react";
 import { flushSync } from "react-dom";
 import { LucideGlyph, type LucideGlyphName } from "../ui/lucide-glyph";
@@ -24,6 +26,7 @@ export type PacketTableRow = {
     packetType?: PacketTypeCode;
     route: RouteKind;
     scope?: string;
+    scopeUnavailable?: boolean;
     summary: string;
     region: string;
     arrivedAt: string;
@@ -31,14 +34,21 @@ export type PacketTableRow = {
 
 export type PacketTableStatusRow = {
     id: string;
-    status: "live" | "resumed" | "lost-connection";
+    status: "live" | "resumed" | "lost-connection" | "paused" | "history-gap";
     occurredAt?: string;
+    resumedAt?: string;
 };
 
 export const packetFeedStatus = {
     live: { label: "Live packets", icon: "radio", tone: "green" },
     resumed: { label: "Resumed", icon: "check", tone: "green" },
     "lost-connection": { label: "Lost connection", icon: "circle-dashed", tone: "amber" },
+    paused: { label: "Live receptions paused", icon: "circle-dashed", tone: "amber" },
+    "history-gap": {
+        label: "Earlier live receptions not retained",
+        icon: "circle-dashed",
+        tone: "amber",
+    },
 } satisfies Record<
     PacketTableStatusRow["status"],
     { label: string; icon: LucideGlyphName; tone: string }
@@ -53,6 +63,77 @@ const relative = new Intl.RelativeTimeFormat(undefined, { style: "narrow", numer
 
 function isStatusRow(row: PacketTableRow | PacketTableStatusRow): row is PacketTableStatusRow {
     return "status" in row;
+}
+
+type TableScrollProps = {
+    scroller: RefObject<HTMLDivElement | null>;
+    rows: readonly (PacketTableRow | PacketTableStatusRow)[];
+    resetKey: string;
+    preserveScroll: boolean;
+    children: ReactNode;
+};
+
+type TableSnapshot = { top: number | null; focused: HTMLElement | null };
+
+class TableScrollAnchor extends Component<TableScrollProps, object, TableSnapshot | null> {
+    getSnapshotBeforeUpdate(previous: TableScrollProps) {
+        const { rows, resetKey, preserveScroll, scroller } = this.props;
+        const root = scroller.current;
+        if (!root || previous.rows === rows) return null;
+
+        const focused = root.querySelector<HTMLElement>(
+            "[data-reception-id]:focus, [data-reception-id] :focus",
+        );
+        // A live update can commit before the scroll event records the new position.
+        const top = root.scrollTop;
+        if (
+            !preserveScroll ||
+            previous.resetKey !== resetKey ||
+            (!top &&
+                (!focused ||
+                    focused.getBoundingClientRect().top >= root.getBoundingClientRect().bottom))
+        )
+            return { top: null, focused };
+
+        const before = previous.rows;
+        const first = Math.min(before.length - 1, Math.floor(top / rowHeight));
+        const positions = new Map<string, number>();
+        for (const [index, row] of rows.entries()) {
+            if (!isStatusRow(row)) positions.set(row.id, index);
+        }
+        const survives = (row: PacketTableRow | PacketTableStatusRow) =>
+            !isStatusRow(row) && positions.has(row.id);
+        let anchor = before.findIndex((row, index) => index >= first && survives(row));
+        if (anchor < 0) {
+            for (let index = first - 1; index >= 0; index--) {
+                if (survives(before[index]!)) {
+                    anchor = index;
+                    break;
+                }
+            }
+        }
+        const next = anchor < 0 ? undefined : positions.get(before[anchor]!.id);
+        return { top: next === undefined ? null : top + (next - anchor) * rowHeight, focused };
+    }
+
+    componentDidUpdate(
+        _previous: TableScrollProps,
+        _state: object,
+        snapshot: TableSnapshot | null,
+    ) {
+        const root = this.props.scroller.current;
+        if (!root || !snapshot) return;
+        if (snapshot.top !== null) root.scrollTop = snapshot.top;
+        if (snapshot.focused && root.ownerDocument.activeElement === root.ownerDocument.body) {
+            (root.contains(snapshot.focused) ? snapshot.focused : root).focus({
+                preventScroll: true,
+            });
+        }
+    }
+
+    render() {
+        return this.props.children;
+    }
 }
 
 function rowTabStop(row: HTMLTableRowElement, position: "first" | "last") {
@@ -81,6 +162,8 @@ export function PacketTable({
     timeZone = "UTC",
     timeZoneLabel = timeZone,
     resetKey,
+    paginationKey,
+    historyReady = true,
     hasMore,
     isLoadingMore,
     loadMore,
@@ -95,12 +178,15 @@ export function PacketTable({
     retry,
     compact = false,
     statusLabels,
+    preserveScroll = false,
 }: {
     rows: readonly (PacketTableRow | PacketTableStatusRow)[];
     referenceTime: string;
     timeZone?: string;
     timeZoneLabel?: string;
     resetKey: string;
+    paginationKey?: number;
+    historyReady?: boolean;
     hasMore: boolean;
     isLoadingMore: boolean;
     loadMore: () => void;
@@ -115,6 +201,7 @@ export function PacketTable({
     retry?: () => void;
     compact?: boolean;
     statusLabels?: Partial<Record<PacketTableStatusRow["status"], string>>;
+    preserveScroll?: boolean;
 }) {
     const visibleColumns = compact ? ["Age", "Type", "Summary"] : columns;
     const caption = useId();
@@ -122,7 +209,7 @@ export function PacketTable({
     const head = useRef<HTMLTableSectionElement>(null);
     const tail = useRef<HTMLDivElement>(null);
     const tailAction = useRef<HTMLButtonElement>(null);
-    const lastRequested = useRef<{ key: string; count: number } | null>(null);
+    const lastRequested = useRef<number | null>(null);
     const loading = useRef(false);
     const previousResetKey = useRef(resetKey);
     const previouslyLoading = useRef(isLoadingMore);
@@ -145,6 +232,7 @@ export function PacketTable({
         () => rows.reduce((count, row) => (isStatusRow(row) ? count : count + 1), 0),
         [rows],
     );
+    const pageProgress = paginationKey ?? packetCount;
 
     const readViewport = useCallback(() => {
         const root = scroller.current;
@@ -173,7 +261,7 @@ export function PacketTable({
             setFocusedId(null);
         }
         readViewport();
-    }, [resetKey, readViewport]);
+    }, [resetKey, readViewport, rows]);
 
     useLayoutEffect(() => {
         const previous = committedSelectedId.current;
@@ -204,27 +292,22 @@ export function PacketTable({
     useLayoutEffect(() => {
         if (
             !isLoadingMore &&
-            (previouslyLoading.current || error || lastRequested.current?.count !== packetCount)
+            (previouslyLoading.current || error || lastRequested.current !== pageProgress)
         ) {
             loading.current = false;
         }
         previouslyLoading.current = isLoadingMore;
-    }, [error, isLoadingMore, packetCount]);
+    }, [error, isLoadingMore, pageProgress]);
 
     const requestMore = useCallback(
         (automatic: boolean) => {
             if (!hasMore || isLoading || isLoadingMore || error || loading.current) return;
-            if (
-                automatic &&
-                lastRequested.current?.key === resetKey &&
-                lastRequested.current.count === packetCount
-            )
-                return;
-            lastRequested.current = { key: resetKey, count: packetCount };
+            if (automatic && lastRequested.current === pageProgress) return;
+            lastRequested.current = pageProgress;
             loading.current = true;
             loadMore();
         },
-        [error, hasMore, isLoading, isLoadingMore, loadMore, resetKey, packetCount],
+        [error, hasMore, isLoading, isLoadingMore, loadMore, pageProgress],
     );
 
     useEffect(() => {
@@ -251,7 +334,7 @@ export function PacketTable({
             observer.disconnect();
             resize.disconnect();
         };
-    }, [error, hasMore, isLoading, isLoadingMore, requestMore]);
+    }, [error, hasMore, isLoading, isLoadingMore, requestMore, resetKey]);
 
     const start = Math.min(
         rows.length,
@@ -350,7 +433,7 @@ export function PacketTable({
         );
     let cursor = 0;
 
-    return (
+    const table = (
         <div
             className="packet-reception-table-scroll"
             data-packet-table-scroll
@@ -441,7 +524,7 @@ export function PacketTable({
                         );
                     })}
                     {spacer(rows.length - cursor)}
-                    {!rows.length && !hasMore && !isLoading && !error && (
+                    {historyReady && !packetCount && !hasMore && !isLoading && !error && (
                         <tr className="packet-reception-table-message">
                             <td colSpan={visibleColumns.length}>
                                 No receptions match the current filters.
@@ -450,7 +533,7 @@ export function PacketTable({
                     )}
                 </tbody>
             </table>
-            {(rows.length > 0 || isLoading || hasMore || error) && (
+            {((historyReady && rows.length > 0) || isLoading || hasMore || error) && (
                 <div className="packet-reception-table-tail" ref={tail}>
                     {error ? (
                         <>
@@ -489,6 +572,16 @@ export function PacketTable({
                 </div>
             )}
         </div>
+    );
+    return (
+        <TableScrollAnchor
+            scroller={scroller}
+            rows={rows}
+            resetKey={resetKey}
+            preserveScroll={preserveScroll}
+        >
+            {table}
+        </TableScrollAnchor>
     );
 }
 
@@ -550,18 +643,25 @@ export function PacketFeedStatusContent({
     label?: string;
 }) {
     const { label, icon } = packetFeedStatus[row.status];
-    const instant = row.occurredAt ? Date.parse(row.occurredAt) : undefined;
-    const absolute =
-        instant === undefined ? undefined : `${timestamp.format(instant)} (${timeZoneLabel})`;
+    function renderTime(value: string) {
+        const instant = Date.parse(value);
+        const absolute = `${timestamp.format(instant)} (${timeZoneLabel})`;
+        return (
+            <time dateTime={value} title={absolute}>
+                <span aria-hidden="true">{clock.format(instant)}</span>
+                <span className="ks-visually-hidden">{absolute}</span>
+            </time>
+        );
+    }
     return (
         <div className="packet-feed-status-content">
             <LucideGlyph name={icon} />
             <strong>{labelOverride ?? label}</strong>
-            {instant !== undefined && (
-                <time dateTime={row.occurredAt} title={absolute}>
-                    <span aria-hidden="true">{clock.format(instant)}</span>
-                    <span className="ks-visually-hidden">{absolute}</span>
-                </time>
+            {row.status !== "history-gap" && row.occurredAt && (
+                <span className="packet-feed-status-times">
+                    {renderTime(row.occurredAt)}
+                    {row.resumedAt && <> · Resumed at {renderTime(row.resumedAt)}</>}
+                </span>
             )}
         </div>
     );

@@ -27,6 +27,7 @@ test(
         });
         t.after(() => browser.close());
         const page = await browser.newPage();
+        page.setDefaultTimeout(5000);
         const errors = [];
         page.on("pageerror", (error) => errors.push(error.message));
 
@@ -43,8 +44,14 @@ test(
             const url = new URL(route.request().url());
             if (url.origin !== origin) return route.abort();
             if (url.pathname !== "/graphql") return route.continue();
+            const { operationName, query } = route.request().postDataJSON();
+            const empty = { edges: [], pageInfo: { hasNextPage: false, endCursor: null } };
+            if (operationName === "PacketHistory")
+                return route.fulfill({ json: { data: { meshPacketReceptions: empty } } });
+            if (operationName === "PacketFilterOptions")
+                return route.fulfill({ json: { data: { observers: empty, regions: empty } } });
             pages++;
-            assert.match(route.request().postDataJSON().query, /meshNodes/);
+            assert.match(query, /meshNodes/);
             return route.fulfill({
                 json: {
                     data: {
@@ -66,8 +73,13 @@ test(
                 const message = JSON.parse(raw);
                 if (message.type === "connection_init")
                     socket.send(JSON.stringify({ type: "connection_ack" }));
-                if (message.type === "subscribe") operation.id = message.id;
-                if (message.type === "complete") operation.completed = true;
+                if (
+                    message.type === "subscribe" &&
+                    message.payload.query.includes("meshNodeChanged")
+                )
+                    operation.id = message.id;
+                if (message.type === "complete" && message.id === operation.id)
+                    operation.completed = true;
             });
         });
 

@@ -1,5 +1,6 @@
 using System.Buffers;
 using System.Collections.Immutable;
+using System.Runtime.CompilerServices;
 using System.Text.Json;
 using Funcky.Monads;
 using HotChocolate.CostAnalysis.Types;
@@ -16,6 +17,7 @@ using Pulsas.Gateway.ApiService;
 using Pulsas.MeshCore.Packets;
 using Pulsas.PacketProcessing.Contracts.Paths;
 using Pulsas.PacketProcessing.Contracts.Processing;
+using Pulsas.PacketProcessing.GraphQL;
 using Xunit;
 using static Pulsas.PacketProcessing.Contracts.Paths.IMeshPacketPayloadReadManager;
 using static Pulsas.PacketProcessing.Contracts.Paths.IReceptionBrowserManager;
@@ -53,6 +55,139 @@ public class ReceptionGraphQLTests
           } }
         }
         """;
+
+    [Theory]
+    [InlineData(
+        "PacketHistory",
+        "{\"filter\":{\"arrivedTo\":\"2026-11-20T14:00:00Z\",\"packetTypes\":[\"CONTROL\"]}}"
+    )]
+    [InlineData("PacketFilterOptions", "{\"readObservers\":true,\"readRegions\":true}")]
+    [InlineData("PacketReceptionOverview", "{\"id\":\"9224bdbf-7892-415a-8a25-72beb2f68cbc\"}")]
+    [InlineData(
+        "PacketPathCandidates",
+        "{\"id\":\"9224bdbf-7892-415a-8a25-72beb2f68cbc\",\"candidateOffset\":8,\"candidateCount\":8}"
+    )]
+    [InlineData("PacketHearingPayload", "{\"id\":\"9224bdbf-7892-415a-8a25-72beb2f68cbc\"}")]
+    [InlineData("PacketOtherHearings", "{\"id\":\"9224bdbf-7892-415a-8a25-72beb2f68cbc\"}")]
+    public async Task Packet_page_operations_execute_against_the_gateway_contract(
+        string operation,
+        string variables
+    )
+    {
+        var row = ControlReception(null);
+        var packet = row.Details!.Packet! with { ContentId = ReceptionId };
+        var reads = new ReceptionReads { Details = row.Details with { Packet = packet } };
+        var browser = new HistogramReads { Receptions = [row], Observers = [] };
+        var groups = new PayloadReads
+        {
+            Packet = packet with { Id = ReceptionId },
+            Payload = new(ReceptionId, (short)PacketType.Control, 0, 1, 1, At, At, packet),
+        };
+        await using var app = Build(Environments.Development, true, reads, browser, groups);
+        var executor = await GetExecutorAsync(app, CancellationToken.None);
+        var query = await ReadPacketOperationsAsync(CancellationToken.None);
+        using var result = await ExecuteAsync(
+            executor,
+            query,
+            null,
+            CancellationToken.None,
+            variables,
+            operation
+        );
+        Assert.False(
+            result.RootElement.TryGetProperty("errors", out _),
+            result.RootElement.ToString()
+        );
+        if (operation == "PacketHearingPayload")
+        {
+            var sharedPayload = result
+                .RootElement.GetProperty("data")
+                .GetProperty("meshPacketById")
+                .GetProperty("sharedPayload");
+            Assert.Equal(ReceptionId, sharedPayload.GetProperty("id").GetGuid());
+        }
+    }
+
+    [Fact]
+    public async Task Packet_history_returns_stored_type_matches_with_pending_payload_projection()
+    {
+        var row = ControlReception(null, pending: true);
+        var browser = new HistogramReads { Receptions = [row] };
+        await using var app = Build(Environments.Development, true, browser: browser);
+        var executor = await GetExecutorAsync(app, CancellationToken.None);
+        using var result = await ExecuteAsync(
+            executor,
+            await ReadPacketOperationsAsync(CancellationToken.None),
+            null,
+            CancellationToken.None,
+            "{\"filter\":{\"packetTypes\":[\"CONTROL\"]}}",
+            "PacketHistory"
+        );
+        Assert.False(
+            result.RootElement.TryGetProperty("errors", out _),
+            result.RootElement.ToString()
+        );
+        Assert.Equal(
+            PacketType.Control,
+            Assert.Single(Assert.IsType<ReceptionFilter>(browser.ReceptionFilter).PacketTypes)
+        );
+        var edge = Assert.Single(
+            result
+                .RootElement.GetProperty("data")
+                .GetProperty("meshPacketReceptions")
+                .GetProperty("edges")
+                .EnumerateArray()
+        );
+        var reception = edge.GetProperty("node");
+        Assert.Equal(row.Id, reception.GetProperty("id").GetGuid());
+        Assert.Equal(
+            JsonValueKind.Null,
+            reception.GetProperty("packet").GetProperty("payload").ValueKind
+        );
+    }
+
+    [Fact]
+    public async Task Packet_page_subscription_yields_the_gateway_reception_projection()
+    {
+        var row = ControlReception(null);
+        await using var app = Build(Environments.Development, true, live: new PacketLiveReads(row));
+        var executor = await GetExecutorAsync(app, CancellationToken.None);
+        var request = OperationRequestBuilder
+            .New()
+            .SetDocument(await ReadPacketOperationsAsync(CancellationToken.None))
+            .SetOperationName("LivePacketReceptions")
+            .SetFlags(RequestFlags.AllowSubscription)
+            .Build();
+        await using var result = await executor.ExecuteAsync(request, CancellationToken.None);
+        var stream = Assert.IsAssignableFrom<IResponseStream>(result);
+        await using var events = stream.ReadResultsAsync().GetAsyncEnumerator();
+        Assert.True(await events.MoveNextAsync());
+        using var payload = FormatResult(events.Current);
+        Assert.False(
+            payload.RootElement.TryGetProperty("errors", out _),
+            payload.RootElement.ToString()
+        );
+        var reception = payload
+            .RootElement.GetProperty("data")
+            .GetProperty("meshPacketReceptionProcessed");
+        Assert.Equal(row.Id, reception.GetProperty("id").GetGuid());
+        Assert.Equal("short", reception.GetProperty("packet").GetProperty("shortHash").GetString());
+        Assert.False(await events.MoveNextAsync());
+    }
+
+    private static async Task<string> ReadPacketOperationsAsync(CancellationToken cancellationToken)
+    {
+        var directory = Path.Combine(AppContext.BaseDirectory, "fixtures", "graphql");
+        var live = await File.ReadAllTextAsync(
+            Path.Combine(directory, "live-receptions.graphql"),
+            cancellationToken
+        );
+        var packets = await File.ReadAllTextAsync(
+            Path.Combine(directory, "packet-receptions.graphql"),
+            cancellationToken
+        );
+        return live + "\n" + packets;
+    }
 
     [Theory]
     [InlineData("Production", true)]
@@ -671,7 +806,8 @@ public class ReceptionGraphQLTests
         bool enable,
         ReceptionReads? reads = null,
         HistogramReads? browser = null,
-        PayloadReads? groups = null
+        PayloadReads? groups = null,
+        PacketLiveReads? live = null
     ) => GatewayApplication.Build(new() { EnvironmentName = environment }, builder =>
         {
             builder.Configuration.Sources.Clear();
@@ -680,7 +816,7 @@ public class ReceptionGraphQLTests
                 {
                     ["Gateway:EnableReceptionReads"] = enable.ToString(),
                     ["ConnectionStrings:pulsas"] =
-                        reads is null && browser is null && groups is null
+                        reads is null && browser is null && groups is null && live is null
                             ? null
                             : "Host=127.0.0.1;Database=unused",
                 }
@@ -696,6 +832,11 @@ public class ReceptionGraphQLTests
             if (groups is not null)
             {
                 builder.Services.AddSingleton<IMeshPacketPayloadReadManager>(groups);
+            }
+            if (live is not null)
+            {
+                builder.Services.AddSingleton<ILiveSubscriptionSource>(live);
+                builder.Services.AddSingleton<IReceptionLiveReadManager>(live);
             }
         });
 
@@ -1043,6 +1184,7 @@ public class ReceptionGraphQLTests
         private int calls;
         public int Calls => calls;
         public ImmutableArray<Guid> LookupIds { get; private set; } = [];
+        public PacketRow? Packet { get; init; }
         public PayloadRow? Payload { get; init; }
         public ImmutableArray<PacketPage> PacketPages { get; private set; } = [];
         public ImmutableArray<ReceptionPage> ReceptionPages { get; private set; } = [];
@@ -1091,7 +1233,9 @@ public class ReceptionGraphQLTests
         {
             Interlocked.Increment(ref calls);
             LookupIds = [.. ids];
-            return Task.FromResult(ImmutableArray<PacketRow>.Empty);
+            return Task.FromResult<ImmutableArray<PacketRow>>(
+                Packet is { } packet && ids.Contains(packet.Id) ? [packet] : []
+            );
         }
 
         public Task<ImmutableArray<ReceptionPageRow>> ReadHistoryAsync(
@@ -1122,19 +1266,26 @@ public class ReceptionGraphQLTests
         string query,
         string? id,
         CancellationToken cancellationToken,
-        string? variables = null
+        string? variables = null,
+        string? operation = null
     )
     {
         var request = OperationRequestBuilder
             .New()
             .SetDocument(query)
+            .SetOperationName(operation)
             .SetVariableValues(
                 variables ?? (id is null ? "{}" : JsonSerializer.Serialize(new { id }))
             )
             .Build();
         await using var result = await executor.ExecuteAsync(request, cancellationToken);
+        return FormatResult(Assert.IsType<OperationResult>(result));
+    }
+
+    private static JsonDocument FormatResult(OperationResult result)
+    {
         var buffer = new ArrayBufferWriter<byte>();
-        new JsonResultFormatter().Format(Assert.IsType<OperationResult>(result), buffer);
+        new JsonResultFormatter().Format(result, buffer);
         return JsonDocument.Parse(buffer.WrittenMemory);
     }
 
@@ -1161,6 +1312,7 @@ public class ReceptionGraphQLTests
         public ReceptionFilter? LastFilter { get; private set; }
         public ReceptionFilter? ReceptionFilter { get; private set; }
         public RegionRow? Region { get; init; }
+        public ImmutableArray<ObserverRow>? Observers { get; init; }
         public ImmutableArray<ReadReceptionResult>? Receptions { get; init; }
 
         public Task<ImmutableArray<HistogramCount>> ReadHistogramAsync(
@@ -1194,7 +1346,7 @@ public class ReceptionGraphQLTests
             int limit,
             Position? after,
             CancellationToken cancellationToken
-        ) => throw new NotSupportedException();
+        ) => Task.FromResult(Observers ?? throw new NotSupportedException());
 
         public Task<ImmutableArray<RegionRow>> ReadRegionsAsync(
             int limit,
@@ -1206,6 +1358,34 @@ public class ReceptionGraphQLTests
             Guid regionId,
             CancellationToken cancellationToken
         ) => throw new NotSupportedException();
+    }
+
+    private class PacketLiveReads(ReadReceptionResult row)
+        : ILiveSubscriptionSource,
+            IReceptionLiveReadManager
+    {
+        public async IAsyncEnumerable<Guid> ReadProcessedReceptionsAsync(
+            [EnumeratorCancellation] CancellationToken cancellationToken
+        )
+        {
+            await Task.Yield();
+            cancellationToken.ThrowIfCancellationRequested();
+            yield return row.Id;
+        }
+
+        public IAsyncEnumerable<Guid> ReadAddedMessagesAsync(
+            Guid channelId,
+            CancellationToken cancellationToken
+        ) => throw new NotSupportedException();
+
+        public IAsyncEnumerable<Guid> ReadChangedNodesAsync(CancellationToken cancellationToken) =>
+            throw new NotSupportedException();
+
+        public Task<ReadReceptionResult?> ReadMatchingReceptionAsync(
+            Guid id,
+            ReceptionFilter filter,
+            CancellationToken cancellationToken
+        ) => Task.FromResult<ReadReceptionResult?>(row.Id == id ? row : null);
     }
 
     private class ReceptionReads : IReceptionReadManager

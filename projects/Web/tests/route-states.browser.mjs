@@ -22,6 +22,14 @@ async function withRoute(intercept, verify) {
     await page.routeWebSocket("**/*", (socket) => socket.close());
     await page.route("**/*", async (route) => {
         const target = new URL(route.request().url());
+        if (target.origin === origin && target.pathname === "/graphql") {
+            const empty = { edges: [], pageInfo: { hasNextPage: false, endCursor: null } };
+            const { operationName } = route.request().postDataJSON();
+            if (operationName === "PacketHistory")
+                return route.fulfill({ json: { data: { meshPacketReceptions: empty } } });
+            if (operationName === "PacketFilterOptions")
+                return route.fulfill({ json: { data: { observers: empty, regions: empty } } });
+        }
         if (target.origin !== origin || /^\/(api|graphql)(\/|$)/.test(target.pathname)) {
             blocked.push(target.href);
             return route.abort();

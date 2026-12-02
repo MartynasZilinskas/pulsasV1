@@ -28,6 +28,12 @@ async function withPackets(options, verify, agent = false) {
     await page.route("**/*", async (route) => {
         const request = route.request();
         const target = new URL(request.url());
+        if (target.origin === origin && target.pathname === "/src/routes/packets/page.tsx") {
+            return route.fulfill({
+                contentType: "text/javascript",
+                body: 'export { PacketTrafficDemoWorkspace as default } from "/stories/packets/packet-traffic-demo-workspace.tsx";',
+            });
+        }
         if (
             target.origin !== origin ||
             /^\/(api|graphql)(\/|$)/.test(target.pathname) ||
@@ -240,7 +246,7 @@ test("desktop packets fills the viewport and toggles its in-flow filter rail", a
         await showFilters(page).press("Enter");
         await filterRail(page).waitFor();
         assert.deepEqual(await scroller(page).boundingBox(), list);
-        const loaded = page.getByRole("status").filter({ hasText: /^\d+ receptions loaded$/ });
+        const loaded = page.locator(".packets-results-count");
         assert.equal(await loaded.innerText(), "32 receptions loaded");
         await scroller(page).evaluate((node) => {
             node.scrollTop = node.scrollHeight;
@@ -1198,12 +1204,18 @@ test("mobile cards show packet search matches and can browse older receptions", 
             const older = page.getByRole("button", { name: "Load older receptions" });
             await older.focus();
             await older.press("Enter");
-            await page.getByText(/64 receptions loaded/).waitFor();
+            await page
+                .locator(".packets-results-count")
+                .filter({ hasText: /64 receptions loaded/ })
+                .waitFor();
             await scroller(page).focus();
             await scroller(page).evaluate((node) => {
                 node.scrollTop = node.scrollHeight;
             });
-            await page.getByText(/96 receptions loaded/).waitFor();
+            await page
+                .locator(".packets-results-count")
+                .filter({ hasText: /96 receptions loaded/ })
+                .waitFor();
         },
     );
 });
@@ -1479,7 +1491,9 @@ const reception = (page, id) => rows(page).and(page.locator(`[data-reception-id=
 const packetTable = (page) =>
     scroller(page).getByRole("table", { name: "Packet receptions", exact: true });
 const historyCount = (page, count) =>
-    page.getByRole("status").getByText(`${count} receptions loaded`, { exact: true });
+    page
+        .locator(".packets-results-count")
+        .filter({ hasText: new RegExp(`^${count} receptions loaded$`) });
 const detailClose = (details) =>
     details.getByRole("button", { name: "Close reception details", exact: true });
 const arrivalEdit = (page) =>

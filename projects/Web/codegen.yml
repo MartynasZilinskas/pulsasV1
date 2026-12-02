@@ -1,5 +1,8 @@
 schema: ./graphql/gateway.graphql
-documents: ./src/nodes/node-registry.graphql
+documents:
+  - ./src/nodes/node-registry.graphql
+  - ./src/receptions/live-receptions.graphql
+  - ./src/routes/packets/packet-receptions.graphql
 generates:
   ./src/generated/graphql.ts:
     plugins:

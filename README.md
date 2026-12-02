@@ -67,20 +67,26 @@ npm run dev
 
 This starts only Web, without the Aspire dashboard, PostgreSQL, migrations, or MQTT.
 Use the development URL printed by Vite; its default is `http://127.0.0.1:5173`.
-Open [Packets](http://127.0.0.1:5173/packets) to explore sample receptions. Open
+The [Packets](http://127.0.0.1:5173/packets) reception list and overview use the
+local Gateway, not fixtures. Start the development stack for history and live
+receptions, or use the Packets story in Storybook for synthetic receptions. Open
 Arrival time to pick days on the calendar. Missing times default to
 00:00 for From and 23:59:59 for To; you can edit either timestamp. Times use
 Europe/Vilnius, and the To time is exclusive. Choose Apply range, or drag
 across the histogram and choose Zoom. Both apply the same table filter and keep
-the full histogram visible. Use Searchable multi-select in the Packet type,
-Scope, Observer, and Region filters. Search narrows
+the full fixture histogram visible. Packet type, Observer, and Region filtering
+are supported; packet-code search, Scope, and the Unavailable type are disabled.
+History filters by stored packet type, so a reception can match even when its
+decoded payload is pending. Local live filtering cannot match a concrete type
+when the live projection does not supply one. Filter search narrows
 the options without changing selections; Only replaces the selection in that
 section. The filter sidebar scrolls independently. Hide filters makes more room
 without clearing selections.
 Open a row to view its reception details. Use the Up and Down buttons to browse
 loaded receptions, or choose View overview to inspect the exact packet, path
 evidence, and related hearings. Scroll the list for older receptions.
-The full-range table also demonstrates live feed markers with sample events.
+The full-range table shows live reception boundaries when the subscription
+actually delivers data.
 Open [Map](http://127.0.0.1:5173/map) for the regional sample scene, node finder,
 and packet overview. Receptions and regional nodes are sample data, not a live
 feed. The app loads the basemap from [OpenFreeMap](https://openfreemap.org/)
@@ -183,9 +189,9 @@ rolling. A terminated stream, including one ended by listener loss or an
 overfull subscriber buffer, leaves the Web registry available but stale.
 `reconnectNodeRegistry()` opens a fresh socket and reloads the registry from the
 first cursor; no automatic reconnect or replay runs. Page reload is the current
-user-facing recovery. Gateway HTTP health does not prove the PostgreSQL listener
-is ready. Pagination completion and socket acknowledgment do not guarantee a
-gap-free handoff to the stream.
+user-facing recovery. Gateway HTTP health does not prove the
+PostgreSQL listener is ready. Pagination completion and socket acknowledgment
+do not guarantee a gap-free handoff to the stream.
 
 Use `/graphql/ui` or POST the following operation to `/graphql` with a reception
 UUID (not a packet UUID) as the `id` variable:
