@@ -1,7 +1,7 @@
 import { GraphQLClient } from "graphql-request";
-import type { PacketTableRow } from "../../components/packets/packet-table";
-import type { PacketTypeCode } from "../../components/packets/packet-type-badge";
-import type { RouteKind } from "../../components/packets/route-badge";
+import type { PacketTableRow } from "../components/packets/packet-table";
+import type { PacketTypeCode } from "../components/packets/packet-type-badge";
+import type { RouteKind } from "../components/packets/route-badge";
 import {
     PacketFilterOptionsDocument,
     PacketHistoryDocument,
@@ -10,7 +10,7 @@ import {
     type PacketFilterOptionsQuery,
     type LiveReceptionFragment,
     type RouteType,
-} from "../../generated/graphql.ts";
+} from "../generated/graphql.ts";
 
 export function packetGraphQL() {
     return new GraphQLClient(new URL("/graphql", location.origin).href);

@@ -19,8 +19,9 @@ import { MapPreview, type MapPreviewScene } from "../../components/map/map-previ
 import { nodeRoles, type NodeRole } from "../../components/nodes/node-role";
 import type { PacketTableRow } from "../../components/packets/packet-table";
 import { nodeRegistryStore } from "../../nodes/node-registry";
+import { useInvestigationSearch } from "../../receptions/investigation-search";
 import { MapActivePanel, type ActiveMapContext, type LocatedMapAnchor } from "./map-active-panel";
-import { useInitialMapCenter } from "./map-data";
+import { mapCoordinates, useInitialMapCenter, useMapNodeDetails } from "./map-data";
 import { PacketTrafficReceptions } from "../packets/packet-traffic-receptions";
 import { usePacketTrafficDemo } from "../packets/use-packet-traffic-demo";
 import "./map-page.css";
@@ -29,6 +30,7 @@ const compactPackets = "(width < 64rem)";
 const fallbackCenter = [23.9036, 54.8985] as const;
 const visibleContext = { kind: "visible" } as const;
 const noPaths: MapPreviewScene["paths"] = [];
+type LocalMapContext = Extract<ActiveMapContext, { kind: "visible" | "cluster" | "fixture" }>;
 
 function subscribeToPacketWidth(notify: () => void) {
     const query = matchMedia(compactPackets);
@@ -38,6 +40,7 @@ function subscribeToPacketWidth(notify: () => void) {
 
 export default function MapPage() {
     const traffic = usePacketTrafficDemo();
+    const { search, updateSearch } = useInvestigationSearch();
     const nodes = useStore(nodeRegistryStore, (state) => state.nodesById);
     const registryComplete = useStore(
         nodeRegistryStore,
@@ -61,21 +64,14 @@ export default function MapPage() {
     const anchorsById = useMemo(() => {
         const located = new Map<string, LocatedMapAnchor>();
         for (const { id, name, role, publicKey, location } of nodes.values()) {
-            if (!location) continue;
-            const { longitude, latitude } = location;
-            if (
-                !Number.isFinite(longitude) ||
-                !Number.isFinite(latitude) ||
-                Math.abs(longitude) > 180 ||
-                Math.abs(latitude) > 90
-            )
-                continue;
+            const coordinates = mapCoordinates(location);
+            if (!coordinates) continue;
             located.set(id, {
                 id,
                 name: name || id,
                 role: role && Object.hasOwn(nodeRoles, role) ? (role as NodeRole) : "NONE",
                 publicKey,
-                coordinates: [longitude, latitude],
+                coordinates,
             });
         }
         return located;
@@ -100,7 +96,7 @@ export default function MapPage() {
     const [nodesOpen, setNodesOpen] = useState(() => matchMedia("(min-width: 48rem)").matches);
     const [settingsOpen, setSettingsOpen] = useState(false);
     const [layersOpen, setLayersOpen] = useState(false);
-    const [active, setActive] = useState<ActiveMapContext>(visibleContext);
+    const [localContext, setLocalContext] = useState<LocalMapContext>(visibleContext);
     const [packetsOpen, setPacketsOpen] = useState(true);
     const [panels] = useState(createResizableController);
     const packetsToggle = useRef<HTMLButtonElement>(null);
@@ -112,25 +108,62 @@ export default function MapPage() {
     const [minimumMapHeight, setMinimumMapHeight] = useState<number | null>(null);
     const [clustered, setClustered] = useState(false);
     const [focusRequest, setFocusRequest] = useState(0);
+    const [lastLocatedNode, setLastLocatedNode] = useState<string>();
     const [viewportNodes, setViewportNodes] = useState<readonly string[] | null>(null);
     const overlapOrigin = useRef<HTMLCanvasElement | null>(null);
     const clusterPick = useRef(0);
     const clusterPickRevision = useRef(0);
     const scene = useMemo(() => ({ markers, paths: noPaths, clustered }), [markers, clustered]);
-    let currentActive = active;
-    if (active.kind === "node" && !anchorsById.has(active.id)) currentActive = visibleContext;
-    if (active.kind === "cluster") {
-        const available = active.ids.filter((id) => anchorsById.has(id));
-        if (available.length !== active.ids.length)
-            currentActive = available.length ? { ...active, ids: available } : visibleContext;
+    let activeLocalContext = localContext;
+    if (localContext.kind === "cluster") {
+        const available = localContext.ids.filter((id) => anchorsById.has(id));
+        if (available.length !== localContext.ids.length)
+            activeLocalContext = available.length
+                ? { ...localContext, ids: available }
+                : visibleContext;
     }
-    const selectedId = currentActive.kind === "node" ? currentActive.id : null;
+    const { reception, node } = search;
+    const registryNode = node ? nodes.get(node) : undefined;
+    const nodeDetails = useMapNodeDetails(node, registryNode);
+    const nodeRecord = registryNode ?? nodeDetails.data ?? undefined;
+    const nodePending = !nodeRecord && (nodeDetails.isPending || nodeDetails.isFetching);
+    const retryNode = !nodeRecord && nodeDetails.isError ? nodeDetails.refetch : undefined;
+    const currentActive = useMemo<ActiveMapContext>(() => {
+        if (activeLocalContext.kind !== "visible") return activeLocalContext;
+        if (reception) return { kind: "reception", id: reception };
+        if (node)
+            return {
+                kind: "node",
+                id: node,
+                record: nodeRecord,
+                pending: nodePending,
+                retry: retryNode,
+            };
+        return activeLocalContext;
+    }, [activeLocalContext, node, nodeRecord, reception, nodePending, retryNode]);
+    const locatedNode = node && anchorsById.has(node) ? node : undefined;
+    if (lastLocatedNode !== locatedNode) {
+        setLastLocatedNode(locatedNode);
+        if (locatedNode) setFocusRequest((value) => value + 1);
+    }
 
     useLayoutEffect(() => {
-        if (currentActive === active) return;
-        setActive(currentActive);
-        if (currentActive.kind === "visible") overlapOrigin.current = null;
-    }, [active, currentActive]);
+        if (activeLocalContext === localContext) return;
+        setLocalContext(activeLocalContext);
+        if (activeLocalContext.kind === "visible") overlapOrigin.current = null;
+    }, [activeLocalContext, localContext]);
+
+    useLayoutEffect(() => {
+        if (!reception && !node) return;
+        clusterPickRevision.current += 1;
+        overlapOrigin.current = null;
+        setLocalContext(visibleContext);
+        setNodesOpen(true);
+        if (matchMedia("(max-width: 47.99rem)").matches) {
+            setSettingsOpen(false);
+            setLayersOpen(false);
+        }
+    }, [node, reception]);
 
     function cancelClusterPick() {
         clusterPickRevision.current += 1;
@@ -251,21 +284,37 @@ export default function MapPage() {
     function select(id: string) {
         cancelClusterPick();
         if (!anchorsById.has(id)) return;
-        setActive({ kind: "node", id });
+        setLocalContext(visibleContext);
+        if (node === id && !reception) setFocusRequest((value) => value + 1);
+        else updateSearch((current) => ({ ...current, node: id, reception: undefined }));
         changeNodesOpen(true);
-        setFocusRequest((value) => value + 1);
+        overlapOrigin.current = null;
+    }
+
+    function dismissLocalContext() {
+        cancelClusterPick();
+        setLocalContext(visibleContext);
         overlapOrigin.current = null;
     }
 
     function clearSelection() {
+        dismissLocalContext();
+        if (reception || node)
+            updateSearch((current) => ({ ...current, node: undefined, reception: undefined }));
+    }
+
+    function selectReception(row: PacketTableRow) {
         cancelClusterPick();
-        setActive(visibleContext);
+        setLocalContext(visibleContext);
+        if (reception !== row.id)
+            updateSearch((current) => ({ ...current, reception: row.id, node: undefined }));
+        changeNodesOpen(true);
         overlapOrigin.current = null;
     }
 
-    function selectPacket(row: PacketTableRow) {
+    function selectFixture(row: PacketTableRow) {
         cancelClusterPick();
-        setActive({ kind: "packet", row });
+        setLocalContext({ kind: "fixture", row });
         changeNodesOpen(true);
         overlapOrigin.current = null;
     }
@@ -278,13 +327,13 @@ export default function MapPage() {
             changeNodesOpen(true);
             const origin = document.activeElement;
             overlapOrigin.current = origin instanceof HTMLCanvasElement ? origin : null;
-            setActive({ kind: "cluster", ids: available, pick: ++clusterPick.current });
+            setLocalContext({ kind: "cluster", ids: available, pick: ++clusterPick.current });
         }
     }
 
     function exitOverlap(restoreFocus: boolean) {
         const origin = overlapOrigin.current;
-        clearSelection();
+        dismissLocalContext();
         if (restoreFocus && origin?.isConnected) origin.focus();
     }
 
@@ -325,12 +374,12 @@ export default function MapPage() {
                         layersOpen={layersOpen}
                         onLayersOpenChange={changeLayersOpen}
                         scene={scene}
-                        selectedId={selectedId}
+                        selectedId={locatedNode ?? null}
                         focusRequest={focusRequest}
                         regional
                         onPick={pick}
                         clusterPickRevision={clusterPickRevision}
-                        onClearSelection={clearSelection}
+                        onClearSelection={dismissLocalContext}
                         onClusterToggle={(enabled) => {
                             cancelClusterPick();
                             setClustered(enabled);
@@ -374,9 +423,11 @@ export default function MapPage() {
                                 active={currentActive}
                                 headerRef={measureNodesHeader}
                                 onSelectNode={select}
-                                onSelectReception={selectPacket}
+                                onSelectReception={selectReception}
+                                onSelectFixture={selectFixture}
                                 onOpenFinder={cancelClusterPick}
                                 onClear={clearSelection}
+                                onDismissFixture={dismissLocalContext}
                                 onExitCluster={exitOverlap}
                             />
                         </CollapsiblePanel>
@@ -445,9 +496,13 @@ export default function MapPage() {
                         <PacketTrafficReceptions
                             traffic={traffic}
                             compact={compact}
-                            onActivate={selectPacket}
-                            selectedId={active.kind === "packet" ? active.row.id : undefined}
-                            onNavigate={active.kind === "packet" ? selectPacket : undefined}
+                            onActivate={selectFixture}
+                            selectedId={
+                                currentActive.kind === "fixture" ? currentActive.row.id : undefined
+                            }
+                            onNavigate={
+                                currentActive.kind === "fixture" ? selectFixture : undefined
+                            }
                             selectionControls="map-active-panel"
                         />
                     </div>

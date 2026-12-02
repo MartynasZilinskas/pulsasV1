@@ -3,16 +3,24 @@ import {
     createRootRoute,
     createRoute,
     createRouter,
+    Outlet,
     redirect,
     RouterProvider,
+    SearchParamError,
+    useMatches,
     useNavigate,
     useSearch,
 } from "@tanstack/react-router";
-import { lazy, StrictMode, Suspense } from "react";
+import { lazy, StrictMode, Suspense, useEffect } from "react";
 import { createRoot } from "react-dom/client";
 import { AppShell } from "./components/layout/app-shell";
 import { LoadingState, PageFailure } from "./components/ui/generic-states";
 import { NodeRegistrySync } from "./nodes/node-registry-sync";
+import {
+    presentedInvestigation,
+    validateInvestigationSearch,
+} from "./receptions/investigation-search";
+import { subscribeToLivePacketReceptions } from "./receptions/live-packet-receptions";
 import { SectionPage } from "./routes/section-page";
 
 const MapPage = lazy(() => import("./routes/map/page"));
@@ -34,7 +42,9 @@ function ChannelsRoute() {
     );
 }
 
-function RouteFailure() {
+function RouteFailure({ error }: { error: unknown }) {
+    if (error instanceof SearchParamError)
+        return <PageFailure title="Invalid investigation link" description={error.message} />;
     return (
         <PageFailure
             title="Unable to load this page"
@@ -44,7 +54,27 @@ function RouteFailure() {
     );
 }
 
-const rootRoute = createRootRoute();
+function ReceptionSubscription() {
+    const eligible = useMatches({
+        select: (matches) => {
+            const route = presentedInvestigation(matches);
+            return Boolean(route && !route.search.from);
+        },
+    });
+    useEffect(() => {
+        if (eligible) return subscribeToLivePacketReceptions();
+    }, [eligible]);
+    return null;
+}
+
+const rootRoute = createRootRoute({
+    component: () => (
+        <>
+            <ReceptionSubscription />
+            <Outlet />
+        </>
+    ),
+});
 const appRoute = createRoute({
     getParentRoute: () => rootRoute,
     id: "app",
@@ -60,6 +90,7 @@ const index = createRoute({
 const packets = createRoute({
     getParentRoute: () => appRoute,
     path: "/packets",
+    validateSearch: validateInvestigationSearch,
     component: () => (
         <Suspense fallback={<LoadingState label="Loading packets" />}>
             <PacketsPage />
@@ -79,6 +110,7 @@ const channels = createRoute({
 const map = createRoute({
     getParentRoute: () => appRoute,
     path: "/map",
+    validateSearch: validateInvestigationSearch,
     component: () => (
         <Suspense fallback={<LoadingState label="Loading map workspace" />}>
             <MapPage />

@@ -875,7 +875,9 @@ test("desktop side panels coexist and reserve space to either side of the table"
             assert.deepEqual(await scroller(page).boundingBox(), center);
             await inspector(page).getByRole("button", { name: "Close reception details" }).click();
             assert.deepEqual(await scroller(page).boundingBox(), listWithRail);
-            assert.equal(await showDetails(page).count(), 0);
+            await showDetails(page).click();
+            await inspector(page).waitFor();
+            assert.deepEqual(await scroller(page).boundingBox(), center);
             await noDocumentOverflow(page);
         });
     }
@@ -1753,7 +1755,7 @@ test("the inspector toolbar opens the full overview and follows an excluded same
         await heading.and(page.locator(":focus")).waitFor();
         assert.equal(await overview.getAttribute("data-overview-reception"), "reception-0-0");
         assert.equal(await listScroll(), before);
-        assert.equal(await opener.getAttribute("aria-current"), "true");
+        assert.equal(await opener.getAttribute("aria-current"), null);
         await panel
             .getByRole("button", { name: "Back to reception details", exact: true })
             .press("Enter");

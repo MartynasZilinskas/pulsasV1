@@ -87,6 +87,9 @@ export function PacketReceptionCards({
     historyReady = true,
     hasMore,
     isLoadingMore,
+    isLoading = false,
+    error,
+    retry,
     loadMore,
     selectedId,
     onActivate,
@@ -102,6 +105,9 @@ export function PacketReceptionCards({
     historyReady?: boolean;
     hasMore: boolean;
     isLoadingMore: boolean;
+    isLoading?: boolean;
+    error?: string;
+    retry?: () => void;
     loadMore: () => void;
     selectedId?: string;
     onActivate: (row: PacketTableRow) => void;
@@ -137,7 +143,9 @@ export function PacketReceptionCards({
                 const remaining = root.scrollHeight - root.scrollTop - root.clientHeight;
                 if (
                     hasMore &&
+                    !isLoading &&
                     !isLoadingMore &&
+                    !error &&
                     loadAction.current !== root.ownerDocument.activeElement &&
                     remaining <= 160
                 )
@@ -176,27 +184,48 @@ export function PacketReceptionCards({
                     )}
                 </ul>
             )}
-            {historyReady && !hasMore && !rows.some((row) => !("status" in row)) && (
-                <p className="packet-reception-cards-message" role="status">
-                    No receptions match the current filters.
-                </p>
-            )}
-            {((historyReady && rows.length > 0) || hasMore) && (
+            {historyReady &&
+                !hasMore &&
+                !isLoading &&
+                !error &&
+                !rows.some((row) => !("status" in row)) && (
+                    <p className="packet-reception-cards-message" role="status">
+                        No receptions match the current filters.
+                    </p>
+                )}
+            {((historyReady && rows.length > 0) || hasMore || isLoading || error) && (
                 <div className="packet-reception-cards-tail">
-                    <Button
-                        ref={loadAction}
-                        className="packet-reception-table-action"
-                        aria-label={hasMore ? "Load older receptions" : undefined}
-                        disabled={isLoadingMore || !hasMore}
-                        focusableWhenDisabled
-                        onClick={loadMore}
-                    >
-                        {isLoadingMore
-                            ? "Loading older receptions…"
-                            : hasMore
-                              ? "Load older receptions"
-                              : "End of available history."}
-                    </Button>
+                    {error ? (
+                        <>
+                            <span role="alert">{error}</span>
+                            {retry && (
+                                <Button
+                                    ref={loadAction}
+                                    className="packet-reception-table-action"
+                                    onClick={retry}
+                                >
+                                    Retry
+                                </Button>
+                            )}
+                        </>
+                    ) : isLoading ? (
+                        <span role="status">Loading receptions…</span>
+                    ) : (
+                        <Button
+                            ref={loadAction}
+                            className="packet-reception-table-action"
+                            aria-label={hasMore ? "Load older receptions" : undefined}
+                            disabled={isLoadingMore || !hasMore}
+                            focusableWhenDisabled
+                            onClick={loadMore}
+                        >
+                            {isLoadingMore
+                                ? "Loading older receptions…"
+                                : hasMore
+                                  ? "Load older receptions"
+                                  : "End of available history."}
+                        </Button>
+                    )}
                     <span className="ks-visually-hidden" role="status">
                         {isLoadingMore && "Loading older receptions…"}
                     </span>

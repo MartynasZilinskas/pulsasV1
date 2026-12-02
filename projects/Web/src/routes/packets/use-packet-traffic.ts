@@ -1,28 +1,26 @@
-import {
-    infiniteQueryOptions,
-    useInfiniteQuery,
-    useQuery,
-    useQueryClient,
-} from "@tanstack/react-query";
+import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { useEffect, useMemo, useState } from "react";
 import { useStore } from "zustand";
 import type { PacketTableRow } from "../../components/packets/packet-table";
 import type { PacketTypeCode } from "../../components/packets/packet-type-badge";
 import type { HistogramRange } from "../../components/ui/time-histogram";
-import type { MeshPacketReceptionFilterInput } from "../../generated/graphql";
-import { liveReceptions } from "../../receptions/live-receptions";
 import {
-    packetDisplayRows,
-    packetTimeline,
-    subscribeToLivePacketReceptions,
-} from "./live-packet-receptions";
+    useInvestigationSearch,
+    validateInvestigationSearch,
+} from "../../receptions/investigation-search";
+import { packetDisplayRows, packetTimeline } from "../../receptions/live-packet-receptions";
+import { liveReceptions } from "../../receptions/live-receptions";
 import {
     matchesArrivalRange,
     matchesPacketFilters,
     packetTypes,
     readPacketFilterOptions,
-    readPacketHistory,
-} from "./packet-data";
+} from "../../receptions/packet-data";
+import {
+    isInvalidHistoryCursor,
+    receptionHistoryFilter,
+    receptionHistoryOptions,
+} from "../../receptions/reception-history";
 import { trafficBuckets, trafficReferenceTime, trafficSeries } from "./packet-traffic-fixtures";
 
 export type TrafficFilterKey = "packetType" | "scope" | "observer" | "region";
@@ -34,7 +32,6 @@ export type TrafficFilterGroup = {
     options: readonly { value: string; label: string; disabled?: boolean }[];
 };
 type TrafficFilterValues = Record<TrafficFilterKey, readonly string[]>;
-const emptyFilters: TrafficFilterValues = { packetType: [], scope: [], observer: [], region: [] };
 const noMarkers: ReturnType<typeof packetTimeline.getState> = new Map();
 const statusLabels = {
     live: "Live reception started at",
@@ -48,55 +45,34 @@ const typeOptions = [
     { value: "unavailable", label: "Unavailable", disabled: true },
 ];
 
-function packetHistoryOptions(
-    visit: readonly ["packet-reception-history", string],
-    filter: MeshPacketReceptionFilterInput,
-) {
-    return infiniteQueryOptions({
-        queryKey: [...visit, filter],
-        queryFn: ({ pageParam, signal }) => readPacketHistory(filter, pageParam, signal),
-        initialPageParam: null as string | null,
-        getNextPageParam: (lastPage) => lastPage.next,
-        staleTime: Infinity,
-        // Keep previously loaded filter pages for this visit, even after a long pause.
-        gcTime: Infinity,
-    });
-}
-
 export function usePacketTraffic() {
-    const queryClient = useQueryClient();
-    const [visit] = useState(() => ["packet-reception-history", new Date().toISOString()] as const);
-    const historyEnd = visit[1];
-    const [referenceTime, setReferenceTime] = useState(historyEnd);
-    const [range, setRange] = useState<HistogramRange | null>(null);
-    const [filterValues, setFilters] = useState(emptyFilters);
+    const { search, updateSearch } = useInvestigationSearch();
+    const [referenceTime, setReferenceTime] = useState(() => new Date().toISOString());
+    const { from, to, observerIds, regionCodes, packetTypes: types } = search;
+    const range = useMemo(() => (from && to ? { from, to } : null), [from, to]);
+    const filterValues: TrafficFilterValues = useMemo(
+        () => ({
+            packetType: Object.entries(packetTypes).flatMap(([code, [type]]) =>
+                types?.includes(type) ? [code] : [],
+            ),
+            scope: [],
+            observer: observerIds ?? [],
+            region: regionCodes ?? [],
+        }),
+        [observerIds, regionCodes, types],
+    );
     const bounded = range !== null;
-    useEffect(() => {
-        if (!bounded) return subscribeToLivePacketReceptions();
-    }, [bounded]);
     useEffect(() => {
         const timer = window.setInterval(() => setReferenceTime(new Date().toISOString()), 1000);
         return () => window.clearInterval(timer);
     }, []);
 
     const filter = useMemo(
-        (): MeshPacketReceptionFilterInput => ({
-            arrivedFrom: range?.from,
-            arrivedTo: range?.to ?? historyEnd,
-            observerIds: filterValues.observer,
-            regionCodes: filterValues.region,
-            packetTypes: filterValues.packetType.map(
-                (type) => packetTypes[type as PacketTypeCode][0],
-            ),
-        }),
-        [filterValues, historyEnd, range],
+        () => receptionHistoryFilter({ from, to, observerIds, regionCodes, packetTypes: types }),
+        [from, to, observerIds, regionCodes, types],
     );
-    const historyOptions = packetHistoryOptions(visit, filter);
-    const history = useInfiniteQuery(historyOptions);
-    useEffect(
-        () => () => queryClient.removeQueries({ queryKey: visit, type: "inactive" }),
-        [queryClient, visit],
-    );
+    const history = useInfiniteQuery(receptionHistoryOptions(filter));
+    const invalidCursor = isInvalidHistoryCursor(history.error);
     const {
         data: options,
         isSuccess,
@@ -155,16 +131,32 @@ export function usePacketTraffic() {
         histogramReferenceTime: trafficReferenceTime,
         referenceTime,
         range,
-        setRange,
+        setRange(next: HistogramRange | null) {
+            updateSearch((current) => ({ ...current, from: next?.from, to: next?.to }));
+        },
+        resetFilters() {
+            updateSearch(({ reception, node }) => ({ reception, node }));
+        },
         filterValues,
         filterGroups,
         setFilterValues(key: TrafficFilterKey, values: readonly string[]) {
             if (key === "scope") return;
-            const supported =
+            const edit =
                 key === "packetType"
-                    ? values.filter((value) => Object.hasOwn(packetTypes, value))
-                    : values;
-            setFilters((current) => ({ ...current, [key]: [...supported].sort() }));
+                    ? {
+                          packetTypes: values.flatMap((value) =>
+                              Object.hasOwn(packetTypes, value)
+                                  ? [packetTypes[value as PacketTypeCode][0]]
+                                  : [],
+                          ),
+                      }
+                    : { [key === "observer" ? "observerIds" : "regionCodes"]: [...values] };
+            try {
+                validateInvestigationSearch({ ...search, ...edit });
+            } catch {
+                return false;
+            }
+            updateSearch((current) => ({ ...current, ...edit }));
         },
         activeFilterCount:
             Number(bounded) +
@@ -178,9 +170,23 @@ export function usePacketTraffic() {
         setHashQuery: () => {},
         paginationKey: history.data?.pages.length ?? 0,
         hasMore: history.hasNextPage,
+        isLoading: history.isPending || history.isRefetching,
         isLoadingMore: history.isFetchingNextPage,
+        error:
+            history.error && !history.isFetching
+                ? invalidCursor
+                    ? "Reception history has expired. Retry to reload it."
+                    : "Reception history could not be loaded."
+                : undefined,
+        retry: () => {
+            if (history.isFetching) return;
+            if (history.isFetchNextPageError && !invalidCursor)
+                void history.fetchNextPage({ cancelRefetch: false });
+            else void history.refetch({ cancelRefetch: false });
+        },
         loadMore: () => {
-            if (!history.isFetching) void history.fetchNextPage({ cancelRefetch: false });
+            if (!history.isFetching && !history.error)
+                void history.fetchNextPage({ cancelRefetch: false });
         },
         resetKey: JSON.stringify(filter),
         historyReady: history.data !== undefined,

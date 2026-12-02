@@ -222,7 +222,7 @@ for (const [device, options] of [
     ["desktop", {}],
     ["mobile", { viewport: { width: 320, height: 740 }, isMobile: true, hasTouch: true }],
 ])
-    test(`Spiderfy is opt-in and reversible without changing selection or camera on ${device}`, async () => {
+    test(`Spiderfy is on by default and reversible without changing selection or camera on ${device}`, async () => {
         await withMap(
             async (page, showcase) => {
                 await frameMatching(
@@ -232,9 +232,13 @@ for (const [device, options] of [
                         window.renderedMap.markerIds.length === 8,
                 );
                 const toggle = showcase.getByRole("button", { name: "Spiderfy", exact: true });
+                assert.equal(await toggle.getAttribute("aria-pressed"), "true");
+                await showcase
+                    .getByRole("button", { name: "Choose 8 overlapping nodes" })
+                    .waitFor();
+                await toggle.click();
                 assert.equal(await toggle.getAttribute("aria-pressed"), "false");
                 assert.equal(await showcase.locator(".map-overlap-stack").count(), 0);
-                assert.equal(await page.evaluate(() => window.overlapComputations ?? 0), 0);
                 const canvas = showcase.getByLabel("Overlapping markers fixture map", {
                     exact: true,
                 });
@@ -331,7 +335,7 @@ test("Spiderfy survives map retry and does not interrupt playback", async () => 
     await withMap(async (page, showcase, openStory) => {
         await frameMatching(page, () => window.renderedMap?.sceneId === "strong");
         const toggle = showcase.getByRole("button", { name: "Spiderfy", exact: true });
-        await toggle.click();
+        assert.equal(await toggle.getAttribute("aria-pressed"), "true");
         await page.evaluate(() =>
             window.overlapMap
                 .getCanvas()
@@ -356,10 +360,10 @@ test("Spiderfy survives map retry and does not interrupt playback", async () => 
         await showcase.getByRole("button", { name: "Pause & clear", exact: true }).waitFor();
         await toggle.click();
         await showcase.getByRole("button", { name: "Pause & clear", exact: true }).waitFor();
-        assert.equal(await toggle.getAttribute("aria-pressed"), "true");
+        assert.equal(await toggle.getAttribute("aria-pressed"), "false");
         await toggle.click();
         await showcase.getByRole("button", { name: "Pause & clear", exact: true }).waitFor();
-        assert.equal(await toggle.getAttribute("aria-pressed"), "false");
+        assert.equal(await toggle.getAttribute("aria-pressed"), "true");
     });
 });
 
@@ -398,7 +402,6 @@ test("empty map clicks clear selection and fan while drags and controls preserve
                     window.renderedMap.selectedNameplateIds.length === 0,
             );
             await openStory("overlap");
-            await showcase.getByRole("button", { name: "Spiderfy", exact: true }).click();
             const stack = showcase.getByRole("button", {
                 name: "Choose 8 overlapping nodes",
                 exact: true,
@@ -481,7 +484,6 @@ test("hover and keyboard focus reveal full native and fan names without picking 
             );
             await openStory("overlap");
             await native.waitFor({ state: "hidden" });
-            await showcase.getByRole("button", { name: "Spiderfy", exact: true }).click();
             await showcase
                 .getByRole("button", { name: "Choose 8 overlapping nodes", exact: true })
                 .hover();
@@ -543,7 +545,6 @@ for (const [device, options] of [
     test(`eight colocated nodes spread without a visible banner on ${device}`, async () => {
         await withMap(
             async (page, showcase) => {
-                await showcase.getByRole("button", { name: "Spiderfy", exact: true }).click();
                 const stack = showcase.getByRole("button", {
                     name: "Choose 8 overlapping nodes",
                     exact: true,
@@ -678,7 +679,6 @@ test("overlap fans support keyboard dismissal, selection through camera motion, 
     await withMap(
         async (page, showcase, openStory) => {
             await frameMatching(page, () => window.renderedMap?.sceneId === "overlap");
-            await showcase.getByRole("button", { name: "Spiderfy", exact: true }).click();
             const stack = showcase.getByRole("button", {
                 name: "Choose 8 overlapping nodes",
                 exact: true,
@@ -776,7 +776,6 @@ test("overlap fans support keyboard dismissal, selection through camera motion, 
 test("near-screen fan and dense chooser stay usable on a 320px touch map", async () => {
     await withMap(
         async (page, showcase, openStory) => {
-            await showcase.getByRole("button", { name: "Spiderfy", exact: true }).click();
             const stack = showcase.getByRole("button", {
                 name: "Choose 3 overlapping nodes",
                 exact: true,
@@ -834,7 +833,6 @@ test("near-screen fan and dense chooser stay usable on a 320px touch map", async
                     .tap();
             }
             await openStory("dense-overlap");
-            await showcase.getByRole("button", { name: "Spiderfy", exact: true }).tap();
             await showcase
                 .getByRole("button", { name: "Choose 16 overlapping nodes", exact: true })
                 .tap();
@@ -871,7 +869,6 @@ test("spiderfy leaves ambiguous path evidence intact and repeated appearances co
     await withMap(
         async (page, showcase, openStory) => {
             await frameMatching(page, () => window.renderedMap?.sceneId === "weak-alternatives");
-            await showcase.getByRole("button", { name: "Spiderfy", exact: true }).click();
             // Presentation-only camera zoom makes the existing distinct candidates overlap.
             await page.evaluate(() => window.overlapMap.jumpTo({ zoom: 8 }));
             const stack = showcase
@@ -896,7 +893,6 @@ test("spiderfy leaves ambiguous path evidence intact and repeated appearances co
             assert.deepEqual(await evidence(), before);
             await openStory("repeat");
             await frameMatching(page, () => window.renderedMap?.sceneId === "repeat");
-            await showcase.getByRole("button", { name: "Spiderfy", exact: true }).press("Space");
             await page.evaluate(() => window.overlapMap.jumpTo({ zoom: 7 }));
             await showcase
                 .getByRole("button", { name: "Choose 2 overlapping nodes", exact: true })
@@ -1375,7 +1371,6 @@ test("selected nameplates handle long names and overlapping nodes on a 320px map
                     window.renderedMap?.sceneId === "overlap" &&
                     window.renderedMap.selectedNameplateIds.length === 0,
             );
-            await showcase.getByRole("button", { name: "Spiderfy", exact: true }).click();
             await showcase
                 .getByRole("button", { name: "Choose 8 overlapping nodes", exact: true })
                 .waitFor();
@@ -1776,7 +1771,6 @@ test("node comparisons change real zoom layers, expand clusters, and resolve ove
             const specimens = await renderedScene("role-specimens");
             assert.equal(specimens.roleIds.length, 7);
             await renderedScene("overlap");
-            await showcase.getByRole("button", { name: "Spiderfy", exact: true }).click();
             await showcase
                 .getByRole("button", { name: "Choose 8 overlapping nodes", exact: true })
                 .waitFor();
@@ -2004,6 +1998,11 @@ for (const [device, options] of [
                 assert.deepEqual(await view(), fittedView);
 
                 assert.ok(await showcase.evaluate((node) => node.scrollWidth <= node.clientWidth));
+                assert.equal(
+                    await page.evaluate(() => window.overlapComputationsWhileMoving ?? 0),
+                    0,
+                    "regional camera motion does not scan the viewport for overlaps",
+                );
                 assert.equal(
                     await page.evaluate(() => window.renderedMap),
                     undefined,
@@ -2352,6 +2351,8 @@ test("overlapping map badges hide the glyphs and outlines underneath them in bot
                     window.renderedMap?.sceneId === "role-specimens" &&
                     window.renderedMap.roleIds.length === 7,
             );
+            // This pixel check isolates native glyph layering, not the overlap overlay.
+            await showcase.getByRole("button", { name: "Spiderfy", exact: true }).press("Space");
 
             for (const theme of ["Light", "Dark"]) {
                 await showcase.getByRole("radio", { name: theme, exact: true }).click();
@@ -2640,7 +2641,7 @@ test("Storybook sidebar groups the public map scenarios and opens them in their 
             ).toBeVisible();
             await expect(
                 canvas.getByRole("button", { name: "Spiderfy", exact: true }),
-            ).toHaveAttribute("aria-pressed", "false");
+            ).toHaveAttribute("aria-pressed", "true");
             await expect(canvas.getByRole("dialog", { name: "8 overlapping nodes" })).toHaveCount(
                 0,
             );
@@ -2942,18 +2943,7 @@ test("the UI SDK agent discovers an overlap count and selects a node through the
                 await showcase
                     .getByRole("button", { name: "Spiderfy", exact: true })
                     .getAttribute("aria-pressed"),
-                "false",
-            );
-            const enabled = await page.evaluate(async () => {
-                const agent = window.mapStoryAgent;
-                const controls = await agent.query({ text: "Spiderfy" });
-                const toggle = controls.find((control) => control.label === "Spiderfy");
-                return toggle && agent.act({ steps: [{ ref: toggle.ref, action: "press" }] });
-            });
-            assert.equal(
-                enabled?.ok,
-                true,
-                enabled?.error?.message ?? "Spiderfy toggle not discovered",
+                "true",
             );
             await showcase
                 .getByRole("button", { name: "Choose 8 overlapping nodes", exact: true })

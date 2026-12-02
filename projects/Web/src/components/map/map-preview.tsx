@@ -2,7 +2,7 @@ import { Button } from "@ui-sdk/react/button";
 import { Radio, RadioGroup } from "@ui-sdk/react/radio";
 import { MapWorkspaceControls } from "./map-workspace-controls";
 import { MapOverlap } from "./map-overlap-view";
-import { screenOverlaps, type ScreenOverlap } from "./map-overlap";
+import { overlapFan, screenOverlaps, type ScreenOverlap } from "./map-overlap";
 import {
     ErrorEvent as MapLibreErrorEvent,
     LngLatBounds,
@@ -352,12 +352,20 @@ export function MapPreview({
     const [clusters, setClusters] = useState<ReturnType<typeof visibleClusters>>([]);
     const [clusterError, setClusterError] = useState(false);
     const [centerPickMissed, setCenterPickMissed] = useState(false);
-    const [spiderfyEnabled, setSpiderfyEnabled] = useState(false);
-    const spiderfy = !regional && spiderfyEnabled;
+    const [spiderfy, setSpiderfy] = useState(true);
     const [overlaps, setOverlaps] = useState<ScreenOverlap[]>([]);
     const [expandedOverlap, setExpandedOverlap] = useState<string | null>(null);
     const overlapGroups = useRef<ScreenOverlap[]>([]);
+    const overlapFallbacks = useRef<ScreenOverlap[]>([]);
     const openOverlap = useRef<((id: string) => void) | null>(null);
+    function cancelPendingMapPick() {
+        initialCameraDone.current = true;
+        clusterRequest.current += 1;
+    }
+    const pickCluster = useEffectEvent((ids: readonly string[]) => {
+        setExpandedOverlap(null);
+        onPick(ids);
+    });
     const pick = useEffectEvent((ids: readonly string[]) => {
         const overlap =
             spiderfy &&
@@ -365,7 +373,14 @@ export function MapPreview({
                 group.nodes.some((node) => ids.includes(node.id)),
             );
         if (overlap && openOverlap.current) openOverlap.current(overlap.id);
-        else onPick(ids);
+        else {
+            const fallback =
+                spiderfy &&
+                overlapFallbacks.current.find((group) =>
+                    group.nodes.some((node) => ids.includes(node.id)),
+                );
+            onPick(fallback ? fallback.nodes.map(({ id }) => id) : ids);
+        }
     });
     const clearPick = useEffectEvent(() => {
         setExpandedOverlap(null);
@@ -431,7 +446,7 @@ export function MapPreview({
                         ? [feature.properties[previewId] as string]
                         : [],
                 );
-                if (ids.length) pick([...new Set(ids)]);
+                if (ids.length) pickCluster([...new Set(ids)]);
                 return;
             }
             const zoom = await source.getClusterExpansionZoom(id);
@@ -531,8 +546,7 @@ export function MapPreview({
             });
         }
         function pickAt(x: number, y: number) {
-            initialCameraDone.current = true;
-            clusterRequest.current += 1;
+            cancelPendingMapPick();
             if (failed || !map.getLayer(markerLayer)) return false;
             const box: [[number, number], [number, number]] = [
                 [x - 9, y - 9],
@@ -819,6 +833,7 @@ export function MapPreview({
         setExpandedOverlap(null);
         setOverlaps([]);
         overlapGroups.current = [];
+        overlapFallbacks.current = [];
         if (!loadedMap) return;
         excludeRaisedLabels(loadedMap, selectedId);
         if (!spiderfy) return;
@@ -827,14 +842,29 @@ export function MapPreview({
         const invalidate = () => {
             dirty = true;
         };
+        const sourceChanged = ({ sourceId }: { sourceId: string }) => {
+            if (sourceId === "markers") invalidate();
+        };
         const collapse = () => {
             setExpandedOverlap(null);
+            if (regional) {
+                signature = "";
+                overlapGroups.current = [];
+                overlapFallbacks.current = [];
+                setOverlaps([]);
+            }
             invalidate();
         };
         const update = () => {
-            if (!dirty || !loadedMap.isSourceLoaded("markers")) return;
+            if (
+                !dirty ||
+                (regional && loadedMap.isMoving()) ||
+                !loadedMap.isSourceLoaded("markers")
+            )
+                return;
             dirty = false;
             const { clientWidth: width, clientHeight: height } = loadedMap.getCanvas();
+            const zoom = loadedMap.getZoom();
             const points = loadedMap
                 .queryRenderedFeatures({ layers: [markerLayer] })
                 .flatMap((feature) => {
@@ -849,16 +879,19 @@ export function MapPreview({
                             id: String(feature.properties[previewId]),
                             x: point.x,
                             y: point.y,
-                            radius:
-                                loadedMap.getZoom() < roleZoom
-                                    ? 6
-                                    : feature.properties.confidence
-                                      ? 15
-                                      : 10,
+                            radius: zoom < roleZoom ? 6 : feature.properties.confidence ? 15 : 10,
                         },
                     ];
                 });
-            const groups = screenOverlaps(points);
+            let groups = screenOverlaps(points);
+            if (regional) {
+                overlapFallbacks.current = [];
+                groups = groups.filter((group) => {
+                    if (overlapFan(group, width, height)) return true;
+                    overlapFallbacks.current.push(group);
+                    return false;
+                });
+            }
             const next = JSON.stringify(groups);
             if (signature === next) return;
             signature = next;
@@ -866,19 +899,20 @@ export function MapPreview({
             setOverlaps(groups);
         };
         loadedMap.on("render", update);
-        loadedMap.on("sourcedata", invalidate);
+        loadedMap.on("sourcedata", sourceChanged);
         loadedMap.on("move", invalidate);
         loadedMap.on("movestart", collapse);
         loadedMap.on("resize", collapse);
         return () => {
             loadedMap.off("render", update);
-            loadedMap.off("sourcedata", invalidate);
+            loadedMap.off("sourcedata", sourceChanged);
             loadedMap.off("move", invalidate);
             loadedMap.off("movestart", collapse);
             loadedMap.off("resize", collapse);
             overlapGroups.current = [];
+            overlapFallbacks.current = [];
         };
-    }, [loadedMap, scene, spiderfy]);
+    }, [loadedMap, scene, spiderfy, regional]);
 
     const overlapMembership = JSON.stringify(
         spiderfy
@@ -897,7 +931,13 @@ export function MapPreview({
     }, [loadedMap, selectedId, overlapMembership, expandedOverlap]);
 
     useEffect(() => {
-        if (!loadedMap || !selectedId || !onClearSelection || expandedOverlap) return;
+        if (
+            !loadedMap ||
+            (!selectedId && presentation !== "workspace") ||
+            !onClearSelection ||
+            expandedOverlap
+        )
+            return;
         const canvas = loadedMap.getCanvas();
         const clearSelection = (event: KeyboardEvent) => {
             if (
@@ -914,7 +954,7 @@ export function MapPreview({
         };
         canvas.addEventListener("keydown", clearSelection);
         return () => canvas.removeEventListener("keydown", clearSelection);
-    }, [loadedMap, selectedId, onClearSelection, expandedOverlap]);
+    }, [loadedMap, selectedId, onClearSelection, expandedOverlap, presentation]);
 
     useEffect(() => {
         if (!loadedMap || regional) return;
@@ -1305,7 +1345,7 @@ export function MapPreview({
                             className="map-preview-button"
                             aria-pressed={spiderfy}
                             disabled={!ready}
-                            onClick={() => setSpiderfyEnabled((value) => !value)}
+                            onClick={() => setSpiderfy((value) => !value)}
                         >
                             Spiderfy
                         </Button>
@@ -1337,7 +1377,7 @@ export function MapPreview({
             )}
         </>
     );
-    const instructions = `Drag or use arrow keys to pan. On touch, use two fingers. Use the map controls or + / − to zoom. Select a node to zoom in. Press Enter on the map to select a node or ${presentation === "workspace" ? "list the nodes in a cluster" : "expand a cluster"} at the crosshair.${onClearSelection ? " Press Escape on the map to clear selection." : ""}`;
+    const instructions = `Drag or use arrow keys to pan. On touch, use two fingers. Use the map controls or + / − to zoom. Press Enter on the map to pick at the crosshair. Selecting a node zooms in.${spiderfy ? " Pick overlapping nodes to open a chooser." : ""} ${presentation === "workspace" ? "Pick a cluster to list its nodes. Press Escape on the map to dismiss a temporary view." : `Pick a cluster to expand it.${onClearSelection ? " Press Escape on the map to clear selection." : ""}`}`;
 
     return (
         <div
@@ -1392,6 +1432,7 @@ export function MapPreview({
                         selectedId={selectedId}
                         expanded={expandedOverlap}
                         onExpandedChange={setExpandedOverlap}
+                        onStackActivate={cancelPendingMapPick}
                         openRef={openOverlap}
                         theme={theme}
                         onPick={(id) => {

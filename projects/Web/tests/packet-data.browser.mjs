@@ -22,10 +22,16 @@ const connection = (nodes, cursor) => ({
     edges: nodes.map((node) => ({ node })),
     pageInfo: pageInfo(cursor),
 });
+const testIds = new Map();
+const uuid = (label) => {
+    if (!testIds.has(label))
+        testIds.set(label, `fea00000-0000-4000-8000-${String(testIds.size + 1).padStart(12, "0")}`);
+    return testIds.get(label);
+};
 const reception = (id, type = 4, arrivedAt = "2026-11-20T14:00:00Z") => ({
-    id,
+    id: uuid(id),
     arrivedAt,
-    observer: { id: "observer", name: "Kaunas observer", publicKey: "ca00" },
+    observer: { id: uuid("observer"), name: "Kaunas observer", publicKey: "ca00" },
     region: { code: "KUN" },
     packet: {
         __typename: "MeshPacket",
@@ -136,7 +142,11 @@ test(
                         ...(variables.readObservers && {
                             observers: variables.observersAfter
                                 ? connection([
-                                      { id: "other", name: "Other observer", publicKey: "ab00" },
+                                      {
+                                          id: uuid("other"),
+                                          name: "Other observer",
+                                          publicKey: "ab00",
+                                      },
                                   ])
                                 : connection([initial[0].observer], "observer-next"),
                         }),
@@ -161,33 +171,32 @@ test(
                     };
                     break;
                 }
-                case "PacketReceptionOverview":
-                    if (variables.id === "history-10") {
+                case "PacketReceptionOverview": {
+                    const id = [...testIds].find(([, wireId]) => wireId === variables.id)?.[0];
+                    assert.ok(id, "Expected a known reception UUID");
+                    if (id === "history-10") {
                         await overviewHold;
                         return route.fulfill({
                             json: { errors: [{ message: "Overview unavailable" }] },
                         });
                     }
-                    if (variables.id === "history-11") await partialOverviewHold;
-                    if (variables.id === "history-12") await fullOverviewHold;
+                    if (id === "history-11") await partialOverviewHold;
+                    if (id === "history-12") await fullOverviewHold;
                     data = {
                         meshPacketReceptionById: {
-                            ...reception(variables.id),
+                            ...reception(id),
                             __typename: "MeshPacketReception",
                             broker: { name: "broker" },
                             heardAt: null,
                             rssi: -91,
                             snr: 2,
                             packet: {
-                                ...reception(variables.id).packet,
+                                ...reception(id).packet,
                                 pathPrefixWidth: "ONE_BYTE",
                                 pathHops: [{ prefix: "ab" }],
-                                id:
-                                    variables.id === "other-hearing"
-                                        ? "different-packet"
-                                        : "exact-packet",
+                                id: id === "other-hearing" ? "different-packet" : "exact-packet",
                             },
-                            pathAssessment: ["other-hearing", "history-11"].includes(variables.id)
+                            pathAssessment: ["other-hearing", "history-11"].includes(id)
                                 ? null
                                 : {
                                       assessedAt: "2026-11-20T14:00:00Z",
@@ -204,7 +213,7 @@ test(
                                   },
                         },
                     };
-                    if (variables.id === "history-11")
+                    if (id === "history-11")
                         return route.fulfill({
                             json: {
                                 data,
@@ -217,6 +226,7 @@ test(
                             },
                         });
                     break;
+                }
                 case "PacketPathCandidates":
                     await relatedHold;
                     data = {
@@ -307,7 +317,7 @@ test(
         const sentHistory = () =>
             requests.filter(({ operationName }) => operationName === "PacketHistory");
         const status = (name) => page.locator(`[data-feed-status="${name}"]`);
-        const row = (id) => page.locator(`[data-reception-id="${id}"]`);
+        const row = (id) => page.locator(`[data-reception-id="${uuid(id)}"]`);
         const addLive = (node) => {
             const [operation] = activeLive();
             operation.socket.send(
@@ -407,13 +417,12 @@ test(
             assert.notEqual(await row("history-12").getAttribute("data-row-index"), originalIndex),
         );
         await page.waitForFunction(
-            (y) =>
+            ({ y, id }) =>
                 Math.abs(
-                    document
-                        .querySelector('[data-reception-id="history-12"]')
-                        ?.getBoundingClientRect().top - y,
+                    document.querySelector(`[data-reception-id="${id}"]`)?.getBoundingClientRect()
+                        .top - y,
                 ) < 1,
-            viewportTop,
+            { y: viewportTop, id: uuid("history-12") },
         );
         assert.ok((await row("history-12").getAttribute("data-selected")) !== null);
         assert.ok(
@@ -518,7 +527,7 @@ test(
                 const request = response.request().postDataJSON();
                 return (
                     request?.operationName === "PacketReceptionOverview" &&
-                    request.variables.id === id
+                    request.variables.id === uuid(id)
                 );
             });
             await overviewButton.click();
@@ -603,7 +612,8 @@ test(
         assert.equal(
             requests.filter(
                 ({ operationName, variables }) =>
-                    operationName === "PacketReceptionOverview" && variables.id === "history-12",
+                    operationName === "PacketReceptionOverview" &&
+                    variables.id === uuid("history-12"),
             ).length,
             0,
         );
@@ -636,7 +646,7 @@ test(
         await page.getByRole("button", { name: "Browse 1 hearings" }).click();
         await page.getByText(/Different packet · shared payload/).waitFor();
         await page.getByRole("button", { name: /Open hearing at/ }).click();
-        await page.locator('[data-overview-reception="other-hearing"]').waitFor();
+        await page.locator(`[data-overview-reception="${uuid("other-hearing")}"]`).waitFor();
         await assertEventually(() =>
             assert.ok(
                 requests.some(
@@ -721,15 +731,13 @@ test(
         addLive(initial[3]);
         await row("mobile-live").waitFor();
         await page.waitForFunction(
-            (y) =>
+            ({ y, id }) =>
                 Math.abs(
                     document
-                        .querySelector(
-                            '[data-packet-cards-scroll] [data-reception-id="history-12"]',
-                        )
+                        .querySelector(`[data-packet-cards-scroll] [data-reception-id="${id}"]`)
                         ?.getBoundingClientRect().top - y,
                 ) < 1,
-            mobileTop,
+            { y: mobileTop, id: uuid("history-12") },
         );
         assert.equal(await row("history-3").count(), 1);
 

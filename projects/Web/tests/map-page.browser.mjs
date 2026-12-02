@@ -68,6 +68,11 @@ async function withMap(options, verify, prepare, data = {}) {
                 message.payload.query.includes("meshNodeChanged")
             )
                 data.onSubscription?.(socket, message.id);
+            else if (
+                message.type === "subscribe" &&
+                message.payload.query.includes("meshPacketReceptionProcessed")
+            )
+                return;
             else if (message.type !== "complete")
                 unexpected.push(message.payload?.query ?? message.type);
         });
@@ -83,6 +88,8 @@ async function withMap(options, verify, prepare, data = {}) {
                         ? await data.readCenter()
                         : { data: { initialMapCenter: (await data.center) ?? null } },
                 });
+            if (operationName === "MapNodeDetails")
+                return route.fulfill({ json: { data: { meshNodeById: null } } });
             if (operationName === "NodeRegistry") {
                 const meshNodes = data.readPage
                     ? await data.readPage(variables.after)
@@ -108,7 +115,8 @@ async function withMap(options, verify, prepare, data = {}) {
     });
     try {
         await prepare?.(page);
-        assert.equal((await page.goto(`${origin}/map?mapDiagnostics`)).status(), 200);
+        const search = data.search ? `&${new URLSearchParams(data.search)}` : "";
+        assert.equal((await page.goto(`${origin}/map?mapDiagnostics${search}`)).status(), 200);
         await page.getByRole("heading", { name: "Map", exact: true, level: 1 }).waitFor();
         await page.getByRole("region", { name: "Map workspace", exact: true }).waitFor();
         await data.beforeRender?.(page);
@@ -613,6 +621,9 @@ test(
 
                 publish(unlocated);
                 await waitForMarkers(page, [start.id, distant.id, discovered.id]);
+                await overview.getByText("Unavailable", { exact: true }).waitFor();
+                assert.equal(new URL(page.url()).searchParams.get("node"), unlocated.id);
+                await active.getByRole("button", { name: /Clear selection/ }).click();
                 await active.getByRole("heading", { name: "Visible nodes", level: 2 }).waitFor();
                 await active.getByRole("option", { name: /Discovered relay/ }).waitFor();
                 assert.equal(await overview.count(), 0);
@@ -641,7 +652,8 @@ test(
                 });
                 await resubscribed.promise;
                 await waitForMarkers(page, [start.id, distant.id]);
-                await active.getByRole("heading", { name: "Visible nodes", level: 2 }).waitFor();
+                await active.getByRole("heading", { name: "Node unavailable" }).waitFor();
+                assert.equal(new URL(page.url()).searchParams.get("node"), discovered.id);
                 assert.deepEqual(await readCamera(page), beforeReconnect);
             },
             exposeWorkspaceMap,
@@ -1232,6 +1244,73 @@ test("map framing and labels use shared neutrals while interactive clusters use 
     }
 });
 
+for (const [input, options] of [
+    ["keyboard", desktop],
+    ["touch", { viewport: { width: 390, height: 900 }, isMobile: true, hasTouch: true }],
+]) {
+    test(`regional Spiderfy preserves selection and camera until an explicit ${input} pick`, async () => {
+        const secondRelay = node(2, "Second relay", localCenter);
+        await withMap(
+            options,
+            async (page) => {
+                const panel = page.getByRole("region", { name: "What's active", exact: true });
+                const canvas = page.locator(".maplibregl-canvas");
+                const stack = page.getByRole("button", { name: "Choose 2 overlapping nodes" });
+                const fan = page.getByRole("dialog", { name: "2 overlapping nodes", exact: true });
+                const second = fan.getByRole("button", { name: "Second relay · Repeater" });
+                const selectOnMap = () =>
+                    input === "keyboard" ? canvas.press("Enter") : stack.tap();
+                const urlNode = () => new URL(page.url()).searchParams.get("node");
+
+                await panel.getByRole("heading", { name: localRelay.name, exact: true }).waitFor();
+                await page.waitForFunction(() => !window.workspaceMap.isMoving());
+                const camera = await readCamera(page);
+                assert.equal(urlNode(), localRelay.id);
+                await stack.waitFor();
+                // Compact Map keeps the canvas behind a separately opened context panel.
+                const hide = page.getByRole("button", { name: "Hide nodes", exact: true });
+                if (await hide.isVisible()) await hide.click();
+
+                await selectOnMap();
+                await fan.waitFor();
+                assert.equal(await fan.getAttribute("data-overlap-layout"), "fan");
+                assert.equal(await fan.locator("[data-node-id]").count(), 2);
+                if (input === "keyboard") {
+                    await page.waitForFunction(() =>
+                        document.activeElement?.hasAttribute("data-node-id"),
+                    );
+                    await page.keyboard.press("Escape");
+                    assert.ok(
+                        await canvas.evaluate((element) => element === document.activeElement),
+                    );
+                } else {
+                    await fan.getByRole("button", { name: "Collapse overlapping nodes" }).tap();
+                }
+                await fan.waitFor({ state: "hidden" });
+                assert.equal(urlNode(), localRelay.id);
+                assert.deepEqual(await readCamera(page), camera);
+
+                await selectOnMap();
+                if (input === "keyboard") await second.press("Enter");
+                else await second.tap();
+                await panel.getByRole("heading", { name: secondRelay.name, exact: true }).waitFor();
+                await fan.waitFor({ state: "hidden" });
+                assert.equal(urlNode(), secondRelay.id);
+                assert.equal(
+                    await page.getByRole("button", { name: "Spiderfy", exact: true }).count(),
+                    0,
+                );
+            },
+            exposeWorkspaceMap,
+            {
+                search: { node: localRelay.id },
+                center: localCenter,
+                readPage: () => registryPage([localRelay, secondRelay]),
+            },
+        );
+    });
+}
+
 test("overlapping nodes use a readable finder and return to global search with keyboard focus", async () => {
     for (const width of [1440, 390, 320]) {
         await withMap(
@@ -1432,12 +1511,20 @@ test("actual clustered map clicks list the complete cluster and individual map c
             await page.keyboard.press("Enter");
             const list = page.getByRole("listbox", { name: "Nodes in cluster", exact: true });
             await list.waitFor();
+            assert.equal(await page.getByRole("dialog", { name: /overlapping nodes/ }).count(), 0);
             assert.equal(
                 Number(await list.getByRole("option").first().getAttribute("aria-setsize")),
                 36,
             );
             await list.focus();
             await page.keyboard.press("End");
+            const candidateId = await list.evaluate(
+                (element) =>
+                    document
+                        .getElementById(element.getAttribute("aria-activedescendant"))
+                        ?.querySelector("code")?.textContent,
+            );
+            assert.ok(candidateId, "the active cluster candidate is rendered before selecting it");
             await page.keyboard.press("Enter");
             const node = page.getByRole("region", { name: "Node overview", exact: true });
             await node.waitFor();
@@ -1448,7 +1535,24 @@ test("actual clustered map clicks list the complete cluster and individual map c
                     .evaluate((element) => element === document.activeElement),
                 "selection moves focus to the context heading rather than a detached list",
             );
+            const selectedUrl = page.url();
+            assert.equal(new URL(selectedUrl).searchParams.get("node"), candidateId);
+            await page.evaluate(async () => {
+                const map = window.workspaceMap;
+                const settled = map.once("idle");
+                map.jumpTo({ center: [21.14, 55.71], zoom: 8 });
+                await settled;
+            });
+            const clusterCamera = await readCamera(page);
+            await canvas.press("Enter");
+            await list.waitFor();
+            assert.equal(page.url(), selectedUrl);
+            await page.getByRole("searchbox", { name: "Search cluster nodes" }).press("Escape");
+            await node.waitFor();
+            assert.equal(page.url(), selectedUrl);
+            assert.deepEqual(await readCamera(page), clusterCamera);
             await page.getByRole("button", { name: "Clear selection", exact: true }).click();
+            await page.waitForURL((url) => !url.searchParams.has("node"));
             await page.getByRole("button", { name: "Map settings", exact: true }).click();
             await page
                 .getByRole("radiogroup", { name: "Clustering", exact: true })

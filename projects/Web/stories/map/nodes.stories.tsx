@@ -80,8 +80,7 @@ export const SpiderfyInteraction: Story = {
     play: async ({ canvas, userEvent }) => {
         const toggle = canvas.getByRole("button", { name: "Spiderfy" });
         await waitFor(() => expect(toggle).toBeEnabled(), { timeout: 8000 });
-        await expect(toggle).toHaveAttribute("aria-pressed", "false");
-        await userEvent.click(toggle);
+        await expect(toggle).toHaveAttribute("aria-pressed", "true");
         const stack = await canvas.findByRole(
             "button",
             { name: "Choose 8 overlapping nodes" },

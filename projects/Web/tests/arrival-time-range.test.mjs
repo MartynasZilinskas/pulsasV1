@@ -3,11 +3,22 @@ import test from "node:test";
 import {
     formatArrivalDateTime,
     formatArrivalTime,
+    isIncreasingArrivalRange,
     parseArrivalTime,
     withArrivalDate,
 } from "../src/routes/packets/arrival-time-range.ts";
 
 const timeZone = "Europe/Vilnius";
+
+test("arrival range ordering preserves sub-millisecond precision across different UTC spellings", () => {
+    const earliest = "2026-11-20T13:00:00.123456780Z";
+    const latest = "2026-11-20T13:00:00.123456789Z";
+    assert.ok(isIncreasingArrivalRange(earliest, latest));
+    assert.ok(!isIncreasingArrivalRange(latest, earliest));
+    assert.ok(!isIncreasingArrivalRange(earliest, "2026-11-20T13:00:00.12345678Z"));
+    assert.ok(isIncreasingArrivalRange("2026-11-20T13:00:00Z", earliest));
+    assert.ok(isIncreasingArrivalRange(latest, "2026-11-20T13:00:01.000Z"));
+});
 
 test("arrival fields round-trip Vilnius wall time across seasons and midnight", () => {
     for (const [instant, local] of [

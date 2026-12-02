@@ -11,6 +11,7 @@ declare global {
         overlapMap?: MapLibre;
         placementMap?: MapLibre;
         overlapComputations?: number;
+        overlapComputationsWhileMoving?: number;
         mapStoryAgent?: ReturnType<typeof createAgent>;
     }
 }
@@ -93,6 +94,9 @@ function captureMap() {
                     queryOptions.layers[0] === "preview-marker"
                 ) {
                     window.overlapComputations = (window.overlapComputations ?? 0) + 1;
+                    if (this.isMoving())
+                        window.overlapComputationsWhileMoving =
+                            (window.overlapComputationsWhileMoving ?? 0) + 1;
                 }
                 return query.apply(this, args);
             };

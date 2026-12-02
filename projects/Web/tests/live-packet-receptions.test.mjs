@@ -6,12 +6,12 @@ import {
     packetDisplayRows,
     packetTimeline,
     subscribeToLivePacketReceptions,
-} from "../src/routes/packets/live-packet-receptions.ts";
+} from "../src/receptions/live-packet-receptions.ts";
 import {
     matchesArrivalRange,
     matchesPacketFilters,
     receptionRow,
-} from "../src/routes/packets/packet-data.ts";
+} from "../src/receptions/packet-data.ts";
 
 const reception = (id, arrivedAt = "2026-11-18T12:00:00Z") => ({
     id: String(id),

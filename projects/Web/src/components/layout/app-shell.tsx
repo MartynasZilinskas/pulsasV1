@@ -1,6 +1,6 @@
 "use client";
 
-import { Link, Outlet, useRouterState } from "@tanstack/react-router";
+import { createLink, Link, Outlet, useMatches } from "@tanstack/react-router";
 import { Button } from "@ui-sdk/react/button";
 import { Menu, MenuContent, MenuItem, MenuItemIcon, MenuTrigger } from "@ui-sdk/react/menu";
 import {
@@ -12,19 +12,50 @@ import {
     SelectTrigger,
     SelectValue,
 } from "@ui-sdk/react/select";
+import type { ComponentProps } from "react";
+import {
+    investigationSearchParams,
+    investigationRoutes,
+    presentedInvestigation,
+} from "../../receptions/investigation-search";
 import { MeshBrandMark } from "../mesh-brand-mark";
 import { useAppearance } from "../ui/appearance";
 import { NavigationIcon, type NavigationIconName } from "./navigation-icon";
 import "./app-shell.css";
 
+const SectionLink = createLink(function SectionAnchor({
+    current,
+    disabled: _disabled,
+    ...props
+}: ComponentProps<"a"> & { current: boolean; disabled?: boolean }) {
+    // The persistent shell's router links can see a pending destination before the outlet does.
+    return (
+        <a
+            {...props}
+            aria-current={current ? "page" : undefined}
+            data-status={current ? "active" : undefined}
+        />
+    );
+});
+
 const sections = [
-    { to: "/packets", label: "Packets", icon: "packets" },
+    {
+        to: "/packets",
+        label: "Packets",
+        icon: "packets",
+        investigation: investigationRoutes.packets,
+    },
     { to: "/channels", label: "Channels", icon: "channels" },
-    { to: "/map", label: "Map", icon: "map" },
+    { to: "/map", label: "Map", icon: "map", investigation: investigationRoutes.map },
     { to: "/nodes", label: "Nodes", icon: "nodes" },
     { to: "/observers", label: "Observers", icon: "observers" },
     { to: "/analytics", label: "Analytics", icon: "analytics" },
-] as const satisfies ReadonlyArray<{ to: string; label: string; icon: NavigationIconName }>;
+] as const satisfies ReadonlyArray<{
+    to: string;
+    label: string;
+    icon: NavigationIconName;
+    investigation?: string;
+}>;
 
 const appearances = [
     { value: "system", label: "System" },
@@ -34,14 +65,22 @@ const appearances = [
 
 export function AppShell() {
     const { appearance, setAppearance } = useAppearance();
-    const pathname = useRouterState({ select: (state) => state.location.pathname });
-    const mapSelected = pathname === "/map" || pathname.startsWith("/map/");
-    const workspaceSelected =
-        mapSelected ||
-        ["/packets", "/channels"].some((to) => pathname === to || pathname.startsWith(`${to}/`));
-    const overflowSelected = sections
-        .slice(4)
-        .some(({ to }) => pathname === to || pathname.startsWith(`${to}/`));
+    const investigation = useMatches({ select: presentedInvestigation });
+    const section = useMatches({ select: (matches) => matches.at(-1)?.fullPath });
+    const notFound = useMatches({
+        select: (matches) =>
+            matches.some(({ status, _notFound }) => status === "notFound" || _notFound),
+    });
+    const search = investigation && investigationSearchParams(investigation.search);
+    const mapSelected = investigation?.routeId === investigationRoutes.map;
+    const workspaceSelected = Boolean(investigation) || section === "/channels";
+    const currentSection =
+        investigation?.fullPath ??
+        (!notFound &&
+            sections.find(
+                (destination) => destination.to === section && !("investigation" in destination),
+            )?.to);
+    const overflowSelected = sections.slice(4).some(({ to }) => currentSection === to);
 
     return (
         <div className={`app-shell${workspaceSelected ? " app-shell-workspace" : ""}`}>
@@ -52,29 +91,33 @@ export function AppShell() {
                 <Button
                     className="app-brand"
                     aria-label="Pulsas home"
-                    render={<Link to="/packets" />}
+                    render={<Link to="/packets" search={search} />}
                 >
                     <MeshBrandMark size={24} />
                     <span>PULSAS</span>
                 </Button>
                 <nav className="app-navigation" aria-label="Main navigation">
-                    {sections.map(({ to, label, icon }, index) => (
-                        <Button
-                            key={to}
-                            aria-label={label}
-                            className={`app-nav-link${index > 3 ? " app-desktop-destination" : ""}`}
-                            render={
-                                <Link
-                                    to={to}
-                                    activeOptions={{ exact: false }}
-                                    activeProps={{ "aria-current": "page" }}
-                                />
-                            }
-                        >
-                            <NavigationIcon name={icon} />
-                            <span>{label}</span>
-                        </Button>
-                    ))}
+                    {sections.map((destination, index) => {
+                        const { to, label, icon } = destination;
+                        return (
+                            <Button
+                                key={to}
+                                aria-label={label}
+                                className={`app-nav-link${index > 3 ? " app-desktop-destination" : ""}`}
+                                render={
+                                    <SectionLink
+                                        to={to}
+                                        search={"investigation" in destination ? search : undefined}
+                                        current={currentSection === to}
+                                        activeProps={{}}
+                                    />
+                                }
+                            >
+                                <NavigationIcon name={icon} />
+                                <span>{label}</span>
+                            </Button>
+                        );
+                    })}
                     <Menu>
                         <MenuTrigger
                             className="app-nav-link app-more-trigger"
@@ -96,7 +139,11 @@ export function AppShell() {
                                     value={to}
                                     className="app-more-item"
                                     render={
-                                        <Link to={to} activeProps={{ "aria-current": "page" }} />
+                                        <SectionLink
+                                            to={to}
+                                            current={currentSection === to}
+                                            activeProps={{}}
+                                        />
                                     }
                                 >
                                     <MenuItemIcon>

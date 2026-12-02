@@ -1,9 +1,10 @@
-import { useQuery } from "@tanstack/react-query";
+import { skipToken, useQuery } from "@tanstack/react-query";
 import { ClientError } from "graphql-request";
 import { useCallback, useLayoutEffect, useRef, type ReactNode, type Ref } from "react";
 import { useStore } from "zustand";
 import type { PacketTableRow } from "../../components/packets/packet-table";
 import { ReceptionPacketOverview } from "../../components/packets/reception-packet-overview";
+import { LoadingState, SectionError } from "../../components/ui/generic-states";
 import {
     PacketHearingPayloadDocument,
     PacketOtherHearingsDocument,
@@ -14,7 +15,7 @@ import {
     type PathCandidateReason,
 } from "../../generated/graphql";
 import { nodeRegistryStore } from "../../nodes/node-registry";
-import { nextPage, observerLabel, packetGraphQL, receptionRow } from "./packet-data";
+import { nextPage, observerLabel, packetGraphQL, receptionRow } from "../../receptions/packet-data";
 
 type Candidate = {
     id: string;
@@ -153,9 +154,7 @@ async function readOverview(id: string, signal: AbortSignal) {
         if (partial?.__typename !== "MeshPacketReception") throw error;
         return { ...partial, pathAssessment: null };
     }
-    if (result?.__typename !== "MeshPacketReception")
-        throw new Error(result?.message ?? "Reception details are unavailable");
-    return result;
+    return result?.__typename === "MeshPacketReception" ? result : null;
 }
 
 async function readCandidates(id: string, signal: AbortSignal) {
@@ -262,36 +261,65 @@ function packetPath(
     };
 }
 
+export function useReceptionDetail(id?: string, enabled = true) {
+    return useQuery({
+        queryKey: ["packet-reception-overview", id],
+        queryFn: id ? ({ signal }) => readOverview(id, signal) : skipToken,
+        enabled: Boolean(id) && enabled,
+        staleTime: Infinity,
+        retry: false,
+    });
+}
+
+export function ReceptionDetailStatus({
+    status,
+    retry,
+}: {
+    status: "loading" | "error" | "success";
+    retry: () => void;
+}) {
+    if (status === "loading") return <LoadingState label="Loading reception details" />;
+    if (status === "error")
+        return (
+            <SectionError
+                title="Couldn’t load reception details"
+                description="Try again to load this reception."
+                onRetry={retry}
+            />
+        );
+    return (
+        <SectionError
+            title="Reception unavailable"
+            description="This reception could not be found."
+        />
+    );
+}
+
 export function PacketOverview({
-    row,
+    id,
     onSelectReception,
     fallback,
     onFallbackFocusLost,
 }: {
-    row: PacketTableRow;
+    id: string;
     onSelectReception: (row: PacketTableRow) => void;
-    fallback: (ref: Ref<HTMLDivElement>) => ReactNode;
-    onFallbackFocusLost: () => void;
+    fallback?: (ref: Ref<HTMLDivElement>, status?: ReactNode) => ReactNode;
+    onFallbackFocusLost?: () => void;
 }) {
     const nodes = useStore(nodeRegistryStore, (state) => state.nodesById);
-    const query = useQuery({
-        queryKey: ["packet-reception-overview", row.id],
-        queryFn: ({ signal }) => readOverview(row.id, signal),
-        staleTime: Infinity,
-        retry: false,
-    });
+    const query = useReceptionDetail(id);
     const reception = query.data;
     const packet = reception?.packet.__typename === "MeshPacket" ? reception.packet : null;
     const candidates = useQuery({
-        queryKey: ["packet-path-candidates", row.id],
-        queryFn: ({ signal }) => readCandidates(row.id, signal),
+        queryKey: ["packet-path-candidates", id],
+        queryFn: ({ signal }) => readCandidates(id, signal),
         enabled: Boolean(reception?.pathAssessment?.hops.length),
         staleTime: Infinity,
         retry: false,
     });
     const otherHearings = useQuery({
-        queryKey: ["packet-other-hearings", row.id, packet?.id],
-        queryFn: ({ signal }) => readOtherHearings(packet!.id, row.id, signal),
+        queryKey: ["packet-other-hearings", id, packet?.id],
+        queryFn: ({ signal }) => readOtherHearings(packet!.id, id, signal),
         enabled: packet !== null,
         staleTime: Infinity,
         retry: false,
@@ -305,8 +333,9 @@ export function PacketOverview({
         };
     }, []);
     const hasReception = Boolean(reception);
+    const detailStatus = query.isFetching || query.isPending ? "loading" : query.status;
+    const showStatus = !fallback || detailStatus !== "loading";
     useLayoutEffect(() => {
-        if (!hasReception) return;
         const removed = focusedFallback.current;
         focusedFallback.current = null;
         if (
@@ -314,10 +343,15 @@ export function PacketOverview({
             !removed.isConnected &&
             removed.ownerDocument.activeElement === removed.ownerDocument.body
         )
-            onFallbackFocusLost();
-    }, [hasReception, onFallbackFocusLost]);
+            onFallbackFocusLost?.();
+    }, [hasReception, onFallbackFocusLost, showStatus]);
 
-    if (!reception) return fallback(trackFallback);
+    if (!reception) {
+        const status = showStatus ? (
+            <ReceptionDetailStatus status={detailStatus} retry={query.refetch} />
+        ) : undefined;
+        return fallback ? fallback(trackFallback, status) : <div ref={trackFallback}>{status}</div>;
+    }
     const overview: PacketOverviewData = {
         reception: {
             row: receptionRow(reception),

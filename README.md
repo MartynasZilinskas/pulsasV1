@@ -88,8 +88,17 @@ evidence, and related hearings. Scroll the list for older receptions.
 The full-range table shows live reception boundaries when the subscription
 actually delivers data.
 Open [Map](http://127.0.0.1:5173/map) for the live node registry and node finder.
-Only nodes with valid coordinates appear on the map or in its lists. The incoming
-receptions and packet overview still use sample data. The app loads the basemap
+Map and Packets share the URL filters (`observerIds`, `regionCodes`, and `packetTypes`),
+the optional UTC arrival interval (`from`, inclusive, and `to`, exclusive), and
+the selected `reception` or `node` UUID. The filter values are JSON arrays.
+Switching between these views preserves the investigation and cached history.
+Reloading an unbounded URL starts history with a fresh arrival cutoff; loaded
+pages aren't saved across reloads. A bounded interval pauses live reception
+delivery without changing the global live preference or node synchronization.
+
+Only nodes with valid coordinates appear on the map or in its lists. The Map
+packet dock still shows sample data; a linked reception opens real details in
+the existing side panel. The app loads the basemap
 from [OpenFreeMap](https://openfreemap.org/)
 when the map opens; if the provider is unavailable, the overlays still work on
 a schematic background.

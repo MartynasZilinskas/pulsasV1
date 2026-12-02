@@ -40,6 +40,16 @@ export function withArrivalDate(value: string, date: string, fallbackTime: strin
     return `${date} ${time || fallbackTime}`;
 }
 
+export function isIncreasingArrivalRange(from: string, to: string) {
+    // Date truncates sub-millisecond digits; normalize UTC strings for an exact comparison.
+    const sortable = (value: string) =>
+        value.replace(
+            /(?:\.(\d{1,9}))?Z$/,
+            (_, fraction?: string) => `.${(fraction ?? "").padEnd(9, "0")}Z`,
+        );
+    return sortable(from) < sortable(to);
+}
+
 export function parseArrivalTime(
     value: string,
     timeZone: string,

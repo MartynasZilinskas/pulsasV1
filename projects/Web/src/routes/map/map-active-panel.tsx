@@ -5,17 +5,22 @@ import { NodeAvatar } from "../../components/nodes/node-avatar";
 import { nodeRoles } from "../../components/nodes/node-role";
 import type { PacketTableRow } from "../../components/packets/packet-table";
 import { ReceptionPacketOverview } from "../../components/packets/reception-packet-overview";
+import { LoadingState, SectionError } from "../../components/ui/generic-states";
 import { PanelHeader } from "../../components/ui/panel";
+import type { MeshNodeRecord } from "../../nodes/node-registry";
+import { mapCoordinates } from "./map-data";
 import { MapNodeFinder } from "./map-node-finder";
 import { MapNodeList } from "./map-node-list";
 import { MapVisibleNodes } from "./map-visible-nodes";
 import { getPacketOverview } from "../packets/packet-overview-fixtures";
+import { PacketOverview } from "../packets/packet-overview";
 
 export type ActiveMapContext =
     | { kind: "visible" }
     | { kind: "cluster"; ids: readonly string[]; pick: number }
-    | { kind: "node"; id: string }
-    | { kind: "packet"; row: PacketTableRow };
+    | { kind: "node"; id: string; record?: MeshNodeRecord; pending: boolean; retry?: () => void }
+    | { kind: "reception"; id: string }
+    | { kind: "fixture"; row: PacketTableRow };
 
 export type LocatedMapAnchor = EvidenceAnchor & {
     coordinates: NonNullable<EvidenceAnchor["coordinates"]>;
@@ -28,8 +33,10 @@ type Props = {
     headerRef?: Ref<HTMLElement>;
     onSelectNode: (id: string) => void;
     onSelectReception: (row: PacketTableRow) => void;
+    onSelectFixture: (row: PacketTableRow) => void;
     onOpenFinder: () => void;
     onClear: () => void;
+    onDismissFixture: () => void;
     onExitCluster: (restoreFocus: boolean) => void;
 };
 
@@ -95,8 +102,10 @@ export function MapActivePanel({
     headerRef,
     onSelectNode,
     onSelectReception,
+    onSelectFixture,
     onOpenFinder,
     onClear,
+    onDismissFixture,
     onExitCluster,
 }: Props) {
     const [finding, setFinding] = useState(false);
@@ -111,19 +120,25 @@ export function MapActivePanel({
     const overviewHeading = useRef<HTMLHeadingElement>(null);
     const focusWasInside = useRef(false);
     const receptionNavigation = useRef(false);
+    const restoringSelectionFocus = useRef(false);
     const searching = active.kind === "visible" && finding;
-    const node = active.kind === "node" ? anchors.find(({ id }) => id === active.id) : undefined;
-    const title =
-        active.kind === "packet"
-            ? "Packet overview"
-            : node
-              ? node.name
-              : active.kind === "cluster"
-                ? "Cluster nodes"
-                : searching
-                  ? "Find node"
-                  : "Visible nodes";
-    const receptionId = active.kind === "packet" ? active.row.id : null;
+    const node = active.kind === "node" ? active.record : undefined;
+    const coordinates = node && mapCoordinates(node.location);
+    const nodeRole =
+        node?.role && Object.hasOwn(nodeRoles, node.role)
+            ? (node.role as keyof typeof nodeRoles)
+            : "NONE";
+    const receptionId =
+        active.kind === "reception" ? active.id : active.kind === "fixture" ? active.row.id : null;
+    const title = receptionId
+        ? "Packet overview"
+        : active.kind === "node"
+          ? node?.name || node?.id || "Node overview"
+          : active.kind === "cluster"
+            ? "Cluster nodes"
+            : searching
+              ? "Find node"
+              : "Visible nodes";
 
     useLayoutEffect(() => {
         if (receptionId && body.current) body.current.scrollTop = 0;
@@ -138,13 +153,16 @@ export function MapActivePanel({
         }
         if (
             receptionNavigation.current ||
-            ((active.kind === "node" || active.kind === "packet") &&
+            ((active.kind === "node" || receptionId !== null) &&
                 focusWasInside.current &&
-                !panel.current?.contains(document.activeElement))
+                (!panel.current?.contains(document.activeElement) ||
+                    (restoringSelectionFocus.current &&
+                        document.activeElement === clearButton.current)))
         )
             overviewHeading.current?.focus({ preventScroll: true });
         receptionNavigation.current = false;
-    }, [active]);
+        restoringSelectionFocus.current = false;
+    }, [active, receptionId]);
 
     useLayoutEffect(() => {
         if (focusRequest === 0) return;
@@ -162,7 +180,9 @@ export function MapActivePanel({
         setFinding(false);
         setQuery("");
         setFocusRequest((value) => value + 1);
+        restoringSelectionFocus.current = active.kind === "cluster" || active.kind === "fixture";
         if (active.kind === "cluster") onExitCluster(false);
+        else if (active.kind === "fixture") onDismissFixture();
         else onClear();
     }
 
@@ -171,7 +191,7 @@ export function MapActivePanel({
             <PanelHeader
                 className="map-active-header"
                 ref={headerRef}
-                leading={node && <NodeAvatar role={node.role} size="marker" />}
+                leading={node && <NodeAvatar role={nodeRole} size="marker" />}
                 title={
                     <h2
                         ref={overviewHeading}
@@ -326,24 +346,55 @@ export function MapActivePanel({
                             </div>
                             <div>
                                 <dt>Role</dt>
-                                <dd>{nodeRoles[node.role].label}</dd>
+                                <dd>{nodeRoles[nodeRole].label}</dd>
                             </div>
                             <div>
                                 <dt>Coordinates</dt>
                                 <dd>
-                                    {`${node.coordinates[1].toFixed(5)}, ${node.coordinates[0].toFixed(5)}`}
+                                    {coordinates
+                                        ? `${coordinates[1].toFixed(5)}, ${coordinates[0].toFixed(5)}`
+                                        : "Unavailable"}
                                 </dd>
                             </div>
                         </dl>
                     </section>
                 )}
-                {active.kind === "packet" && (
+                {active.kind === "node" &&
+                    !node &&
+                    (active.pending ? (
+                        <LoadingState label="Loading node details" />
+                    ) : active.retry ? (
+                        <SectionError
+                            title="Couldn’t load node details"
+                            description="Try again to load this node."
+                            onRetry={active.retry}
+                        />
+                    ) : (
+                        <SectionError
+                            title="Node unavailable"
+                            description="This node is not available in the map registry."
+                        />
+                    ))}
+                {active.kind === "reception" && (
+                    <PacketOverview
+                        key={active.id}
+                        id={active.id}
+                        onSelectReception={(row) => {
+                            receptionNavigation.current = true;
+                            onSelectReception(row);
+                        }}
+                        onFallbackFocusLost={() =>
+                            overviewHeading.current?.focus({ preventScroll: true })
+                        }
+                    />
+                )}
+                {active.kind === "fixture" && (
                     <ReceptionPacketOverview
                         key={active.row.id}
                         overview={getPacketOverview(active.row)}
                         onSelectReception={(row) => {
                             receptionNavigation.current = true;
-                            onSelectReception(row);
+                            onSelectFixture(row);
                         }}
                     />
                 )}

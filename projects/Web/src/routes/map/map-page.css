@@ -64,6 +64,20 @@
     min-block-size: 0;
     block-size: auto;
 }
+.map-workspace .map-preview-stage:has(.map-overlap-content[data-open]) {
+    isolation: auto;
+}
+.map-workspace .map-preview-canvas {
+    isolation: isolate;
+}
+.map-workspace .map-overlap-content {
+    z-index: 4;
+}
+.map-workspace .map-overlap-close {
+    inset-inline-end: 3.75rem;
+    border: 1px solid var(--map-grid);
+    background: var(--map-ground);
+}
 .map-workspace .map-preview-map-meta {
     justify-content: start;
     min-block-size: 1.5rem;

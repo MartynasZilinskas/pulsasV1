@@ -21,6 +21,9 @@ export type TrafficList = {
     historyReady?: boolean;
     hasMore: boolean;
     isLoadingMore: boolean;
+    isLoading?: boolean;
+    error?: string;
+    retry?: () => void;
     loadMore: () => void;
     statusLabels?: Partial<Record<PacketTableStatusRow["status"], string>>;
 };
@@ -55,6 +58,9 @@ export function PacketTrafficReceptions({
         historyReady: traffic.historyReady,
         hasMore: traffic.hasMore,
         isLoadingMore: traffic.isLoadingMore,
+        isLoading: traffic.isLoading,
+        error: traffic.error,
+        retry: traffic.retry,
         loadMore: traffic.loadMore,
         selectedId,
         onActivate,

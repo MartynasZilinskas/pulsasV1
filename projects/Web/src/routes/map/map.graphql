@@ -4,3 +4,9 @@ query InitialMapCenter {
         longitude
     }
 }
+
+query MapNodeDetails($id: ID!) {
+    meshNodeById(id: $id) {
+        ...RegistryNode
+    }
+}

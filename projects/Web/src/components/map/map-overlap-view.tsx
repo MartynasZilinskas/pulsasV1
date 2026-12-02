@@ -9,7 +9,7 @@ import {
     PopoverTrigger,
 } from "@ui-sdk/react/popover";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@ui-sdk/react/tooltip";
-import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 import type { Map as MapLibre } from "maplibre-gl";
 import { NodeRoleIcon, nodeRoles } from "../nodes/node-role";
 import type { MapPreviewScene } from "./map-preview";
@@ -22,6 +22,7 @@ type Props = {
     selectedId: string | null;
     expanded: string | null;
     onExpandedChange: (id: string | null) => void;
+    onStackActivate: () => void;
     openRef: RefObject<((id: string) => void) | null>;
     theme: "light" | "dark";
     onPick: (id: string) => void;
@@ -34,6 +35,7 @@ export function MapOverlap({
     selectedId,
     expanded,
     onExpandedChange,
+    onStackActivate,
     openRef,
     theme,
     onPick,
@@ -43,7 +45,22 @@ export function MapOverlap({
     const [spread, setSpread] = useState(1);
     const group = groups.find((group) => group.id === expanded);
     const { clientWidth: width, clientHeight: height } = map.getCanvas();
-    const fan = group ? overlapFan(group, width, height) : null;
+    const fan = useMemo(
+        () => (group ? overlapFan(group, width, height) : null),
+        [group, width, height],
+    );
+    const groupMarkers = useMemo(() => {
+        const byId = new Map<string, MapPreviewScene["markers"][number][]>();
+        if (!group) return byId;
+        const ids = new Set(group.nodes.map(({ id }) => id));
+        for (const marker of markers) {
+            if (!ids.has(marker.id)) continue;
+            const appearances = byId.get(marker.id);
+            if (appearances) appearances.push(marker);
+            else byId.set(marker.id, [marker]);
+        }
+        return byId;
+    }, [group, markers]);
     useLayoutEffect(() => {
         if (!expanded) return;
         const motion = matchMedia("(prefers-reduced-motion: reduce)");
@@ -125,7 +142,7 @@ export function MapOverlap({
         onPick(id);
     };
     const choice = (id: string, compact: boolean) => {
-        const appearances = markers.filter((marker) => marker.id === id);
+        const appearances = groupMarkers.get(id) ?? [];
         const marker = appearances[0];
         if (!marker) return null;
         const role = marker.role ?? "NONE";
@@ -222,7 +239,10 @@ export function MapOverlap({
                                 visibility: expanded === group.id ? "hidden" : undefined,
                             }}
                             aria-label={`Choose ${group.nodes.length} overlapping nodes`}
-                            onClick={() => onExpandedChange(group.id)}
+                            onClick={() => {
+                                onStackActivate();
+                                onExpandedChange(group.id);
+                            }}
                         >
                             <span aria-hidden="true">
                                 {selected ? `+${group.nodes.length - 1}` : group.nodes.length}

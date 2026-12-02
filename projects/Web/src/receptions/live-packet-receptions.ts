@@ -1,14 +1,14 @@
 import { print } from "graphql";
 import type { Client } from "graphql-ws";
 import { createStore } from "zustand/vanilla";
-import type { PacketTableStatusRow } from "../../components/packets/packet-table";
+import type { PacketTableStatusRow } from "../components/packets/packet-table";
 import {
     LivePacketReceptionsDocument,
     type LivePacketReceptionsSubscription,
     type LiveReceptionFragment,
-} from "../../generated/graphql.ts";
-import { liveActivityStore } from "../../live-activity.ts";
-import { liveReceptions, retainLiveReception } from "../../receptions/live-receptions.ts";
+} from "../generated/graphql.ts";
+import { liveActivityStore } from "../live-activity.ts";
+import { liveReceptions, retainLiveReception } from "./live-receptions.ts";
 import { receptionRow, type PacketReception } from "./packet-data.ts";
 
 const query = print(LivePacketReceptionsDocument);
