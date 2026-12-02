@@ -18,7 +18,8 @@ namespace Pulsas.PacketProcessing.Core.Paths;
 
 public class ReceptionReadManager(IDbContextFactory<TrackingDbContext> dbFactory)
     : IReceptionReadManager,
-        IReceptionBrowserManager
+        IReceptionBrowserManager,
+        IReceptionLiveReadManager
 {
     private const int MaximumAssessmentBytes = 4 * 1024 * 1024;
     private static readonly JsonSerializerOptions AssessmentReadOptions = new()
@@ -113,14 +114,7 @@ public class ReceptionReadManager(IDbContextFactory<TrackingDbContext> dbFactory
     )
     {
         await using var db = await dbFactory.CreateDbContextAsync(cancellationToken);
-        var query = ReceptionPredicates.Apply(
-            db.MeshPacketReceptions.AsNoTracking(),
-            filter.ObserverIds,
-            filter.RegionCodes,
-            filter.PacketTypes,
-            filter.ArrivedFrom,
-            filter.ArrivedTo
-        );
+        var query = ApplyFilter(db.MeshPacketReceptions.AsNoTracking(), filter);
         if (after is not null)
         {
             query = query.Where(row =>
@@ -140,6 +134,34 @@ public class ReceptionReadManager(IDbContextFactory<TrackingDbContext> dbFactory
                 .ToArrayAsync(cancellationToken),
         ];
     }
+
+    public async Task<ReadReceptionResult?> ReadMatchingReceptionAsync(
+        Guid id,
+        ReceptionFilter filter,
+        CancellationToken cancellationToken
+    )
+    {
+        await using var db = await dbFactory.CreateDbContextAsync(cancellationToken);
+        return await ApplyFilter(
+                db.MeshPacketReceptions.AsNoTracking().Where(row => row.Id == id),
+                filter
+            )
+            .Select(Reception)
+            .SingleOrDefaultAsync(cancellationToken);
+    }
+
+    private static IQueryable<MeshPacketReception> ApplyFilter(
+        IQueryable<MeshPacketReception> rows,
+        ReceptionFilter filter
+    ) =>
+        ReceptionPredicates.Apply(
+            rows,
+            filter.ObserverIds,
+            filter.RegionCodes,
+            filter.PacketTypes,
+            filter.ArrivedFrom,
+            filter.ArrivedTo
+        );
 
     public async Task<ImmutableArray<ObserverRow>> ReadObserversAsync(
         string? name,

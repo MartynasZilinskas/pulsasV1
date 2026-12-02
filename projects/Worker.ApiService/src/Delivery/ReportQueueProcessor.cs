@@ -12,6 +12,7 @@ using Pulsas.PacketProcessing.Contracts.Paths;
 using Pulsas.PacketProcessing.Contracts.Reports;
 using Pulsas.PacketProcessing.Core.Interpretation;
 using Pulsas.Persistence;
+using static Pulsas.PacketProcessing.Contracts.Chat.IGroupTextManager;
 using static Pulsas.PacketProcessing.Contracts.Ingestion.IReportIngestionManager;
 using static Pulsas.PacketProcessing.Contracts.Nodes.IAdvertNodeManager;
 using static Pulsas.Worker.ApiService.Delivery.IReportReceiver;
@@ -35,7 +36,8 @@ public class ReportQueueProcessor(
         WorkIssue.ConcurrentWrite,
         WorkIssue.RetryableFailure,
         WorkIssue.TerminalFailure,
-        WorkIssue.CompletedAdvertRejection
+        WorkIssue.CompletedAdvertRejection,
+        WorkIssue.CompletedReception
     )
     {
         public record ConcurrentWrite;
@@ -44,7 +46,13 @@ public class ReportQueueProcessor(
 
         public record TerminalFailure(string Reason);
 
-        public record CompletedAdvertRejection(string Reason);
+        public record CompletedAdvertRejection(Guid ReceptionId, string Reason);
+
+        public record CompletedReception(
+            Guid ReceptionId,
+            Guid? NodeId,
+            AddedPublicMessage? Message
+        );
     }
 
     public async Task<bool> ProcessNextAsync(string queueName, CancellationToken cancellationToken)
@@ -155,6 +163,42 @@ public class ReportQueueProcessor(
             await history.ArchiveAsync(queueName, message.MsgId, cancellationToken);
         }
 
+        switch (issue)
+        {
+            case IngestReportResult.Captured capture:
+                await capture.Content.Match(
+                    none: () => PublishReceptionAsync(capture.ReceptionId, cancellationToken),
+                    some: _ => Task.CompletedTask
+                );
+                break;
+            case WorkIssue.CompletedAdvertRejection rejection:
+                await PublishReceptionAsync(rejection.ReceptionId, cancellationToken);
+                break;
+            case WorkIssue.CompletedReception completed:
+                await PublishReceptionAsync(completed.ReceptionId, cancellationToken);
+                if (completed.NodeId is { } nodeId)
+                {
+                    await LiveNotifications.PublishAsync(
+                        database,
+                        completed.ReceptionId,
+                        LiveNotifications.NodeChanged,
+                        nodeId.ToString("D"),
+                        cancellationToken
+                    );
+                }
+                if (completed.Message is { } added)
+                {
+                    await LiveNotifications.PublishAsync(
+                        database,
+                        completed.ReceptionId,
+                        LiveNotifications.ChannelMessageAdded,
+                        $"{added.ChannelId:D}:{added.MessageId:D}",
+                        cancellationToken
+                    );
+                }
+                break;
+        }
+
         cancellationToken.ThrowIfCancellationRequested();
         await transaction.CommitAsync(cancellationToken);
         if (rejectionReason is not null)
@@ -206,6 +250,15 @@ public class ReportQueueProcessor(
             database.ChangeTracker.Clear();
         }
     }
+
+    private Task PublishReceptionAsync(Guid id, CancellationToken cancellationToken) =>
+        LiveNotifications.PublishAsync(
+            database,
+            id,
+            LiveNotifications.ReceptionProcessed,
+            id.ToString("D"),
+            cancellationToken
+        );
 
     private async Task<WorkIssue?> IngestAsync(string envelope, CancellationToken cancellationToken)
     {
@@ -315,27 +368,59 @@ public class ReportQueueProcessor(
         payloads.Interpret(content, cancellationToken);
         if (content.AdvertRejection is { } reason)
         {
-            return new WorkIssue(new WorkIssue.CompletedAdvertRejection(reason));
+            return new WorkIssue(new WorkIssue.CompletedAdvertRejection(work.ReceptionId, reason));
         }
         if (wasPending)
         {
             await database.SaveChangesAsync(cancellationToken);
         }
-        if (content.PayloadVersion != MeshCorePacket.SupportedPayloadVersion)
+        Guid? changedNode = null;
+        AddedPublicMessage? addedMessage = null;
+        if (content.PayloadVersion == MeshCorePacket.SupportedPayloadVersion)
         {
-            // Opaque/future content is preserved; no unsupported domain effect is invented.
-            return await AssessPathAsync(work.ReceptionId, cancellationToken);
+            WorkIssue? failure = null;
+            switch (packet.Type)
+            {
+                case PacketType.GroupText:
+                    (
+                        await groupText.ProcessGroupTextAsync(
+                            new(work.ReceptionId),
+                            cancellationToken
+                        )
+                    ).Switch(
+                        left: error =>
+                            failure = new WorkIssue(
+                                new WorkIssue.TerminalFailure(error.ToString())
+                            ),
+                        right: message =>
+                            message.Switch(none: () => { }, some: value => addedMessage = value)
+                    );
+                    break;
+                case PacketType.Advert:
+                    (
+                        await nodes.ProcessStoredAdvertAsync(work.ReceptionId, cancellationToken)
+                    ).Switch(
+                        left: error =>
+                            failure =
+                                error == ProcessAdvertError.ConcurrentNodeCreation
+                                    ? new WorkIssue(new WorkIssue.ConcurrentWrite())
+                                    : new WorkIssue(
+                                        new WorkIssue.TerminalFailure(error.ToString())
+                                    ),
+                        right: node =>
+                            node.Switch(none: () => { }, some: value => changedNode = value)
+                    );
+                    break;
+            }
+            if (failure is not null)
+            {
+                return failure;
+            }
         }
-        var failure = packet.Type switch
-        {
-            PacketType.GroupText => await ProcessGroupTextAsync(
-                work.ReceptionId,
-                cancellationToken
-            ),
-            PacketType.Advert => await ProcessAdvertAsync(work.ReceptionId, cancellationToken),
-            _ => null,
-        };
-        return failure ?? await AssessPathAsync(work.ReceptionId, cancellationToken);
+        return await AssessPathAsync(work.ReceptionId, cancellationToken)
+            ?? new WorkIssue(
+                new WorkIssue.CompletedReception(work.ReceptionId, changedNode, addedMessage)
+            );
     }
 
     private async Task<WorkIssue?> AssessPathAsync(
@@ -358,29 +443,6 @@ public class ReportQueueProcessor(
                         "Uninitialized path assessment error."
                     ),
                 },
-            right: _ => null
-        );
-
-    private async Task<WorkIssue?> ProcessGroupTextAsync(
-        Guid receptionId,
-        CancellationToken cancellationToken
-    ) =>
-        (
-            await groupText.ProcessGroupTextAsync(new(receptionId), cancellationToken)
-        ).Match<WorkIssue?>(
-            left: error => new WorkIssue(new WorkIssue.TerminalFailure(error.ToString())),
-            right: _ => null
-        );
-
-    private async Task<WorkIssue?> ProcessAdvertAsync(
-        Guid receptionId,
-        CancellationToken cancellationToken
-    ) =>
-        (await nodes.ProcessStoredAdvertAsync(receptionId, cancellationToken)).Match<WorkIssue?>(
-            left: error =>
-                error == ProcessAdvertError.ConcurrentNodeCreation
-                    ? new WorkIssue(new WorkIssue.ConcurrentWrite())
-                    : new WorkIssue(new WorkIssue.TerminalFailure(error.ToString())),
             right: _ => null
         );
 

@@ -5,20 +5,20 @@ and hands off content work. The asynchronous Worker interprets payloads, includi
 shallow and opaque types, and reuses committed results for identical encoded content.
 Core owns packet interpretation, ingestion, ADVERT node projection, chat projection,
 channel reconciliation, and path-assessment policy. Worker durably queues reports
-and invokes those operations inside its delivery and startup transactions. Domain
-subscriptions are not wired yet.
+and invokes those operations inside its delivery and startup transactions.
 
 | Project | Responsibility |
 | --- | --- |
 | Contracts | Shared data and operation interfaces |
-| Core | Packet processing operations and reception, packet/payload, and traffic reads |
+| Core | Packet processing operations and reads for receptions, packets and payloads, traffic, chat, and the node registry |
 | [Persistence](../Persistence/) | EF Core context, storage models, mappings, and migrations |
-| GraphQL | Queries over stored results; no packet or payload wire decoding |
+| GraphQL | Queries and live subscriptions over stored results; no packet or payload wire decoding |
 
 Worker owns MQTT input, configuration loading, queue ordering, transactions,
 retries, and archival. It passes the same validated channel snapshot to both chat
 managers and commits catalogue reconciliation before starting queue consumers.
-Gateway hosts GraphQL. Notifications for affected packets are not implemented yet.
+Gateway hosts GraphQL. The Worker publishes committed reception, channel-message,
+and node identifiers to PostgreSQL for Gateway subscriptions.
 
 The content queue groups work by payload type, version and digest. Content facts,
 derived writes and archival commit together. Malformed or invalid ADVERT payloads

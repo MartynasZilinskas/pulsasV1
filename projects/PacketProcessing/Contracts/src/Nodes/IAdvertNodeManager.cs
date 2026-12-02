@@ -20,7 +20,7 @@ public interface IAdvertNodeManager
         CancellationToken cancellationToken
     );
 
-    Task<Either<ProcessAdvertError, Unit>> ProcessStoredAdvertAsync(
+    Task<Either<ProcessAdvertError, Option<Guid>>> ProcessStoredAdvertAsync(
         Guid receptionId,
         CancellationToken cancellationToken
     );

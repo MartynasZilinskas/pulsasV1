@@ -47,6 +47,7 @@ public class TrackingDbContext(DbContextOptions<TrackingDbContext> options) : Db
     protected override void OnModelCreating(ModelBuilder model)
     {
         base.OnModelCreating(model);
+        LiveNotifications.Configure(model);
         model.HasDbFunction(() => ArrivalBuckets.Bin(default, default, NodaConstants.UnixEpoch));
         model
             .HasDbFunction(() => AssessmentSnapshotText.FromJsonb(string.Empty))

@@ -1,14 +1,17 @@
 using System.Net;
 using ChilliCream.Nitro.App;
 using HotChocolate.AspNetCore;
+using Microsoft.AspNetCore.Http.Features;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Net.Http.Headers;
 using NodaTime;
 using Npgsql;
 using Pulsas.PacketProcessing.Contracts.Chat;
+using Pulsas.PacketProcessing.Contracts.Nodes;
 using Pulsas.PacketProcessing.Contracts.Paths;
 using Pulsas.PacketProcessing.Core.Chat;
+using Pulsas.PacketProcessing.Core.Nodes;
 using Pulsas.PacketProcessing.Core.Paths;
 using Pulsas.PacketProcessing.GraphQL;
 using Pulsas.Persistence;
@@ -19,6 +22,7 @@ namespace Pulsas.Gateway.ApiService;
 public static class GatewayApplication
 {
     private const int MaximumRequestBytes = 16 * 1024;
+    private const string SocketPath = "/graphql/ws";
 
     public static WebApplication Build(
         WebApplicationOptions options,
@@ -57,6 +61,27 @@ public static class GatewayApplication
             builder.Services.TryAddSingleton<IReceptionBrowserManager>(services =>
                 services.GetRequiredService<ReceptionReadManager>()
             );
+            builder.Services.TryAddSingleton<IReceptionLiveReadManager>(services =>
+                services.GetRequiredService<ReceptionReadManager>()
+            );
+            builder.Services.TryAddSingleton<INodeRegistryReadManager, NodeRegistryReadManager>();
+            builder.Services.AddSingleton(services => new PostgresSubscriptionListener(
+                new NpgsqlConnectionStringBuilder(connection.ConnectionString)
+                {
+                    Pooling = false,
+                    Enlist = false,
+                    KeepAlive = 15,
+                    Timeout = 2,
+                    ApplicationName = "pulsas-v1-live-listener",
+                }.ConnectionString,
+                services.GetRequiredService<ILogger<PostgresSubscriptionListener>>()
+            ));
+            builder.Services.TryAddSingleton<ILiveSubscriptionSource>(services =>
+                services.GetRequiredService<PostgresSubscriptionListener>()
+            );
+            builder.Services.AddHostedService(services =>
+                services.GetRequiredService<PostgresSubscriptionListener>()
+            );
             builder.Services.TryAddSingleton<IClock>(SystemClock.Instance);
             builder.Services.TryAddSingleton<IMeshTrafficReadManager, MeshTrafficReadManager>();
             builder.Services.TryAddSingleton<
@@ -68,6 +93,9 @@ public static class GatewayApplication
             builder
                 .Services.AddGraphQLServer()
                 .AddReceptionBrowser()
+                .AddSubscriptionType<LiveSubscription>()
+                .AddHttpRequestInterceptor<QueryOnlyHttpInterceptor>()
+                .AddSocketSessionInterceptor<LiveSocketInterceptor>()
                 .ConfigureValidation(
                     (_, validator) =>
                         validator.AddRule((_, _) => new RootReadLimitRule(), (_, _) => true)
@@ -90,6 +118,8 @@ public static class GatewayApplication
         app.MapDefaultEndpoints();
         if (readsEnabled)
         {
+            var socketSlots = new SemaphoreSlim(16, 16);
+            app.UseWebSockets();
             app.Use(
                 async (context, next) =>
                 {
@@ -107,6 +137,46 @@ public static class GatewayApplication
                         if (!HasLocalOrigin(context.Request))
                         {
                             context.Response.StatusCode = StatusCodes.Status403Forbidden;
+                            return;
+                        }
+
+                        if (context.Request.Path == SocketPath)
+                        {
+                            if (
+                                !HttpMethods.IsGet(context.Request.Method)
+                                || context.Request.QueryString.HasValue
+                                || !context.WebSockets.IsWebSocketRequest
+                                || !context.WebSockets.WebSocketRequestedProtocols.Contains(
+                                    "graphql-transport-ws",
+                                    StringComparer.Ordinal
+                                )
+                                || context.WebSockets.WebSocketRequestedProtocols.Contains(
+                                    "graphql-ws",
+                                    StringComparer.Ordinal
+                                )
+                            )
+                            {
+                                context.Response.StatusCode = StatusCodes.Status400BadRequest;
+                                return;
+                            }
+                            if (!socketSlots.Wait(0))
+                            {
+                                context.Response.StatusCode =
+                                    StatusCodes.Status503ServiceUnavailable;
+                                return;
+                            }
+                            try
+                            {
+                                var feature = context.Features.Get<IHttpWebSocketFeature>()!;
+                                var bounded = new BoundedWebSocketFeature(feature);
+                                context.Features.Set<IHttpWebSocketFeature>(bounded);
+                                context.Features.Set(bounded);
+                                await next(context);
+                            }
+                            finally
+                            {
+                                socketSlots.Release();
+                            }
                             return;
                         }
 
@@ -136,6 +206,12 @@ public static class GatewayApplication
                     await next(context);
                 }
             );
+            app.MapGraphQLWebSocket(SocketPath)
+                .WithOptions(options =>
+                {
+                    options.ConnectionInitializationTimeout = TimeSpan.FromSeconds(3);
+                    options.MaxAllowedMessageSize = MaximumRequestBytes;
+                });
             app.MapGraphQLHttp("/graphql")
                 .WithOptions(options =>
                 {

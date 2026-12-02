@@ -152,10 +152,33 @@ To enable read-only reception lookup on a trusted local development instance:
 AppHost supplies the database connection and waits for migrations. For standalone
 development Gateway, set `Gateway__EnableReceptionReads=true` and supply a migrated
 `ConnectionStrings__pulsas` through the normal configuration path. The opt-in
-serves GraphQL reads only on loopback via JSON POST and rejects foreign host and
-browser origin headers. Use a loopback listener for standalone development; do
-not expose it via a reverse proxy. Outside Development, Gateway does not expose
-GraphQL or require a database connection.
+serves GraphQL HTTP queries only on loopback via JSON POST and rejects foreign
+host and browser origin headers. Use a loopback listener for standalone
+development; do not expose it via a reverse proxy. Outside Development, Gateway
+does not expose GraphQL or require a database connection.
+
+The same opt-in enables the native `graphql-transport-ws` endpoint at
+`/graphql/ws` for direct, trusted loopback clients. HTTP `/graphql` remains
+query-only. The Web app and its development proxy do not connect to this socket
+yet. The subscriptions are `meshPacketReceptionProcessed(filter:)`,
+`meshChannelMessageAdded(channelId:)`, and `meshNodeChanged`. Query the registry
+with `meshNodes(first:, after:)` (up to 100 nodes per page, no total cap), or
+look up a node with `meshNodeById(id:)`. A node without coordinates has a null
+`location`. Inactive and private channels are not streamed.
+
+Each Gateway admits up to 16 live sockets and three active subscriptions per
+socket. A fourth concurrent operation closes the socket. Each subscription
+buffers up to 32 notification IDs; a send that stalls for three seconds closes
+the connection.
+
+The Gateway needs one direct or session-pooled PostgreSQL connection per replica
+for `LISTEN`, separate from its bounded read pool. The Worker sends IDs in its
+existing delivery transaction; no new migration, queues, or deployment services
+are needed. Old Workers can continue processing during a rollout, but they will
+not publish notifications. Enable clients after both Workers and Gateways finish
+rolling. A terminated stream, including one ended by listener loss or an
+overfull subscriber buffer, should trigger a fresh query before resubscribing.
+There is no replay or guarantee of a gap-free query-to-stream handoff.
 
 Use `/graphql/ui` or POST the following operation to `/graphql` with a reception
 UUID (not a packet UUID) as the `id` variable:
@@ -219,7 +242,7 @@ variables with the old `IATA` scalar, change them to `String`, preserving any
 list and non-null modifiers (for example, `[IATA!]` becomes `[String!]`). Region
 codes must be nonempty; case and whitespace are preserved.
 
-Browser cursors are scoped to their collection and filters and expire on Gateway
+Reception browser cursors are scoped to their collection and filters and expire on Gateway
 restart. Restart pagination without a cursor after a restart. If a region code
 is too long to fit in a cursor, changing or deleting that region also invalidates
 its cursor. The histogram

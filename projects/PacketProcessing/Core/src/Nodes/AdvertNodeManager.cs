@@ -27,7 +27,7 @@ public class AdvertNodeManager(TrackingDbContext database, IClock clock) : IAdve
     {
         cancellationToken.ThrowIfCancellationRequested();
         // Interpretation records are constructible by callers; verify the signed bytes here.
-        return await AdvertCodec
+        var result = await AdvertCodec
             .ValidateSignature(input.Advert)
             .Select(_ =>
                 ReadAcceptedMetadata(
@@ -42,7 +42,9 @@ public class AdvertNodeManager(TrackingDbContext database, IClock clock) : IAdve
             .Match(
                 left: _ =>
                     Task.FromResult(
-                        Either<ProcessAdvertError, Unit>.Left(ProcessAdvertError.InvalidSignature)
+                        Either<ProcessAdvertError, Option<Guid>>.Left(
+                            ProcessAdvertError.InvalidSignature
+                        )
                     ),
                 right: metadata =>
                     PersistAsync(
@@ -52,9 +54,10 @@ public class AdvertNodeManager(TrackingDbContext database, IClock clock) : IAdve
                         cancellationToken
                     )
             );
+        return result.Select(_ => Unit.Value);
     }
 
-    public async Task<Either<ProcessAdvertError, Unit>> ProcessStoredAdvertAsync(
+    public async Task<Either<ProcessAdvertError, Option<Guid>>> ProcessStoredAdvertAsync(
         Guid receptionId,
         CancellationToken cancellationToken
     )
@@ -71,7 +74,9 @@ public class AdvertNodeManager(TrackingDbContext database, IClock clock) : IAdve
             .SingleOrDefaultAsync(cancellationToken);
         if (stored?.PayloadFacts is not { PublicKey: { } key, Advert: { } advert })
         {
-            return Either<ProcessAdvertError, Unit>.Left(ProcessAdvertError.MissingVerifiedAdvert);
+            return Either<ProcessAdvertError, Option<Guid>>.Left(
+                ProcessAdvertError.MissingVerifiedAdvert
+            );
         }
 
         var claims = advert.RoleCode is { } role
@@ -92,7 +97,7 @@ public class AdvertNodeManager(TrackingDbContext database, IClock clock) : IAdve
         );
     }
 
-    private async Task<Either<ProcessAdvertError, Unit>> PersistAsync(
+    private async Task<Either<ProcessAdvertError, Option<Guid>>> PersistAsync(
         byte[] key,
         uint timestamp,
         Option<Metadata> metadata,
@@ -100,16 +105,22 @@ public class AdvertNodeManager(TrackingDbContext database, IClock clock) : IAdve
     )
     {
         var now = clock.GetCurrentInstant();
-        if (await database.MeshNodes.AnyAsync(node => node.PublicKey == key, cancellationToken))
+        var existingId = await database
+            .MeshNodes.Where(node => node.PublicKey == key)
+            .Select(node => (Guid?)node.Id)
+            .SingleOrDefaultAsync(cancellationToken);
+        if (existingId is { } id)
         {
-            await UpdateMetadataAsync(key, metadata, timestamp, now, cancellationToken);
-            return Unit.Value;
+            return await metadata.Match(
+                none: () => Task.FromResult(Option<Guid>.None),
+                some: value => UpdateMetadataAsync(id, value, timestamp, now, cancellationToken)
+            );
         }
 
         return await CreateNodeAsync(key, metadata, timestamp, now, cancellationToken);
     }
 
-    private async Task<Either<ProcessAdvertError, Unit>> CreateNodeAsync(
+    private async Task<Either<ProcessAdvertError, Option<Guid>>> CreateNodeAsync(
         byte[] key,
         Option<Metadata> metadata,
         long timestamp,
@@ -139,14 +150,16 @@ public class AdvertNodeManager(TrackingDbContext database, IClock clock) : IAdve
         try
         {
             await database.SaveChangesAsync(cancellationToken);
-            return Unit.Value;
+            return Option.Some(node.Id);
         }
         catch (DbUpdateException exception)
             when (PostgresWriteErrors.PublicUniqueViolation(exception)
                     is ("node_information", "IX_node_information_PublicKey")
             )
         {
-            return Either<ProcessAdvertError, Unit>.Left(ProcessAdvertError.ConcurrentNodeCreation);
+            return Either<ProcessAdvertError, Option<Guid>>.Left(
+                ProcessAdvertError.ConcurrentNodeCreation
+            );
         }
     }
 
@@ -195,45 +208,64 @@ public class AdvertNodeManager(TrackingDbContext database, IClock clock) : IAdve
             },
         };
 
-    private Task UpdateMetadataAsync(
-        byte[] key,
-        Option<Metadata> metadata,
-        long timestamp,
-        Instant now,
-        CancellationToken cancellationToken
-    ) =>
-        metadata.Match(
-            none: () => Task.CompletedTask,
-            some: value => UpdateMetadataAsync(key, value, timestamp, now, cancellationToken)
-        );
-
-    private Task UpdateMetadataAsync(
-        byte[] key,
+    private async Task<Option<Guid>> UpdateMetadataAsync(
+        Guid id,
         Metadata metadata,
         long timestamp,
         Instant now,
         CancellationToken cancellationToken
-    ) =>
-        database
-            .MeshNodes.Where(node =>
-                node.PublicKey == key
-                && (
-                    node.AdvertMetadataTimestamp == null || node.AdvertMetadataTimestamp < timestamp
-                )
+    )
+    {
+        await using var transaction = database.Database.CurrentTransaction is null
+            ? await database.Database.BeginTransactionAsync(cancellationToken)
+            : null;
+        var identity = database.MeshNodes.Where(node => node.Id == id);
+        // Even identical metadata advances the watermark. The update holds the row lock
+        // until commit, so visible-change detection cannot race another advert.
+        var accepted = await identity
+            .Where(node =>
+                node.AdvertMetadataTimestamp == null || node.AdvertMetadataTimestamp < timestamp
             )
             .ExecuteUpdateAsync(
                 setters =>
                     setters
-                        .SetProperty(node => node.Name, node => metadata.Name ?? node.Name)
-                        .SetProperty(node => node.Role, metadata.Role)
-                        .SetProperty(
-                            node => node.Location,
-                            node => metadata.UpdatesLocation ? metadata.Location : node.Location
-                        )
                         .SetProperty(node => node.ModifiedAt, now)
                         .SetProperty(node => node.AdvertMetadataTimestamp, timestamp),
                 cancellationToken
             );
+        var changed = Option<Guid>.None;
+        if (accepted != 0)
+        {
+            var location = metadata.Location;
+            var visibleChanges = await identity
+                .Where(node =>
+                    (metadata.Name != null && node.Name != metadata.Name)
+                    || node.Role != metadata.Role
+                    || (metadata.UpdatesLocation && node.Location != location)
+                )
+                .ExecuteUpdateAsync(
+                    setters =>
+                        setters
+                            .SetProperty(node => node.Name, node => metadata.Name ?? node.Name)
+                            .SetProperty(node => node.Role, metadata.Role)
+                            .SetProperty(
+                                node => node.Location,
+                                node => metadata.UpdatesLocation ? metadata.Location : node.Location
+                            ),
+                    cancellationToken
+                );
+
+            if (visibleChanges != 0)
+            {
+                changed = Option.Some(id);
+            }
+        }
+        if (transaction is not null)
+        {
+            await transaction.CommitAsync(cancellationToken);
+        }
+        return changed;
+    }
 
     private record Metadata(string? Name, NodeRole Role, bool UpdatesLocation, Point? Location);
 }

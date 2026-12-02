@@ -44,7 +44,7 @@ public class AdvertIntegrationTests
         IClock clock
     ) : IAdvertNodeManager
     {
-        public async Task<Either<ProcessAdvertError, Unit>> ProcessStoredAdvertAsync(
+        public async Task<Either<ProcessAdvertError, Option<Guid>>> ProcessStoredAdvertAsync(
             Guid receptionId,
             CancellationToken cancellationToken
         )

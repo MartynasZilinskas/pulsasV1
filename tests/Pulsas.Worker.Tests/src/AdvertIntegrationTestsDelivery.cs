@@ -241,7 +241,7 @@ public partial class AdvertIntegrationTestsDelivery : IAsyncLifetime
             CancellationToken cancellationToken
         ) => inner.ProcessAdvertAsync(input, cancellationToken);
 
-        public async Task<Either<ProcessAdvertError, Unit>> ProcessStoredAdvertAsync(
+        public async Task<Either<ProcessAdvertError, Option<Guid>>> ProcessStoredAdvertAsync(
             Guid receptionId,
             CancellationToken cancellationToken
         )
@@ -262,7 +262,7 @@ public partial class AdvertIntegrationTestsDelivery : IAsyncLifetime
             CancellationToken cancellationToken
         ) => inner.ProcessAdvertAsync(input, cancellationToken);
 
-        public async Task<Either<ProcessAdvertError, Unit>> ProcessStoredAdvertAsync(
+        public async Task<Either<ProcessAdvertError, Option<Guid>>> ProcessStoredAdvertAsync(
             Guid receptionId,
             CancellationToken cancellationToken
         )

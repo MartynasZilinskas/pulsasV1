@@ -1,5 +1,6 @@
 <Project Sdk="Microsoft.NET.Sdk.Web">
   <ItemGroup>
+    <InternalsVisibleTo Include="Pulsas.Worker.Tests" />
     <PackageReference Include="HotChocolate.AspNetCore" />
     <ProjectReference Include="../PacketProcessing/Core/Pulsas.PacketProcessing.Core.csproj" />
     <ProjectReference Include="../PacketProcessing/GraphQL/Pulsas.PacketProcessing.GraphQL.csproj" />

@@ -1,4 +1,3 @@
-using Funcky;
 using Funcky.Monads;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
@@ -185,10 +184,9 @@ public partial class AdvertIntegrationTestsDelivery
 
     private class FailingGroupTextAfterWrite(IGroupTextManager inner) : IGroupTextManager
     {
-        public async Task<Either<ProcessGroupTextError, Unit>> ProcessGroupTextAsync(
-            ProcessGroupTextInput input,
-            CancellationToken cancellationToken
-        )
+        public async Task<
+            Either<ProcessGroupTextError, Option<AddedPublicMessage>>
+        > ProcessGroupTextAsync(ProcessGroupTextInput input, CancellationToken cancellationToken)
         {
             await inner.ProcessGroupTextAsync(input, cancellationToken);
             throw new InvalidOperationException("Synthetic failure after chat projection writes.");

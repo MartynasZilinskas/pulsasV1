@@ -2,7 +2,6 @@ using System.Collections.Immutable;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
-using Funcky;
 using Funcky.Monads;
 using Microsoft.EntityFrameworkCore;
 using NodaTime;
@@ -24,10 +23,9 @@ public class GroupTextManager(
 {
     private readonly string? matchingRevision = MatchRevision(channels, explicitKeyRevision);
 
-    public async Task<Either<ProcessGroupTextError, Unit>> ProcessGroupTextAsync(
-        ProcessGroupTextInput input,
-        CancellationToken cancellationToken
-    )
+    public async Task<
+        Either<ProcessGroupTextError, Option<AddedPublicMessage>>
+    > ProcessGroupTextAsync(ProcessGroupTextInput input, CancellationToken cancellationToken)
     {
         var reception = await database
             .MeshPacketReceptions.Include(item => item.Packet)
@@ -35,7 +33,7 @@ public class GroupTextManager(
             .SingleOrDefaultAsync(item => item.Id == input.ReceptionId, cancellationToken);
         if (reception?.Packet is not { } packet)
         {
-            return Either<ProcessGroupTextError, Unit>.Left(
+            return Either<ProcessGroupTextError, Option<AddedPublicMessage>>.Left(
                 ProcessGroupTextError.ReceptionPacketNotFound
             );
         }
@@ -44,20 +42,20 @@ public class GroupTextManager(
             || packet.Content.PayloadVersion != MeshCorePacket.SupportedPayloadVersion
         )
         {
-            return Unit.Value;
+            return Option<AddedPublicMessage>.None;
         }
         // A successful match belongs to this exact encoding and its original channel.
         // A miss has no association to retain and may be reconsidered on a new handoff.
         if (packet.Content.ChatMessageId is not null)
         {
-            return Unit.Value;
+            return Option<AddedPublicMessage>.None;
         }
         if (
             matchingRevision is not null
             && packet.Content.GroupTextNoMatchRevision == matchingRevision
         )
         {
-            return Unit.Value;
+            return Option<AddedPublicMessage>.None;
         }
 
         var decoded = new List<(ConfiguredChannel Channel, GroupTextMessage Message)>();
@@ -76,7 +74,7 @@ public class GroupTextManager(
                 packet.Content.GroupTextNoMatchRevision = matchingRevision;
                 await database.SaveChangesAsync(cancellationToken);
             }
-            return Unit.Value;
+            return Option<AddedPublicMessage>.None;
         }
 
         var (configured, text) = decoded[0];
@@ -102,19 +100,24 @@ public class GroupTextManager(
             || channelRow.Name != configured.Name
         )
         {
-            return Either<ProcessGroupTextError, Unit>.Left(ProcessGroupTextError.MissingChannel);
+            return Either<ProcessGroupTextError, Option<AddedPublicMessage>>.Left(
+                ProcessGroupTextError.MissingChannel
+            );
         }
 
-        packet.Content.ChatMessage = new ChatMessage
+        var message = new ChatMessage
         {
             Id = GuidV7.Create(clock),
             Channel = channelRow,
             Text = text.Text,
             SentAt = Instant.FromUnixTimeSeconds(text.Timestamp),
         };
+        packet.Content.ChatMessage = message;
         packet.Content.GroupTextNoMatchRevision = null;
         await database.SaveChangesAsync(cancellationToken);
-        return Unit.Value;
+        return channelRow.Public
+            ? Option.Some(new AddedPublicMessage(channelRow.Id, message.Id))
+            : Option<AddedPublicMessage>.None;
     }
 
     private static string? MatchRevision(

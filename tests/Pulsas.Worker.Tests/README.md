@@ -37,6 +37,16 @@ completion and verify archive ordering when workers finish out of start order.
 The broker-backed Worker executable test below separately checks MQTT transport
 and hosted delivery.
 
+Run the `Live_` tests against the same disposable PostgreSQL container to verify
+the Worker → PostgreSQL → native Gateway WebSocket path and registry pagination.
+The stalled-send test injects a blocked write below the Gateway's socket adapter
+and verifies that the deadline aborts the connection and releases subscriptions.
+
+```sh
+PULSAS_PGMQ_TEST_PORT=<disposable-database-port> mise exec -- dotnet test tests/Pulsas.Worker.Tests \
+  --filter 'FullyQualifiedName~PathAssessmentIntegrationTests.Live_'
+```
+
 The `Mesh_traffic_` Gateway tests cover the summary, trend, and distributions.
 The summary fixture checks that two observers hearing the same frame in different
 hours contribute to both trend buckets but count as one wire packet in the window
