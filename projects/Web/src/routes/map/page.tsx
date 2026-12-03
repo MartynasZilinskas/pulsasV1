@@ -20,17 +20,17 @@ import { nodeRoles, type NodeRole } from "../../components/nodes/node-role";
 import type { PacketTableRow } from "../../components/packets/packet-table";
 import { nodeRegistryStore } from "../../nodes/node-registry";
 import { useInvestigationSearch } from "../../receptions/investigation-search";
+import { useReceptionTraffic } from "../../receptions/use-reception-traffic";
 import { MapActivePanel, type ActiveMapContext, type LocatedMapAnchor } from "./map-active-panel";
 import { mapCoordinates, useInitialMapCenter, useMapNodeDetails } from "./map-data";
 import { PacketTrafficReceptions } from "../packets/packet-traffic-receptions";
-import { usePacketTrafficDemo } from "../packets/use-packet-traffic-demo";
 import "./map-page.css";
 
 const compactPackets = "(width < 64rem)";
 const fallbackCenter = [23.9036, 54.8985] as const;
 const visibleContext = { kind: "visible" } as const;
 const noPaths: MapPreviewScene["paths"] = [];
-type LocalMapContext = Extract<ActiveMapContext, { kind: "visible" | "cluster" | "fixture" }>;
+type LocalMapContext = Extract<ActiveMapContext, { kind: "visible" | "cluster" }>;
 
 function subscribeToPacketWidth(notify: () => void) {
     const query = matchMedia(compactPackets);
@@ -39,7 +39,8 @@ function subscribeToPacketWidth(notify: () => void) {
 }
 
 export default function MapPage() {
-    const traffic = usePacketTrafficDemo();
+    const traffic = useReceptionTraffic();
+    const hasReceptions = traffic.loadedReceptions > 0;
     const { search, updateSearch } = useInvestigationSearch();
     const nodes = useStore(nodeRegistryStore, (state) => state.nodesById);
     const registryComplete = useStore(
@@ -249,7 +250,7 @@ export default function MapPage() {
         if (row) observer.observe(row);
         measure();
         return () => observer.disconnect();
-    }, [packetsOpen]);
+    }, [packetsOpen, hasReceptions]);
 
     useLayoutEffect(() => {
         const view = mapView.current;
@@ -303,18 +304,13 @@ export default function MapPage() {
             updateSearch((current) => ({ ...current, node: undefined, reception: undefined }));
     }
 
-    function selectReception(row: PacketTableRow) {
+    function selectReception(row: PacketTableRow, replace = false) {
         cancelClusterPick();
         setLocalContext(visibleContext);
         if (reception !== row.id)
-            updateSearch((current) => ({ ...current, reception: row.id, node: undefined }));
-        changeNodesOpen(true);
-        overlapOrigin.current = null;
-    }
-
-    function selectFixture(row: PacketTableRow) {
-        cancelClusterPick();
-        setLocalContext({ kind: "fixture", row });
+            updateSearch((current) => ({ ...current, reception: row.id, node: undefined }), {
+                replace,
+            });
         changeNodesOpen(true);
         overlapOrigin.current = null;
     }
@@ -424,10 +420,8 @@ export default function MapPage() {
                                 headerRef={measureNodesHeader}
                                 onSelectNode={select}
                                 onSelectReception={selectReception}
-                                onSelectFixture={selectFixture}
                                 onOpenFinder={cancelClusterPick}
                                 onClear={clearSelection}
-                                onDismissFixture={dismissLocalContext}
                                 onExitCluster={exitOverlap}
                             />
                         </CollapsiblePanel>
@@ -479,7 +473,7 @@ export default function MapPage() {
                         <div className="map-workspace-packet-context">
                             <h2>Incoming packets</h2>
                             <p>
-                                Fixture receptions · not map-filtered
+                                Receptions · not map-filtered
                                 <span className="ks-visually-hidden">
                                     {" "}
                                     · Receptions are not filtered by map position.
@@ -496,14 +490,11 @@ export default function MapPage() {
                         <PacketTrafficReceptions
                             traffic={traffic}
                             compact={compact}
-                            onActivate={selectFixture}
-                            selectedId={
-                                currentActive.kind === "fixture" ? currentActive.row.id : undefined
-                            }
-                            onNavigate={
-                                currentActive.kind === "fixture" ? selectFixture : undefined
-                            }
+                            onActivate={selectReception}
+                            selectedId={reception}
+                            onNavigate={reception ? (row) => selectReception(row, true) : undefined}
                             selectionControls="map-active-panel"
+                            preserveScroll
                         />
                     </div>
                 </ResizablePanel>

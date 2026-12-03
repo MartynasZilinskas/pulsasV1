@@ -236,21 +236,20 @@ function deferred() {
 }
 
 test(
-    "perspectives share loaded pages, continuation, URL criteria, and the same live operation",
+    "Map continues Packets history, receives live rows, and returns an off-list selection without restarting",
     { timeout: 35_000 },
     async (t) => {
         const pages = Array.from({ length: 3 }, (_, page) =>
             Array.from({ length: 32 }, (_, i) => reception(uuid(10 + page * 32 + i))),
         );
-        const { page, navigate, history, packetOperations, nodeOperations } = await open(
-            t,
-            ({ after }) =>
+        const { page, navigate, history, details, requestNames, packetOperations, nodeOperations } =
+            await open(t, ({ after }) =>
                 after === "second"
                     ? connection(pages[2])
                     : after === "first"
                       ? connection(pages[1], "second")
                       : connection(pages[0], "first"),
-        );
+            );
         await page.goto(
             url("packets", {
                 observerIds: [otherObserver.toUpperCase(), observerId, observerId],
@@ -267,17 +266,89 @@ test(
         await nextPage(page);
         await count(page, 64);
         assert.equal(packetOperations().length, 1);
+        const operation = packetOperations()[0];
+        const catalogs = requestNames().filter((name) => name === "PacketFilterOptions").length;
         await navigate("Map");
         assert.deepEqual(new URL(page.url()).searchParams, expected);
-        assert.equal(packetOperations()[0].completed, undefined);
-        await page.goBack();
-        await count(page, 64);
-        await page.goForward();
-        await page.getByRole("heading", { name: "Map", exact: true, level: 1 }).waitFor();
-        await navigate("Packets");
-        await count(page, 64);
+        const dock = page.locator("[data-packet-table-scroll]");
+        await dock.locator(`[data-reception-id="${pages[0][0].id}"]`).waitFor();
+        const continued = waitForNext(page, "second");
         await nextPage(page);
-        await count(page, 96);
+        await continued;
+        await page.waitForFunction(
+            () =>
+                document
+                    .querySelector("[data-packet-table-scroll] table")
+                    ?.getAttribute("aria-rowcount") === "97",
+        );
+        await nextPage(page);
+        await dock.locator(`[data-reception-id="${pages[2].at(-1).id}"]`).waitFor();
+        assert.equal(
+            requestNames().filter((name) => name === "PacketFilterOptions").length,
+            catalogs,
+        );
+        assert.equal(await page.getByText(/fixture/i).count(), 0);
+
+        const live = reception(uuid(800));
+        const excluded = { ...reception(uuid(801)), region: { code: "VNO" } };
+        for (const reception of [live, excluded])
+            operation.socket.send(
+                JSON.stringify({
+                    type: "next",
+                    id: operation.id,
+                    payload: { data: { meshPacketReceptionProcessed: reception } },
+                }),
+            );
+        await dock.evaluate((scroller) => {
+            scroller.scrollTop = 0;
+        });
+        await dock.locator(`[data-reception-id="${live.id}"]`).waitFor();
+        await page.waitForFunction(async (id) => {
+            const { liveReceptions } = await import("/src/receptions/live-receptions.ts");
+            return liveReceptions.getState().receptions.some((row) => row.id === id);
+        }, excluded.id);
+        await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(resolve)));
+        assert.equal(await dock.getByRole("table").getAttribute("aria-rowcount"), "99");
+
+        const first = dock.locator(`[data-reception-id="${pages[0][0].id}"]`);
+        await first.click();
+        await page.waitForURL((url) => url.searchParams.get("reception") === pages[0][0].id);
+        await first.and(page.locator("[data-selected]")).waitFor();
+        await first.press("ArrowDown");
+        await page.waitForURL((url) => url.searchParams.get("reception") === pages[0][1].id);
+        await page.goBack();
+        await page.waitForURL((url) => !url.searchParams.has("reception"));
+        await page.goForward();
+        await page.waitForURL((url) => url.searchParams.get("reception") === pages[0][1].id);
+
+        const panel = page.getByRole("region", { name: "What's active", exact: true });
+        await panel.getByRole("button", { name: "Browse 2 hearings" }).click();
+        await panel.getByRole("button", { name: /Open hearing at.*DEEP002/ }).click();
+        await panel.locator(`[data-overview-reception="${otherHearing}"]`).waitFor();
+        assert.ok(details().includes(otherHearing));
+        assert.equal(new URL(page.url()).searchParams.get("reception"), otherHearing);
+        assert.equal(await dock.locator("[data-selected]").count(), 0);
+        assert.equal(
+            await page.getByRole("region", { name: "Reception details", exact: true }).count(),
+            0,
+        );
+        await page.getByRole("button", { name: "Hide nodes", exact: true }).click();
+        assert.equal(new URL(page.url()).searchParams.get("reception"), otherHearing);
+        await page.getByRole("button", { name: "Show nodes", exact: true }).click();
+        await panel.locator(`[data-overview-reception="${otherHearing}"]`).waitFor();
+
+        const selectedSearch = new URLSearchParams(new URL(page.url()).search);
+        await page.goBack();
+        await page.waitForURL((url) => url.searchParams.get("reception") === pages[0][1].id);
+        await page.goForward();
+        await panel.locator(`[data-overview-reception="${otherHearing}"]`).waitFor();
+        await navigate("Packets");
+        await count(page, 97);
+        assert.deepEqual(new URL(page.url()).searchParams, selectedSearch);
+        await page
+            .getByRole("region", { name: "Reception details", exact: true })
+            .getByText("DEEP002", { exact: true })
+            .waitFor();
         assert.deepEqual(
             history().map(({ after }) => after),
             [null, "first", "second"],
@@ -285,13 +356,15 @@ test(
         const [initial, ...continuation] = history();
         for (const request of continuation) assert.deepEqual(request.filter, initial.filter);
         assert.equal(packetOperations().length, 1);
+        assert.equal(packetOperations()[0], operation);
+        assert.equal(operation.completed, undefined);
         assert.equal(nodeOperations().length, 1);
         assert.equal(nodeOperations()[0].completed, undefined);
         await page.reload();
         await count(page, 32);
         assert.equal(history().at(-1).after, null);
         assert.ok(history().at(-1).filter.arrivedTo > initial.filter.arrivedTo);
-        assert.deepEqual(new URL(page.url()).searchParams, expected);
+        assert.deepEqual(new URL(page.url()).searchParams, selectedSearch);
         await navigate("Nodes");
         assert.equal(new URL(page.url()).search, "");
         const registry = nodeOperations().at(-1);
@@ -605,33 +678,86 @@ test("dismissed desktop deep-link details reopen without changing browser histor
     assert.equal(await page.evaluate(() => history.length), length);
 });
 
-test("Map fixture details and empty map clicks preserve the shared reception", async (t) => {
-    const { page, navigate } = await open(t);
+test("Map row selection, local dismissal, and empty map clicks preserve the shared reception", async (t) => {
+    const { page, navigate } = await open(t, () => connection([reception(otherHearing)]));
     await page.goto(url("map", { reception: selectedId }));
     const selected = page.locator(`[data-overview-reception="${selectedId}"]`);
     await selected.waitFor();
-    const href = page.url();
     const first = page
         .getByRole("table", { name: "Packet receptions" })
         .locator("tr[data-reception-id]")
         .first();
-    const fixtureId = await first.getAttribute("data-reception-id");
     await first.locator("td").first().click();
-    await page.locator(`[data-overview-reception="${fixtureId}"]`).waitFor();
-    assert.equal(page.url(), href);
+    const overview = page.locator(`[data-overview-reception="${otherHearing}"]`);
+    await overview.waitFor();
+    assert.equal(new URL(page.url()).searchParams.get("reception"), otherHearing);
+    const href = page.url();
     await page.locator(".maplibregl-canvas").click({ position: { x: 500, y: 120 } });
-    await selected.waitFor();
+    await overview.waitFor();
     assert.equal(page.url(), href);
-    await first.locator("td").first().click();
+    await page.getByRole("button", { name: "Hide nodes", exact: true }).click();
+    assert.equal(page.url(), href);
+    await page.getByRole("button", { name: "Show nodes", exact: true }).click();
+    await overview.waitFor();
     const panel = page.getByRole("region", { name: "What's active", exact: true });
-    await panel.getByRole("button", { name: /Clear selection|Close/ }).click();
-    await selected.waitFor();
+    await panel.getByRole("button", { name: "Clear selection", exact: true }).click();
+    await page.waitForURL((url) => !url.searchParams.has("reception"));
+    await page.goBack();
+    await overview.waitFor();
     assert.equal(page.url(), href);
     await navigate("Packets");
     await page
         .getByRole("region", { name: "Reception details", exact: true })
-        .getByText("DEEP001", { exact: true })
+        .getByText("DEEP002", { exact: true })
         .waitFor();
+});
+
+test("Map applies bounded URL criteria and retries its own continuation without filter catalogs or live reception", async (t) => {
+    let attempts = 0;
+    const rows = Array.from({ length: 32 }, (_, i) => reception(uuid(10 + i)));
+    const { page, history, requestNames, packetOperations } = await open(t, ({ after }) => {
+        if (after === "next")
+            return ++attempts === 1
+                ? { errors: [{ message: "Temporary failure" }] }
+                : connection([reception(uuid(101))]);
+        return connection(rows, "next");
+    });
+    await page.goto(
+        url("map", {
+            ...range,
+            observerIds: [observerId],
+            regionCodes: ["KUN"],
+            packetTypes: ["ADVERT"],
+        }),
+    );
+    await page.locator(`[data-reception-id="${rows[0].id}"]`).waitFor();
+    const initialRequests = history().length;
+    assert.ok(history().every(({ after }) => after === null));
+    await nextPage(page);
+    await page.getByText("Reception history could not be loaded.").waitFor();
+    await page.getByRole("button", { name: "Retry", exact: true }).click();
+    await page.waitForFunction(
+        () =>
+            document
+                .querySelector("[data-packet-table-scroll] table")
+                ?.getAttribute("aria-rowcount") === "34",
+    );
+    assert.deepEqual(
+        history()
+            .slice(initialRequests)
+            .map(({ after }) => after),
+        ["next", "next"],
+    );
+    for (const { filter } of history())
+        assert.deepEqual(filter, {
+            arrivedFrom: "2026-11-20T13:00:00.000000000Z",
+            arrivedTo: "2026-11-20T15:00:00.000000000Z",
+            observerIds: [observerId],
+            regionCodes: ["KUN"],
+            packetTypes: ["ADVERT"],
+        });
+    assert.equal(requestNames().includes("PacketFilterOptions"), false);
+    assert.equal(packetOperations().length, 0);
 });
 
 test("a transient continuation retry never requests already committed pages", async (t) => {

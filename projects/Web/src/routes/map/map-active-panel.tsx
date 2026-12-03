@@ -4,7 +4,6 @@ import type { EvidenceAnchor } from "../../components/map/map-path-evidence";
 import { NodeAvatar } from "../../components/nodes/node-avatar";
 import { nodeRoles } from "../../components/nodes/node-role";
 import type { PacketTableRow } from "../../components/packets/packet-table";
-import { ReceptionPacketOverview } from "../../components/packets/reception-packet-overview";
 import { LoadingState, SectionError } from "../../components/ui/generic-states";
 import { PanelHeader } from "../../components/ui/panel";
 import type { MeshNodeRecord } from "../../nodes/node-registry";
@@ -12,15 +11,13 @@ import { mapCoordinates } from "./map-data";
 import { MapNodeFinder } from "./map-node-finder";
 import { MapNodeList } from "./map-node-list";
 import { MapVisibleNodes } from "./map-visible-nodes";
-import { getPacketOverview } from "../packets/packet-overview-fixtures";
 import { PacketOverview } from "../packets/packet-overview";
 
 export type ActiveMapContext =
     | { kind: "visible" }
     | { kind: "cluster"; ids: readonly string[]; pick: number }
     | { kind: "node"; id: string; record?: MeshNodeRecord; pending: boolean; retry?: () => void }
-    | { kind: "reception"; id: string }
-    | { kind: "fixture"; row: PacketTableRow };
+    | { kind: "reception"; id: string };
 
 export type LocatedMapAnchor = EvidenceAnchor & {
     coordinates: NonNullable<EvidenceAnchor["coordinates"]>;
@@ -33,10 +30,8 @@ type Props = {
     headerRef?: Ref<HTMLElement>;
     onSelectNode: (id: string) => void;
     onSelectReception: (row: PacketTableRow) => void;
-    onSelectFixture: (row: PacketTableRow) => void;
     onOpenFinder: () => void;
     onClear: () => void;
-    onDismissFixture: () => void;
     onExitCluster: (restoreFocus: boolean) => void;
 };
 
@@ -102,10 +97,8 @@ export function MapActivePanel({
     headerRef,
     onSelectNode,
     onSelectReception,
-    onSelectFixture,
     onOpenFinder,
     onClear,
-    onDismissFixture,
     onExitCluster,
 }: Props) {
     const [finding, setFinding] = useState(false);
@@ -128,8 +121,7 @@ export function MapActivePanel({
         node?.role && Object.hasOwn(nodeRoles, node.role)
             ? (node.role as keyof typeof nodeRoles)
             : "NONE";
-    const receptionId =
-        active.kind === "reception" ? active.id : active.kind === "fixture" ? active.row.id : null;
+    const receptionId = active.kind === "reception" ? active.id : null;
     const title = receptionId
         ? "Packet overview"
         : active.kind === "node"
@@ -180,9 +172,8 @@ export function MapActivePanel({
         setFinding(false);
         setQuery("");
         setFocusRequest((value) => value + 1);
-        restoringSelectionFocus.current = active.kind === "cluster" || active.kind === "fixture";
+        restoringSelectionFocus.current = active.kind === "cluster";
         if (active.kind === "cluster") onExitCluster(false);
-        else if (active.kind === "fixture") onDismissFixture();
         else onClear();
     }
 
@@ -386,16 +377,6 @@ export function MapActivePanel({
                         onFallbackFocusLost={() =>
                             overviewHeading.current?.focus({ preventScroll: true })
                         }
-                    />
-                )}
-                {active.kind === "fixture" && (
-                    <ReceptionPacketOverview
-                        key={active.row.id}
-                        overview={getPacketOverview(active.row)}
-                        onSelectReception={(row) => {
-                            receptionNavigation.current = true;
-                            onSelectFixture(row);
-                        }}
                     />
                 )}
             </div>

@@ -1,6 +1,12 @@
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
 import { chromium } from "playwright";
+import {
+    mapReceptions,
+    mapReceptionResponse,
+    mapOverviewExample,
+    receptionConnection,
+} from "./map-receptions.mjs";
 
 const origin = `http://127.0.0.1:${process.env.PULSAS_WEB_TEST_PORT ?? 5173}`;
 const nodeId = (index) => `00000000-0000-4000-8000-${String(index).padStart(12, "0")}`;
@@ -82,6 +88,12 @@ async function withMap(options, verify, prepare, data = {}) {
         if (target.origin === "https://tiles.openfreemap.org") return route.abort();
         if (target.origin === origin && target.pathname === "/graphql") {
             const { operationName, variables } = route.request().postDataJSON();
+            if (operationName === "PacketHistory" && data.readHistory)
+                return route.fulfill({
+                    json: { data: { meshPacketReceptions: await data.readHistory(variables) } },
+                });
+            const receptionData = mapReceptionResponse(operationName, variables);
+            if (receptionData) return route.fulfill({ json: { data: receptionData } });
             if (operationName === "InitialMapCenter")
                 return route.fulfill({
                     json: data.readCenter
@@ -130,6 +142,8 @@ async function withMap(options, verify, prepare, data = {}) {
                 () => window.renderedMap?.zoom < 10 && window.renderedMap.markerIds.length > 0,
             );
         }
+        if (!data.readHistory)
+            await page.locator("[data-packet-table-scroll] [data-reception-id]").first().waitFor();
         await verify(page);
         assert.deepEqual(errors, []);
         assert.deepEqual(unexpected, []);
@@ -810,7 +824,7 @@ test("map route uses the full viewport and a real map in both application themes
     for (const colorScheme of ["light", "dark"]) {
         await withMap({ viewport: { width: 1440, height: 1000 }, colorScheme }, async (page) => {
             assert.equal(await page.getByRole("main").count(), 1);
-            assert.match(await page.getByRole("main").innerText(), /fixture/i);
+            assert.doesNotMatch(await page.getByRole("main").innerText(), /fixture/i);
             const canvas = await page.locator(".maplibregl-canvas").boundingBox();
             assert.ok(
                 canvas.width >= 1000 && canvas.height >= 450,
@@ -1579,6 +1593,13 @@ test("actual clustered map clicks list the complete cluster and individual map c
             const bounds = await canvas.boundingBox();
             await page.mouse.click(bounds.x + point.x, bounds.y + point.y);
             await node.waitFor();
+            await page.waitForFunction(() => !window.workspaceMap.isMoving());
+            const packetCamera = await readCamera(page);
+            const routeSource = await page.evaluate(async () => {
+                window.packetRouteSource = window.workspaceMap.getSource("paths");
+                return window.packetRouteSource.getData();
+            });
+            assert.deepEqual(routeSource.features, []);
             await page
                 .getByRole("table", { name: "Packet receptions" })
                 .locator("tr[data-reception-id]")
@@ -1589,6 +1610,14 @@ test("actual clustered map clicks list the complete cluster and individual map c
             await page.getByRole("region", { name: "Packet overview", exact: true }).waitFor();
             assert.equal(await node.count(), 0, "packet replaces node context");
             assert.equal(await page.getByRole("listbox", { name: "Nodes in cluster" }).count(), 0);
+            assert.deepEqual(await readCamera(page), packetCamera);
+            assert.deepEqual(
+                await page.evaluate(async () => ({
+                    sameSource: window.workspaceMap.getSource("paths") === window.packetRouteSource,
+                    data: await window.packetRouteSource.getData(),
+                })),
+                { sameSource: true, data: routeSource },
+            );
         },
         async (page) => {
             await page.route(
@@ -2168,7 +2197,7 @@ test("active panel fills the map height with spacing and follows packet dock res
     }
 });
 
-test("incoming fixture receptions activate packet overview in the side panel and clear stale node context", async () => {
+test("incoming receptions activate packet overview in the side panel and clear stale node context", async () => {
     await withMap({ viewport: { width: 1440, height: 1000 } }, async (page) => {
         const table = page.getByRole("table", { name: "Packet receptions", exact: true });
         await table.waitFor();
@@ -2228,17 +2257,10 @@ test("incoming fixture receptions activate packet overview in the side panel and
 });
 
 async function overviewExamples(page) {
-    return page.evaluate(async () => {
-        const { trafficRows } = await import("/src/routes/packets/packet-traffic-fixtures.ts");
-        const { getPacketOverview } =
-            await import("/src/routes/packets/packet-overview-fixtures.ts");
-        const ids = new Set(
-            [...document.querySelectorAll("tr[data-reception-id]")].map(
-                (row) => row.dataset.receptionId,
-            ),
-        );
-        return trafficRows.filter((row) => ids.has(row.id)).map(getPacketOverview);
-    });
+    const ids = await page
+        .locator("tr[data-reception-id]")
+        .evaluateAll((rows) => rows.map((row) => row.dataset.receptionId));
+    return mapReceptions.filter((row) => ids.includes(row.id)).map(mapOverviewExample);
 }
 
 async function openOverview(page, id) {
@@ -2249,7 +2271,11 @@ async function openOverview(page, id) {
         .click();
     const overview = page.getByRole("region", { name: "Packet overview", exact: true });
     await overview.waitFor();
-    assert.equal(await overview.getAttribute("data-overview-reception"), id);
+    await page.locator(`[data-overview-reception="${id}"]`).waitFor();
+    const example = mapOverviewExample(mapReceptions.find((row) => row.id === id));
+    if (example.otherHearings.length)
+        await overview.getByRole("button", { name: /^Browse \d+ hearings$/ }).waitFor();
+    else if (example.packet) await overview.getByText("None.", { exact: true }).waitFor();
     return overview;
 }
 
@@ -2264,7 +2290,7 @@ test("combined overview keeps prefix evidence read-only and switches reception a
         );
         assert.ok(
             example,
-            "visible fixture covers candidate evidence and both hearing relationships",
+            "visible mock receptions cover candidate evidence and both hearing relationships",
         );
         const overview = await openOverview(page, example.reception.row.id);
         assert.equal(
@@ -2275,11 +2301,8 @@ test("combined overview keeps prefix evidence read-only and switches reception a
             0,
             "internal IDs are not overview facts",
         );
-        assert.doesNotMatch(
-            await overview.innerText(),
-            /fixture-packet-|fixture-payload-|reception-\d+-\d+/,
-        );
-        assert.ok(await overview.getByText("Synthetic fixture", { exact: true }).isVisible());
+        assert.doesNotMatch(await overview.innerText(), /feb10000-0000-4000-8000-/);
+        assert.equal(await overview.getByText("Synthetic fixture", { exact: true }).count(), 0);
         assert.doesNotMatch(
             await overview.innerText(),
             /not a combined path|Shared payload does not mean|Open a hearing to inspect/,
@@ -2302,7 +2325,7 @@ test("combined overview keeps prefix evidence read-only and switches reception a
         assert.equal(
             await overview.getByRole("link").count(),
             0,
-            "synthetic candidates do not link to map nodes",
+            "candidate evidence does not invent map links",
         );
         await overview.getByRole("button", { name: /^Browse \d+ hearings$/ }).press("Enter");
         assert.equal(
@@ -2417,7 +2440,7 @@ test("overview distinguishes unknown reception, missing decode, empty history, m
                             item.packet?.path.status === "Unavailable"
                           : item.packet?.path.kind === kind,
             );
-            assert.ok(example, `visible fixture includes ${kind}`);
+            assert.ok(example, `visible mock receptions include ${kind}`);
             const overview = await openOverview(page, example.reception.row.id);
             const text = await overview.innerText();
             if (kind === "signal") assert.match(text, /RSSI unknown\s*SNR unknown/);
@@ -2460,7 +2483,7 @@ test("overview scrolls internally with readable evidence at narrow and enlarged 
                         document.documentElement.style.fontSize = "24px";
                     });
                     const example = (await overviewExamples(page)).find(
-                        (item) => item.packet?.path.hops.length === 3,
+                        (item) => item.packet?.path.hops.length === 3 && item.otherHearings.length,
                     );
                     assert.ok(example);
                     const overview = await openOverview(page, example.reception.row.id);
@@ -2791,6 +2814,7 @@ test("packet toggle is a centered ghost chevron when open and closed with keyboa
 test("packet dock shrinks to one reception row before snapping closed and restores its size", async () => {
     for (const width of [1440, 320]) {
         for (const fontSize of [16, 24]) {
+            const history = Promise.withResolvers();
             await withMap(
                 {
                     viewport: { width, height: 900 },
@@ -2800,6 +2824,21 @@ test("packet dock shrinks to one reception row before snapping closed and restor
                     await page.evaluate((size) => {
                         document.documentElement.style.fontSize = `${size}px`;
                     }, fontSize);
+                    // Keep scrollbar allocation stable so it cannot accidentally trigger row measurement.
+                    await page.locator("[data-packet-table-scroll]").evaluate((scroller) => {
+                        scroller.style.overflowY = "scroll";
+                    });
+                    await page.evaluate(
+                        () =>
+                            new Promise((resolve) =>
+                                requestAnimationFrame(() => requestAnimationFrame(resolve)),
+                            ),
+                    );
+                    assert.equal(await page.locator("[data-reception-id]").count(), 0);
+                    history.resolve(
+                        receptionConnection(mapReceptions.slice(0, 32), "next-receptions"),
+                    );
+                    await page.locator("[data-reception-id]").first().waitFor();
                     const pane = page.locator(".map-workspace-packets");
                     const handle = page.getByRole("separator", {
                         name: "Resize incoming packets",
@@ -2822,7 +2861,7 @@ test("packet dock shrinks to one reception row before snapping closed and restor
                                 scroller.clientHeight,
                         };
                     });
-                    const resizeTo = async (height) => {
+                    const resizeTo = async (height, steps = 6) => {
                         const grip = await handle.boundingBox();
                         const current = await pane.boundingBox();
                         const x = grip.x + grip.width / 2;
@@ -2846,10 +2885,17 @@ test("packet dock shrinks to one reception row before snapping closed and restor
                         } else {
                             await page.mouse.move(x, y);
                             await page.mouse.down();
-                            await page.mouse.move(x, target, { steps: 6 });
+                            await page.mouse.move(x, target, { steps });
                             await page.mouse.up();
                         }
                     };
+                    await resizeTo((expected.minimum + expected.collapsed) / 2 - 5, 1);
+                    assert.notEqual(
+                        await pane.getAttribute("data-collapsed"),
+                        null,
+                        "the first resize after delayed history uses the one-row snap threshold",
+                    );
+                    await page.getByRole("button", { name: "Show packets", exact: true }).click();
                     await resizeTo(expected.minimum - 2);
                     assert.equal(await pane.getAttribute("data-collapsed"), null);
                     const minimum = await pane.boundingBox();
@@ -2896,6 +2942,8 @@ test("packet dock shrinks to one reception row before snapping closed and restor
                         900,
                     );
                 },
+                undefined,
+                { readHistory: () => history.promise },
             );
         }
     }
