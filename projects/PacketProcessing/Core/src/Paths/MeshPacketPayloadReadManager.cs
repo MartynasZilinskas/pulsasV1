@@ -120,7 +120,9 @@ public class MeshPacketPayloadReadManager(IDbContextFactory<TrackingDbContext> d
                         ? content.ChatMessageId
                         : null,
                     packet.ContentId,
-                    new(stats.FirstPacketCount, payload.First, stats.FirstPacketLast)
+                    new(stats.FirstPacketCount, payload.First, stats.FirstPacketLast),
+                    packet.TransportCodes,
+                    packet.Scope != null ? packet.Scope.Name : null
                 )
             );
         return [.. await query.ToArrayAsync(cancellationToken)];
@@ -188,7 +190,9 @@ public class MeshPacketPayloadReadManager(IDbContextFactory<TrackingDbContext> d
                         ? packet.Content.ChatMessageId
                         : null,
                     packet.ContentId,
-                    new(stats!.Count ?? 0, stats.First, stats.Last)
+                    new(stats!.Count ?? 0, stats.First, stats.Last),
+                    packet.TransportCodes,
+                    packet.Scope != null ? packet.Scope.Name : null
                 )
             );
         return [.. await query.ToArrayAsync(cancellationToken)];
@@ -232,7 +236,9 @@ public class MeshPacketPayloadReadManager(IDbContextFactory<TrackingDbContext> d
                         ? packet.Content.ChatMessageId
                         : null,
                     packet.ContentId,
-                    null
+                    null,
+                    packet.TransportCodes,
+                    packet.Scope != null ? packet.Scope.Name : null
                 ))
                 .ToArrayAsync(cancellationToken),
         ];

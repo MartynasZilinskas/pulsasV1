@@ -99,6 +99,9 @@ query PacketReceptionOverview($id: ID!) {
                     width
                     prefix
                     outcome
+                    selectedCandidate {
+                        nodeId
+                    }
                 }
             }
         }

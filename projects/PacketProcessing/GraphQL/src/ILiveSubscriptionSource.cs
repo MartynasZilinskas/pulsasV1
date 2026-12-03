@@ -7,5 +7,9 @@ public interface ILiveSubscriptionSource
         Guid channelId,
         CancellationToken cancellationToken
     );
+    IAsyncEnumerable<Guid> ReadUpsertedMessagesAsync(
+        Guid channelId,
+        CancellationToken cancellationToken
+    );
     IAsyncEnumerable<Guid> ReadChangedNodesAsync(CancellationToken cancellationToken);
 }

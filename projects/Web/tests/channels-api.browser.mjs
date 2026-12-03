@@ -1,17 +1,32 @@
 import assert from "node:assert/strict";
+import { mkdir, readFile } from "node:fs/promises";
 import { after, before, test } from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
+import { buildSchema, parse, validate } from "graphql";
 import { chromium } from "playwright";
-import { mkdir } from "node:fs/promises";
+import { createServer } from "vite";
 
-const origin = `http://127.0.0.1:${process.env.PULSAS_WEB_TEST_PORT ?? 5179}`;
+const socketUrl = "ws://127.0.0.1:5100/graphql/ws";
+let origin;
+let vite;
 let browser;
 before(async () => {
+    vite = await createServer({
+        envFile: false,
+        define: { "import.meta.env.PULSAS_GRAPHQL_SOCKET_URL": JSON.stringify(socketUrl) },
+        cacheDir: "../../.tmp/vite-channels-api-test",
+        server: { port: 0, hmr: false, ws: false, watch: null },
+        logLevel: "silent",
+    });
+    await vite.listen();
+    origin = `http://127.0.0.1:${vite.httpServer.address().port}`;
     browser = await chromium.launch({
         executablePath: process.env.CHROMIUM_EXECUTABLE ?? "/usr/bin/chromium",
     });
 });
 after(async () => {
     await browser?.close();
+    await vite?.close();
 });
 
 const instant = (index) => new Date(Date.UTC(2026, 10, 20, 10, index)).toISOString();
@@ -40,7 +55,7 @@ const message = (index) => ({
     firstArrivedAt: index === 47 ? "2026-11-20T10:47:00.123Z" : instant(index),
     lastArrivedAt: instant(index + 1),
     firstPacket: packet(),
-    receptions: { totalCount: index === 47 ? 6 : index === 46 ? 1 : 0 },
+    receptionCount: index === 47 ? 6 : index === 46 ? 1 : 0,
 });
 const reception = (index) => ({
     id: `reception-${index}`,
@@ -73,16 +88,44 @@ async function withChannels(options, verify, search = "", scenario = {}) {
     const page = await browser.newPage({
         viewport: { width: 1440, height: 900 },
         reducedMotion: "reduce",
+        serviceWorkers: "block",
         ...options,
     });
     const errors = [];
     const blocked = [];
     const calls = [];
     const failures = new Set();
+    const operations = [];
+    const pongs = [];
     page.on("pageerror", (error) => errors.push(error.message));
     await page.routeWebSocket("**/*", (socket) => {
-        if (!socket.url().startsWith(origin.replace("http:", "ws:"))) blocked.push(socket.url());
-        socket.close();
+        const url = new URL(socket.url());
+        if (url.href !== socketUrl) {
+            const viteProbe =
+                url.pathname === "/" &&
+                url.searchParams.has("token") &&
+                (url.origin === origin.replace("http:", "ws:") ||
+                    url.origin === "ws://127.0.0.1:0");
+            if (!viteProbe) blocked.push(`${url.origin}${url.pathname}`);
+            return socket.close();
+        }
+        if (!scenario.live) return socket.close();
+        socket.onMessage((raw) => {
+            const frame = JSON.parse(raw);
+            if (frame.type === "connection_init")
+                socket.send(JSON.stringify({ type: "connection_ack" }));
+            if (frame.type === "pong") pongs.push(frame.payload);
+            if (frame.type === "subscribe") operations.push({ socket, ...frame });
+            if (frame.type === "complete") {
+                const operation = operations.find(({ id }) => frame.id === id);
+                if (operation) operation.cancelled = true;
+            }
+        });
+        socket.onClose(() => {
+            for (const operation of operations) {
+                if (operation.socket === socket) operation.closed = true;
+            }
+        });
     });
     await page.route("**/*", async (route) => {
         const request = route.request();
@@ -93,8 +136,13 @@ async function withChannels(options, verify, search = "", scenario = {}) {
         }
         if (target.pathname === "/graphql") {
             const body = request.postDataJSON();
-            calls.push(body);
             const query = body.query;
+            if (query.startsWith("query NodeRegistry(")) {
+                return route.fulfill({
+                    json: { data: { meshNodes: connection([], false, null) } },
+                });
+            }
+            calls.push(body);
             assert.match(
                 query,
                 /^query (Channels|ChannelMessages|MessageReceptions)\(/,
@@ -107,8 +155,12 @@ async function withChannels(options, verify, search = "", scenario = {}) {
                   ? "messages"
                   : "directory";
             const after = variables.after ?? null;
+            const failHistory =
+                kind === "messages" &&
+                (await scenario.beforeHistory?.(variables.id ?? variables.channelId, after));
             const failure = `${kind}-${Boolean(after)}`;
             if (
+                failHistory ||
                 scenario.fail === failure ||
                 (scenario.failOnce === failure && !failures.has(failure))
             ) {
@@ -144,6 +196,7 @@ async function withChannels(options, verify, search = "", scenario = {}) {
                             );
                 if (scenario.messageText !== undefined && items[0]?.id === "message-47")
                     items[0].text = scenario.messageText;
+                scenario.historyItems?.(items, after);
                 if (scenario.duplicates && after) items.unshift(message(28));
                 data = {
                     meshChannelById:
@@ -172,6 +225,7 @@ async function withChannels(options, verify, search = "", scenario = {}) {
                       ? [reception(2), reception(1), reception(0)]
                       : [reception(5), reception(4), reception(3)];
                 if (scenario.duplicates && after) items.unshift(reception(3));
+                scenario.evidenceItems?.(items, after);
                 data = {
                     meshChannelMessageById: {
                         __typename: "MeshChannelMessage",
@@ -212,7 +266,7 @@ async function withChannels(options, verify, search = "", scenario = {}) {
     try {
         assert.equal((await page.goto(`${origin}/channels${search}`)).status(), 200);
         await page.getByRole("region", { name: "Channels workspace", exact: true }).waitFor();
-        await verify(page, calls);
+        await verify(page, calls, operations, pongs);
         assert.deepEqual(errors, []);
         assert.deepEqual(blocked, []);
     } finally {
@@ -250,6 +304,367 @@ async function waitRows(page, count) {
         count,
     );
 }
+
+const channelOperations = (operations) =>
+    operations.filter(({ payload }) => payload.query.includes("meshChannelMessageUpserted"));
+const sendFrame = (operation, type, payload) =>
+    operation.socket.send(JSON.stringify({ id: operation.id, type, payload }));
+const addMessage = (operation, id, firstArrivedAt, fields = {}) =>
+    sendFrame(operation, "next", {
+        data: { meshChannelMessageUpserted: { ...message(47), id, firstArrivedAt, ...fields } },
+    });
+const messageRow = (page, id) => page.locator(`[data-message-id="${id}"]`);
+
+async function eventually(check) {
+    const deadline = Date.now() + 5000;
+    for (;;) {
+        try {
+            return check();
+        } catch (error) {
+            if (Date.now() >= deadline) throw error;
+            await delay(20);
+        }
+    }
+}
+
+function timelinePosition(page) {
+    return timeline(page).evaluate((element) => {
+        const top = element.getBoundingClientRect().top;
+        const row = [...element.querySelectorAll("[data-message-id]")].find(
+            (item) => item.getBoundingClientRect().bottom > top,
+        );
+        return { id: row.dataset.messageId, offset: row.getBoundingClientRect().top - top };
+    });
+}
+
+test("live canonical messages merge with delayed history and preserve the reader's anchor", async () => {
+    const initial = Promise.withResolvers();
+    const older = Promise.withResolvers();
+    try {
+        await withChannels(
+            {},
+            async (page, calls, operations, pongs) => {
+                const op = await eventually(() => {
+                    const active = channelOperations(operations);
+                    assert.equal(active.length, 1);
+                    return active[0];
+                });
+                assert.deepEqual(op.payload.variables, { channelId: "public" });
+                const schema = buildSchema(
+                    await readFile(new URL("../graphql/gateway.graphql", import.meta.url), "utf8"),
+                );
+                assert.deepEqual(validate(schema, parse(op.payload.query)), []);
+                assert.equal(await rows(page).count(), 0, "history is still held");
+                addMessage(op, "live-0", "2026-11-20T10:47:00.123002Z");
+                addMessage(op, "live-b", "2026-11-20T10:47:00.123001Z");
+                addMessage(op, "message-47", "2026-11-20T10:47:00.123Z", {
+                    text: "Canonical overlap from live",
+                    receptionCount: 7,
+                });
+                addMessage(op, "live-a", "2026-11-20T10:47:00.123001Z");
+                op.socket.send(
+                    JSON.stringify({ type: "ping", payload: { phase: "before-history" } }),
+                );
+                await eventually(() => assert.deepEqual(pongs, [{ phase: "before-history" }]));
+                initial.resolve();
+
+                await waitRows(page, 23);
+                const ids = await rows(page).evaluateAll((items) =>
+                    items.map((item) => item.dataset.messageId),
+                );
+                assert.deepEqual(ids.slice(-4), ["message-47", "live-a", "live-b", "live-0"]);
+                assert.match(await messageRow(page, "message-47").innerText(), /Canonical overlap/);
+                const updated = messageRow(page, "message-47");
+                assert.match(await updated.innerText(), /7 receptions/);
+                addMessage(op, "message-46", instant(46), { receptionCount: 0 });
+                addMessage(op, "message-47", instant(23), { receptionCount: 8 });
+                await updated.getByText("8 receptions", { exact: true }).waitFor();
+                assert.equal(await updated.count(), 1);
+                assert.ok(
+                    await messageRow(page, "message-46")
+                        .getByText("1 reception", { exact: true })
+                        .isVisible(),
+                );
+                assert.deepEqual(
+                    await rows(page).evaluateAll((items) =>
+                        items.map((item) => item.dataset.messageId),
+                    ),
+                    ids,
+                );
+                assert.ok(
+                    await timeline(page).evaluate(
+                        (node) => node.scrollHeight - node.clientHeight - node.scrollTop < 2,
+                    ),
+                );
+
+                await timeline(page).focus();
+                await timeline(page).evaluate((node) => {
+                    node.scrollTop = 80;
+                });
+                await eventually(() =>
+                    assert.ok(calls.some(({ variables }) => variables.after === "history-1")),
+                );
+                const before = await timelinePosition(page);
+                addMessage(op, "live-before-anchor", instant(28));
+                await messageRow(page, "live-before-anchor").waitFor({ state: "attached" });
+                assert.deepEqual(await timelinePosition(page), before);
+
+                older.resolve();
+                await waitRows(page, 44);
+                assert.deepEqual(await timelinePosition(page), before);
+                assert.ok(await timeline(page).evaluate((node) => node === document.activeElement));
+                assert.deepEqual(
+                    calls
+                        .filter(({ variables }) => variables.after)
+                        .map(({ variables }) => variables.after),
+                    ["history-1"],
+                );
+
+                await page.getByRole("button", { name: "Latest messages", exact: true }).click();
+                addMessage(op, "live-newest", instant(49));
+                await messageRow(page, "live-newest").waitFor();
+                assert.ok(
+                    await timeline(page).evaluate(
+                        (node) => node.scrollHeight - node.clientHeight - node.scrollTop < 2,
+                    ),
+                );
+            },
+            "?channel=public",
+            { live: true, beforeHistory: (_, after) => (after ? older.promise : initial.promise) },
+        );
+    } finally {
+        initial.resolve();
+        older.resolve();
+    }
+});
+
+test("scope badges describe the first packet and each exact evidence packet", async () => {
+    await withChannels(
+        {},
+        async (page) => {
+            const row = messageRow(page, "message-47");
+            await row.locator('[data-tone="green"]').getByText("#lt", { exact: true }).waitFor();
+            await row.getByRole("button").click();
+            const inspector = evidence(page);
+            await inspector
+                .locator('.channel-message-scope[data-tone="green"]')
+                .getByText("#lt", { exact: true })
+                .waitFor();
+            await inspector
+                .locator('.channel-message-scope[data-tone="amber"]')
+                .getByText("A123", { exact: true })
+                .waitFor();
+            assert.equal(await inspector.locator(".channel-message-scope").count(), 2);
+            assert.equal(await inspector.locator(".channel-packet").count(), 3);
+        },
+        "?channel=public",
+        {
+            historyItems(items) {
+                items[0].firstPacket.scopeName = "#lt";
+            },
+            evidenceItems(items) {
+                items[0].packet = { ...packet("packet-a"), scopeName: "#lt" };
+                items[1].packet = { ...packet("packet-b"), unresolvedScopeCode: "A123" };
+                items[2].packet = packet("packet-c");
+            },
+        },
+    );
+});
+
+test("live rows stay usable while initial history loads, fails and retries", async () => {
+    const initial = Promise.withResolvers();
+    const retry = Promise.withResolvers();
+    let initialRequested = false;
+    let retrying = false;
+    let retryRequests = 0;
+    try {
+        await withChannels(
+            {},
+            async (page, calls, operations) => {
+                const op = await eventually(() => {
+                    assert.ok(initialRequested);
+                    const active = channelOperations(operations);
+                    assert.equal(active.length, 1);
+                    return active[0];
+                });
+                for (let index = 47; index < 67; index++) {
+                    addMessage(op, `message-${index}`, instant(index), {
+                        text: `Live message ${index}`,
+                    });
+                }
+                await messageRow(page, "message-47")
+                    .getByRole("button", { name: /^Inspect message from / })
+                    .waitFor({ timeout: 5000 });
+                await page.getByText("Loading message history…", { exact: true }).waitFor();
+                await waitRows(page, 20);
+                const scroller = timeline(page);
+                const originalScroller = await scroller.elementHandle();
+                const timelineHasFocus = () =>
+                    originalScroller.evaluate((node) => node === document.activeElement);
+                const atLatest = () =>
+                    scroller.evaluate(
+                        (node) => node.scrollHeight - node.clientHeight - node.scrollTop < 2,
+                    );
+                assert.ok(await atLatest());
+
+                await scroller.focus();
+                await scroller.evaluate((node) => {
+                    node.scrollTop = 160;
+                });
+                const latest = page.getByRole("button", { name: "Latest messages", exact: true });
+                await latest.waitFor();
+                const reading = await timelinePosition(page);
+                initial.resolve();
+
+                await page
+                    .getByRole("alert")
+                    .filter({ hasText: "History couldn’t load" })
+                    .waitFor();
+                assert.equal(
+                    await page.getByText("Unavailable channel", { exact: true }).count(),
+                    0,
+                );
+                assert.deepEqual(await timelinePosition(page), reading);
+                assert.ok(await timelineHasFocus());
+
+                const row = messageRow(page, reading.id).getByRole("button", {
+                    name: /^Inspect message from /,
+                });
+                await row.press("Enter");
+                await evidence(page).waitFor();
+                await evidence(page).getByRole("button", { name: "Close packet evidence" }).click();
+                assert.ok(await row.evaluate((node) => node === document.activeElement));
+
+                await latest.click();
+                addMessage(op, "live-after-failure", instant(67));
+                await messageRow(page, "live-after-failure").waitFor();
+                assert.ok(await atLatest());
+                await scroller.evaluate((node) => {
+                    node.scrollTop = 160;
+                });
+                await latest.waitFor();
+
+                const retryButton = page.getByRole("button", {
+                    name: "Retry history",
+                    exact: true,
+                });
+                await retryButton.evaluate((node) => node.focus({ preventScroll: true }));
+                const beforeRetry = await timelinePosition(page);
+                retrying = true;
+                await page.keyboard.press("Enter");
+                await eventually(() => assert.equal(retryRequests, 1));
+                await page.getByText("Loading message history…", { exact: true }).waitFor();
+                assert.equal(await rows(page).count(), 21);
+                assert.deepEqual(await timelinePosition(page), beforeRetry);
+                assert.ok(await timelineHasFocus());
+
+                retry.resolve();
+                await waitRows(page, 40);
+                assert.equal(await messageRow(page, "message-47").count(), 1);
+                assert.match(await messageRow(page, "message-47").innerText(), /Live message 47/);
+                assert.deepEqual(await timelinePosition(page), beforeRetry);
+                assert.ok(await timelineHasFocus());
+                assert.equal(retryRequests, 1);
+                assert.ok(!calls.some(({ variables }) => variables.after), "no older page drain");
+            },
+            "?channel=public",
+            {
+                live: true,
+                beforeHistory: async (_id, after) => {
+                    if (after) return;
+                    if (retrying) {
+                        retryRequests++;
+                        await retry.promise;
+                    } else {
+                        initialRequested = true;
+                        await initial.promise;
+                        return true;
+                    }
+                },
+            },
+        );
+    } finally {
+        initial.resolve();
+        retry.resolve();
+    }
+});
+
+test("only the current channel operation delivers across switching, pause and termination", async () => {
+    await withChannels(
+        {},
+        async (page, _calls, operations) => {
+            const waitForOperation = (count, channelId) =>
+                eventually(() => {
+                    const channels = channelOperations(operations);
+                    assert.equal(channels.length, count);
+                    assert.equal(channels.at(-1).payload.variables.channelId, channelId);
+                    return channels.at(-1);
+                });
+            const pause = (paused) =>
+                page.evaluate(async (value) => {
+                    const { liveActivityStore } = await import("/src/live-activity.ts");
+                    liveActivityStore.getState().setActivityPaused(value);
+                }, paused);
+
+            const node = await eventually(() => {
+                assert.equal(operations.length, 1, "no channel operation without a selection");
+                assert.match(operations[0].payload.query, /meshNodeChanged/);
+                return operations[0];
+            });
+            await browseChannel(page, "Public").click();
+            const first = await waitForOperation(1, "public");
+            await browseChannel(page, "Field test").click();
+            const field = await waitForOperation(2, "field-test");
+            await browseChannel(page, "Public").click();
+            const current = await waitForOperation(3, "public");
+            assert.ok(first.cancelled && field.cancelled);
+            assert.equal(current.socket, node.socket);
+            addMessage(first, "stale-first", instant(48));
+            addMessage(field, "stale-field", instant(48));
+            addMessage(current, "current-public", instant(49));
+            await messageRow(page, "current-public").waitFor();
+            assert.equal(await page.locator('[data-message-id^="stale-"]').count(), 0);
+
+            await pause(true);
+            await eventually(() => assert.ok(current.cancelled));
+            assert.ok(!node.cancelled && !node.closed);
+            await messageRow(page, "current-public").waitFor();
+            await pause(false);
+            const resumed = await waitForOperation(4, "public");
+            addMessage(resumed, "resumed-public", instant(50));
+            await messageRow(page, "resumed-public").waitFor();
+            sendFrame(resumed, "complete");
+            addMessage(resumed, "stale-complete", instant(51));
+            await settled(page);
+            await waitRows(page, 22);
+            assert.equal(
+                channelOperations(operations).length,
+                4,
+                "no retry on operation completion",
+            );
+
+            await page.evaluate(async () => {
+                const { reconnectNodeRegistry } = await import("/src/nodes/node-registry-sync.ts");
+                reconnectNodeRegistry();
+            });
+            const replacement = await waitForOperation(5, "public");
+            assert.notEqual(replacement.socket, node.socket);
+            await messageRow(page, "resumed-public").waitFor();
+            sendFrame(replacement, "error", [{ message: "Operation ended" }]);
+            await settled(page);
+            await waitRows(page, 22);
+            assert.equal(channelOperations(operations).length, 5, "no retry on operation error");
+
+            await browseChannel(page, "Field test").click();
+            const leaving = await waitForOperation(6, "field-test");
+            await page.getByRole("link", { name: "Nodes", exact: true }).click();
+            await eventually(() => assert.ok(leaving.cancelled));
+            assert.ok(!leaving.closed, "leaving Channels does not close the registry socket");
+        },
+        "",
+        { live: true },
+    );
+});
 
 test("production channel directory uses read-only API data, URL selection and reachable paging", async () => {
     await withChannels({}, async (page, calls) => {
@@ -487,11 +902,7 @@ test("sender metadata uses the total reception count before loading any evidence
             }
             const history = calls.filter((call) => call.query.startsWith("query ChannelMessages"));
             assert.ok(history.length > 0);
-            assert.ok(
-                history.every((call) =>
-                    /receptions\(first: 1\)\s*\{\s*totalCount\s*\}/.test(call.query),
-                ),
-            );
+            assert.ok(history.every((call) => /\breceptionCount\b/.test(call.query)));
             assert.ok(calls.every((call) => !call.query.startsWith("query MessageReceptions")));
             await rows(page).last().getByRole("button").press("Enter");
             await evidence(page)

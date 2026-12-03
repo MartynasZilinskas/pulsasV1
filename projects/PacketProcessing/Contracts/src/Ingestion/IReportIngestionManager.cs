@@ -18,8 +18,13 @@ public interface IReportIngestionManager
     {
         public record Duplicate(Guid ReceptionId);
 
-        public record Captured(Guid ReceptionId, Option<PacketContentIdentity> Content);
+        public record Captured(Guid ReceptionId, Option<PacketContentIdentity> Content)
+        {
+            public Option<LinkedPublicMessage> PublicMessage { get; init; }
+        }
     }
+
+    record LinkedPublicMessage(Guid ChannelId, Guid MessageId);
 
     record PacketContentIdentity(
         PacketType Type,

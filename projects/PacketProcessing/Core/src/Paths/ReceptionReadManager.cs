@@ -70,7 +70,10 @@ public class ReceptionReadManager(IDbContextFactory<TrackingDbContext> dbFactory
                             && row.Packet.Content.ChatMessage.Channel.Active
                                 ? row.Packet.Content.ChatMessageId
                                 : null,
-                            row.Packet.ContentId
+                            row.Packet.ContentId,
+                            null,
+                            row.Packet.TransportCodes,
+                            row.Packet.Scope != null ? row.Packet.Scope.Name : null
                         )
                 )
             );

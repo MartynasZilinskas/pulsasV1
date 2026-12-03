@@ -861,6 +861,203 @@ public partial class PathAssessmentIntegrationTests
         }
     }
 
+    [PgmqFact]
+    public async Task Live_chat_upserts_a_distinct_hearing_that_races_first_association()
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(35));
+        var token = timeout.Token;
+        await using var database = await TestDatabase.CreateAsync(token);
+        await SeedRegionAsync(database, token);
+        const string name = "#upsert";
+        using var configuration =
+            new ConfigurationBuilder()
+                .AddInMemoryCollection(
+                    new Dictionary<string, string?> { ["chat:hashtags:0"] = name }
+                )
+                .Build() as ConfigurationRoot;
+        var channels = PacketConfiguration.Read(configuration!).Channels;
+        var channelId = Guid.CreateVersion7();
+        await using (var setup = database.CreateDbContext())
+        {
+            setup.Channels.Add(
+                new Channel
+                {
+                    Id = channelId,
+                    Name = name,
+                    Kind = ChannelKind.Hashtag,
+                    Active = true,
+                    Public = true,
+                }
+            );
+            await setup.SaveChangesAsync(token);
+        }
+        await using var gateway = BuildLiveGateway(database);
+        await StartLiveGatewayAsync(gateway, token);
+        using var socket = await OpenLiveSocketAsync(gateway, token);
+        await SubscribeLiveAsync(
+            gateway,
+            socket,
+            "chat",
+            """
+            subscription ($channelId: ID!) {
+              meshChannelMessageUpserted(channelId: $channelId) { id receptionCount lastArrivedAt }
+            }
+            """,
+            new { channelId },
+            token
+        );
+
+        using var key = GroupChannelKey.FromHashtag(name);
+        using var firstObserver = AdvertSigningKey.Generate();
+        using var nextObserver = AdvertSigningKey.Generate();
+        using var thirdObserver = AdvertSigningKey.Generate();
+        var at = DateTimeOffset.UtcNow;
+        var raw = Encode("same encoded message");
+        await ReceiveAsync(database, firstObserver, raw, Guid.CreateVersion7(), at, token);
+        await ProcessLiveWorkAsync(database, database.Options.IngestionQueue, token);
+
+        var association = new ChatNotificationBarrier();
+        var laterIngress = new ChatIngressLockBarrier();
+        await using var creator = database.CreateDbContext(association);
+        await using var ingest = database.CreateDbContext(laterIngress);
+        var create = CreateProcessor(
+                database,
+                creator,
+                chat: new GroupTextManager(creator, channels, SystemClock.Instance)
+            )
+            .ProcessNextAsync(database.Options.ContentQueue, token);
+        await association.Reached.Task.WaitAsync(token);
+        await ReceiveAsync(database, nextObserver, raw, Guid.CreateVersion7(), at, token);
+        var capture = CreateProcessor(database, ingest)
+            .ProcessNextAsync(database.Options.IngestionQueue, token);
+        await laterIngress.Attempted.Task.WaitAsync(token);
+        association.Release.TrySetResult();
+        Assert.True(await create);
+        await laterIngress.Acquired.Task.WaitAsync(token);
+        var first = await ReadUpsert();
+        Assert.Equal(1, first.GetProperty("receptionCount").GetInt64());
+        laterIngress.Release.TrySetResult();
+        Assert.True(await capture);
+
+        var second = await ReadUpsert();
+        Assert.Equal(first.GetProperty("id").GetGuid(), second.GetProperty("id").GetGuid());
+        Assert.Equal(2, second.GetProperty("receptionCount").GetInt64());
+        Assert.Equal(
+            first.GetProperty("lastArrivedAt").GetString(),
+            second.GetProperty("lastArrivedAt").GetString()
+        );
+
+        await ReceiveAsync(database, nextObserver, raw, Guid.CreateVersion7(), at, token);
+        await ProcessLiveWorkAsync(database, database.Options.IngestionQueue, token);
+        await ReceiveAsync(database, thirdObserver, raw, Guid.CreateVersion7(), at, token);
+        var pending = ReadUpsert();
+        await using (var reject = database.CreateDbContext(new RejectNotification()))
+        {
+            await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                CreateProcessor(database, reject)
+                    .ProcessNextAsync(database.Options.IngestionQueue, token)
+            );
+        }
+        var reads = new MeshChannelReadManager(database);
+        Assert.Equal(
+            2,
+            Assert
+                .Single(
+                    await reads.ReadPublicMessagesByIdAsync(
+                        [first.GetProperty("id").GetGuid()],
+                        token
+                    )
+                )
+                .ReceptionCount
+        );
+        await Assert.ThrowsAsync<TimeoutException>(() =>
+            pending.WaitAsync(TimeSpan.FromMilliseconds(150), token)
+        );
+        await ProcessLiveWorkAsync(database, database.Options.IngestionQueue, token);
+        Assert.Equal(3, (await pending).GetProperty("receptionCount").GetInt64());
+        await CloseLiveSocketAsync(socket, token);
+
+        byte[] Encode(string text) =>
+            PacketCodec.Encode(
+                PacketCodec.Create(
+                    RouteType.Flood,
+                    PacketType.GroupText,
+                    GroupTextCodec
+                        .Encode(new(100, text), key)
+                        .Match(
+                            left: error => throw new InvalidOperationException(error.ToString()),
+                            right: bytes => bytes
+                        )
+                )
+            );
+        async Task<JsonElement> ReadUpsert() =>
+            (await NextLiveAsync(socket, "chat", token)).GetProperty("meshChannelMessageUpserted");
+    }
+
+    private class ChatNotificationBarrier : DbCommandInterceptor
+    {
+        public TaskCompletionSource Reached { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource Release { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public override async ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(
+            DbCommand command,
+            CommandEventData eventData,
+            InterceptionResult<DbDataReader> result,
+            CancellationToken cancellationToken = default
+        )
+        {
+            if (
+                command.CommandText.Contains("pg_notify", StringComparison.Ordinal)
+                && Reached.TrySetResult()
+            )
+            {
+                await Release.Task.WaitAsync(cancellationToken);
+            }
+            return result;
+        }
+    }
+
+    private class ChatIngressLockBarrier : DbCommandInterceptor
+    {
+        public TaskCompletionSource Attempted { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource Acquired { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource Release { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public override ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(
+            DbCommand command,
+            CommandEventData eventData,
+            InterceptionResult<DbDataReader> result,
+            CancellationToken cancellationToken = default
+        )
+        {
+            if (command.CommandText.Contains("pg_advisory_xact_lock", StringComparison.Ordinal))
+            {
+                Attempted.TrySetResult();
+            }
+            return ValueTask.FromResult(result);
+        }
+
+        public override async ValueTask<DbDataReader> ReaderExecutedAsync(
+            DbCommand command,
+            CommandExecutedEventData eventData,
+            DbDataReader result,
+            CancellationToken cancellationToken = default
+        )
+        {
+            if (command.CommandText.Contains("pg_advisory_xact_lock", StringComparison.Ordinal))
+            {
+                Acquired.TrySetResult();
+                await Release.Task.WaitAsync(cancellationToken);
+            }
+            return result;
+        }
+    }
+
     private static async Task StartLiveGatewayAsync(WebApplication gateway, CancellationToken token)
     {
         gateway.Urls.Add("http://127.0.0.1:0");
@@ -1223,6 +1420,15 @@ public partial class PathAssessmentIntegrationTests
         ) =>
             ObserveAsync(
                 inner.ReadAddedMessagesAsync(channelId, cancellationToken),
+                cancellationToken
+            );
+
+        public IAsyncEnumerable<Guid> ReadUpsertedMessagesAsync(
+            Guid channelId,
+            CancellationToken cancellationToken
+        ) =>
+            ObserveAsync(
+                inner.ReadUpsertedMessagesAsync(channelId, cancellationToken),
                 cancellationToken
             );
 

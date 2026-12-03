@@ -35,15 +35,30 @@ public class LiveSubscription
     ) => row;
 
     [GraphQLIgnore]
-    public async IAsyncEnumerable<MeshChannelMessage> SubscribeToMessagesAsync(
+    public IAsyncEnumerable<MeshChannelMessage> SubscribeToMessagesAsync(
         string channelId,
         [Service] ILiveSubscriptionSource source,
         [Service] IMeshChannelReadManager reads,
+        CancellationToken cancellationToken
+    ) => ReadMessagesAsync(channelId, source.ReadAddedMessagesAsync, reads, cancellationToken);
+
+    [GraphQLIgnore]
+    public IAsyncEnumerable<MeshChannelMessage> SubscribeToMessageUpsertsAsync(
+        string channelId,
+        [Service] ILiveSubscriptionSource source,
+        [Service] IMeshChannelReadManager reads,
+        CancellationToken cancellationToken
+    ) => ReadMessagesAsync(channelId, source.ReadUpsertedMessagesAsync, reads, cancellationToken);
+
+    private static async IAsyncEnumerable<MeshChannelMessage> ReadMessagesAsync(
+        string channelId,
+        Func<Guid, CancellationToken, IAsyncEnumerable<Guid>> hints,
+        IMeshChannelReadManager reads,
         [EnumeratorCancellation] CancellationToken cancellationToken
     )
     {
         var channel = ParseChannel(channelId);
-        await foreach (var id in source.ReadAddedMessagesAsync(channel, cancellationToken))
+        await foreach (var id in hints(channel, cancellationToken))
         {
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             timeout.CancelAfter(TimeSpan.FromSeconds(3));
@@ -60,6 +75,13 @@ public class LiveSubscription
     [Subscribe(With = nameof(SubscribeToMessagesAsync))]
     [Cost(10)]
     public MeshChannelMessage? MeshChannelMessageAdded(
+        [GraphQLType(typeof(NonNullType<IdType>))] string channelId,
+        [EventMessage] MeshChannelMessage message
+    ) => message;
+
+    [Subscribe(With = nameof(SubscribeToMessageUpsertsAsync))]
+    [Cost(10)]
+    public MeshChannelMessage? MeshChannelMessageUpserted(
         [GraphQLType(typeof(NonNullType<IdType>))] string channelId,
         [EventMessage] MeshChannelMessage message
     ) => message;

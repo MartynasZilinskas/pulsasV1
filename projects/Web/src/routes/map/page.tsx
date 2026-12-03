@@ -21,15 +21,20 @@ import type { PacketTableRow } from "../../components/packets/packet-table";
 import { nodeRegistryStore } from "../../nodes/node-registry";
 import { useInvestigationSearch } from "../../receptions/investigation-search";
 import { useReceptionTraffic } from "../../receptions/use-reception-traffic";
+import { useReceptionDetail } from "../packets/packet-overview";
 import { MapActivePanel, type ActiveMapContext, type LocatedMapAnchor } from "./map-active-panel";
-import { mapCoordinates, useInitialMapCenter, useMapNodeDetails } from "./map-data";
+import {
+    mapCoordinates,
+    useInitialMapCenter,
+    useMapNodeDetails,
+    useSelectedReceptionRoute,
+} from "./map-data";
 import { PacketTrafficReceptions } from "../packets/packet-traffic-receptions";
 import "./map-page.css";
 
 const compactPackets = "(width < 64rem)";
 const fallbackCenter = [23.9036, 54.8985] as const;
 const visibleContext = { kind: "visible" } as const;
-const noPaths: MapPreviewScene["paths"] = [];
 type LocalMapContext = Extract<ActiveMapContext, { kind: "visible" | "cluster" }>;
 
 function subscribeToPacketWidth(notify: () => void) {
@@ -114,7 +119,6 @@ export default function MapPage() {
     const overlapOrigin = useRef<HTMLCanvasElement | null>(null);
     const clusterPick = useRef(0);
     const clusterPickRevision = useRef(0);
-    const scene = useMemo(() => ({ markers, paths: noPaths, clustered }), [markers, clustered]);
     let activeLocalContext = localContext;
     if (localContext.kind === "cluster") {
         const available = localContext.ids.filter((id) => anchorsById.has(id));
@@ -124,6 +128,19 @@ export default function MapPage() {
                 : visibleContext;
     }
     const { reception, node } = search;
+    const receptionDetail = useReceptionDetail(reception).data;
+    const assessment = receptionDetail?.id === reception ? receptionDetail?.pathAssessment : null;
+    const route = useSelectedReceptionRoute(anchorsById, reception, assessment?.hops);
+    const scene = useMemo(() => {
+        const routeMarkers = new Map(route.markers.map((marker) => [marker.id, marker]));
+        return {
+            markers: routeMarkers.size
+                ? markers.map((marker) => routeMarkers.get(marker.id) ?? marker)
+                : markers,
+            paths: route.paths,
+            clustered,
+        };
+    }, [markers, route, clustered]);
     const registryNode = node ? nodes.get(node) : undefined;
     const nodeDetails = useMapNodeDetails(node, registryNode);
     const nodeRecord = registryNode ?? nodeDetails.data ?? undefined;

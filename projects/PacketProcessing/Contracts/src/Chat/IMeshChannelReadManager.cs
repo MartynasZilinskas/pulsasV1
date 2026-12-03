@@ -44,7 +44,8 @@ public interface IMeshChannelReadManager
         Guid FirstPacketId,
         Guid PacketPayloadId,
         Instant FirstArrivedAt,
-        Instant LastArrivedAt
+        Instant LastArrivedAt,
+        long ReceptionCount = 0
     );
 
     public record MessagePage(Guid ChannelId, int Limit, Instant? AfterTime, Guid? AfterId);

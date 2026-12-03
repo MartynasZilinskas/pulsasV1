@@ -36,7 +36,9 @@ public record PacketRow(
     PacketSignatureStatus SignatureStatus,
     Guid? PublicChatMessageId,
     Guid? ContentId = null,
-    PacketReceptionStats? Stats = null
+    PacketReceptionStats? Stats = null,
+    byte[]? TransportCodes = null,
+    string? ResolvedScopeName = null
 );
 
 public record PacketReceptionStats(long Count, Instant? FirstArrivedAt, Instant? LastArrivedAt);

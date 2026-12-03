@@ -39,8 +39,23 @@ public static class ObserverReports
             3 => (55_915_511, 24_325_359), // SQQ
             _ => (55_035_748, 25_429_177), // VNO
         };
+        return EncodeFloodAdvert(
+            SignAdvert(
+                sender,
+                new(NodeRole.Repeater, latitude, longitude, Name: $"synthetic-{round}"),
+                at
+            )
+        );
+    }
+
+    internal static byte[] SignAdvert(
+        AdvertSigningKey sender,
+        AdvertAppData claims,
+        DateTimeOffset at
+    )
+    {
         var appData = AdvertAppDataCodec
-            .Encode(new(NodeRole.Repeater, latitude, longitude, Name: $"synthetic-{round}"))
+            .Encode(claims)
             .Match(
                 left: error =>
                     throw new InvalidOperationException(
@@ -53,17 +68,25 @@ public static class ObserverReports
             checked((uint)at.ToUnixTimeSeconds()),
             appData
         );
-        var payload = AdvertCodec
+        return AdvertCodec
             .Encode(advert)
             .Match(
                 left: error =>
                     throw new InvalidOperationException($"Invalid synthetic ADVERT: {error.Kind}."),
                 right: bytes => bytes
             );
-        return Convert.ToHexStringLower(
-            PacketCodec.Encode(PacketCodec.Create(RouteType.Flood, PacketType.Advert, payload))
-        );
     }
+
+    internal static string EncodeFloodAdvert(
+        ReadOnlySpan<byte> payload,
+        ReadOnlySpan<byte> path = default,
+        int pathWidth = 1
+    ) =>
+        Convert.ToHexStringLower(
+            PacketCodec.Encode(
+                PacketCodec.Create(RouteType.Flood, PacketType.Advert, payload, path, pathWidth)
+            )
+        );
 
     public static byte[] Status(ObserverIdentity observer, string status, DateTimeOffset at) =>
         JsonSerializer.SerializeToUtf8Bytes(

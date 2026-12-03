@@ -5,6 +5,7 @@ using NodaTime;
 using Pulsas.PacketProcessing.Contracts.Processing;
 using Pulsas.Persistence.Analytics;
 using Pulsas.Persistence.Brokers;
+using Pulsas.Persistence.Chat;
 using Pulsas.Persistence.Nodes;
 using Pulsas.Persistence.Observers;
 using Pulsas.Persistence.Packets;
@@ -48,6 +49,7 @@ public class TrackingDbContext(DbContextOptions<TrackingDbContext> options) : Db
     {
         base.OnModelCreating(model);
         LiveNotifications.Configure(model);
+        ChatContentLock.Configure(model);
         model.HasDbFunction(() => ArrivalBuckets.Bin(default, default, NodaConstants.UnixEpoch));
         model
             .HasDbFunction(() => AssessmentSnapshotText.FromJsonb(string.Empty))

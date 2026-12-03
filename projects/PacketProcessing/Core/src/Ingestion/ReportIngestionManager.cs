@@ -8,15 +8,20 @@ using Pulsas.PacketProcessing.Contracts.Processing;
 using Pulsas.PacketProcessing.Core.Processing;
 using Pulsas.Persistence;
 using Pulsas.Persistence.Brokers;
+using Pulsas.Persistence.Chat;
 using Pulsas.Persistence.Observers;
 using Pulsas.Persistence.Packets;
 using Pulsas.Persistence.Receptions;
+using Pulsas.Persistence.Scopes;
 using static Pulsas.PacketProcessing.Contracts.Ingestion.IReportIngestionManager;
 
 namespace Pulsas.PacketProcessing.Core.Ingestion;
 
-public class ReportIngestionManager(TrackingDbContext database, IClock clock)
-    : IReportIngestionManager
+public class ReportIngestionManager(
+    TrackingDbContext database,
+    IClock clock,
+    ITransportScopeMatcher? scopes = null
+) : IReportIngestionManager
 {
     public Task<Either<IngestReportError, IngestReportResult>> IngestReportAsync(
         IngestReportInput input,
@@ -101,6 +106,7 @@ public class ReportIngestionManager(TrackingDbContext database, IClock clock)
         };
 
         MeshPacket? packet = null;
+        var publicMessage = Option<LinkedPublicMessage>.None;
         var decodeError = outcome switch
         {
             PacketOutcome.Absent => "absent",
@@ -138,6 +144,29 @@ public class ReportIngestionManager(TrackingDbContext database, IClock clock)
             {
                 throw new InvalidOperationException("Content digest collision.");
             }
+            else if (corePacket.PacketType == PacketType.GroupText && corePacket.IsSupportedVersion)
+            {
+                if (content.ChatMessageId is null)
+                {
+                    await ChatContentLock.AcquireAsync(database, content.Id, cancellationToken);
+                }
+
+                // This scalar projection bypasses the tracked content's pre-lock snapshot.
+                publicMessage = Option.FromNullable(
+                    await database
+                        .PacketContents.Where(row =>
+                            row.Id == content.Id
+                            && row.ChatMessage != null
+                            && row.ChatMessage.Channel.Public
+                            && row.ChatMessage.Channel.Active
+                        )
+                        .Select(row => new LinkedPublicMessage(
+                            row.ChatMessage!.ChannelId,
+                            row.ChatMessage.Id
+                        ))
+                        .SingleOrDefaultAsync(cancellationToken)
+                );
+            }
 
             var packetHash = SHA256.HashData(raw!);
             packet = await database.MeshPackets.SingleOrDefaultAsync(
@@ -168,6 +197,22 @@ public class ReportIngestionManager(TrackingDbContext database, IClock clock)
                     RawPacket = raw!,
                     LastPathStepId = null,
                 };
+                if (scopes is not null)
+                {
+                    await scopes
+                        .MatchPublicScope(corePacket)
+                        .Match(
+                            none: () => Task.CompletedTask,
+                            some: async name =>
+                            {
+                                packet.Scope = await database.TransportScopes.SingleOrDefaultAsync(
+                                    row => row.Name == name,
+                                    cancellationToken
+                                ) ?? new TransportScope { Id = GuidV7.Create(clock), Name = name };
+                                packet.ScopeResolutionStatus = ScopeResolutionStatus.Matched;
+                            }
+                        );
+                }
                 database.MeshPackets.Add(packet);
             }
             else
@@ -228,6 +273,9 @@ public class ReportIngestionManager(TrackingDbContext database, IClock clock)
                 ));
             return new IngestReportResult(
                 new IngestReportResult.Captured(reception.Id, contentIdentity)
+                {
+                    PublicMessage = publicMessage,
+                }
             );
         }
         catch (DbUpdateException exception) when (IsConcurrentCreation(exception))
@@ -264,6 +312,8 @@ public class ReportIngestionManager(TrackingDbContext database, IClock clock)
                 ("packets", "ux_packets_short_hash")
                 or
                 ("packet_receptions", "ux_receptions_identity")
+                or
+                ("transport_scopes", "IX_transport_scopes_Name")
                 or
                 ("packet_contents", "IX_packet_contents_Type_PayloadVersion_PayloadHash");
 }

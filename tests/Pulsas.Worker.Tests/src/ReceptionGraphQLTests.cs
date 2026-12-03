@@ -1457,6 +1457,11 @@ public class ReceptionGraphQLTests
             CancellationToken cancellationToken
         ) => throw new NotSupportedException();
 
+        public IAsyncEnumerable<Guid> ReadUpsertedMessagesAsync(
+            Guid channelId,
+            CancellationToken cancellationToken
+        ) => throw new NotSupportedException();
+
         public IAsyncEnumerable<Guid> ReadChangedNodesAsync(CancellationToken cancellationToken) =>
             throw new NotSupportedException();
 

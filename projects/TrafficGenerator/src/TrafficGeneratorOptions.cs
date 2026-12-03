@@ -5,8 +5,8 @@ public record TrafficGeneratorOptions
     public string Endpoint { get; init; } = "ws://localhost:9001/mqtt";
     public string Region { get; init; } = "VNO";
     public int ObserverCount { get; init; } = 3;
-    public int Rounds { get; init; } = 60;
-    public int IntervalMilliseconds { get; init; } = 1000;
+    public int Rounds { get; init; } = 12;
+    public int IntervalMilliseconds { get; init; } = 5_000;
     public int Qos { get; init; } = 1;
 
     public bool IsValid() =>

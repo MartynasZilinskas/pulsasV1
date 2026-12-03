@@ -2,8 +2,8 @@
 
 Normal `/channels` uses `channel-data.ts` queries against same-origin `/graphql`.
 Synthetic `channel-fixtures.ts` examples are confined to [Storybook](../../../stories/channels/);
-request failures never fall back to them. There are no sending mutations or
-subscriptions.
+request failures never fall back to them. The selected channel also requests best-effort
+`meshChannelMessageUpserted` events on the app's shared socket. There are no sending mutations.
 
 ## GraphQL boundary
 
@@ -13,12 +13,16 @@ subscriptions.
 - History is newest-first by first retained server arrival, with ID tie-breakers;
   the view presents it chronologically and automatically loads older pages while
   preserving the reading position. `sentAt` remains a separate sender clock.
+- Live messages and hearing totals merge by canonical message ID without modifying the history pages
+  or cursors. Leaving or switching channels and pausing activity stop only the
+  channel operation. There is no replay or catch-up; the evidence inspector still pages over HTTP.
 - A message represents one encoded `packetPayload`, which has packets and their
   receptions. The Channels UI reads the direct message reception connection. It
   supplies exact `totalCount`; loaded pages never imply packet-variant
   or distinct-observer totals. Packet groups describe loaded receptions only.
 - `firstPacket` is required and is the packet with the earliest retained reception
-  for that payload.
+  for that payload. The timeline scope describes only that packet; the inspector
+  shows scope per exact packet. Unresolved badges show only the observed scope code.
 - Connections default to 20 items, cap at 100, and use opaque parent-scoped
   cursors. Empty public channels remain distinguishable from missing/private ones.
 
@@ -46,11 +50,12 @@ Focused checks from `projects/Web`:
 
 ```sh
 mise exec -- node --test tests/channel-proxy.test.mjs
-PULSAS_WEB_TEST_PORT=5179 mise exec -- node --test tests/channels-api.browser.mjs
+mise exec -- node --test tests/channels-api.browser.mjs
 mise exec -- npm run test:storybook -- stories/channels/channels.stories.tsx
 ```
 
-The route suite intercepts GraphQL and does not establish live integration.
+The route suite starts only its own loopback Vite server and intercepts GraphQL
+HTTP and WebSocket traffic. It does not establish live integration.
 The provider-backed channel test in `Pulsas.Worker.Tests` exercises ingestion,
 projection, Gateway reads, visibility, direct evidence, and paging against the
 approved disposable test database.

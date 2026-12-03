@@ -116,6 +116,8 @@ type Subscription {
   meshPacketReceptionProcessed(filter: MeshPacketReceptionFilterInput): MeshPacketReception
   meshChannelMessageAdded(channelId: ID!): MeshChannelMessage
     @cost(weight: "10")
+  meshChannelMessageUpserted(channelId: ID!): MeshChannelMessage
+    @cost(weight: "10")
   meshNodeChanged: MeshNode @cost(weight: "10")
 }
 
@@ -248,6 +250,7 @@ type MeshChannelMessage {
   sentAt: Instant!
   firstArrivedAt: Instant!
   lastArrivedAt: Instant!
+  receptionCount: Long!
 }
 
 type MeshChannelMessageConnection {
@@ -387,6 +390,8 @@ type MeshPacket {
   pathHops: [MeshPacketPathHop!]
     @listSize(assumedSize: 64, requireOneSlicingArgument: false)
   payload: PacketPayload
+  scopeName: String
+  unresolvedScopeCode: String
 }
 
 type MeshPacketConnection {

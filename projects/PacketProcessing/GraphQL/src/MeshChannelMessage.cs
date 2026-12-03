@@ -22,6 +22,7 @@ public class MeshChannelMessage(IMeshChannelReadManager.MessageRow row)
     public Guid ChannelId => row.ChannelId;
     public Instant FirstArrivedAt => row.FirstArrivedAt;
     public Instant LastArrivedAt => row.LastArrivedAt;
+    public long ReceptionCount => row.ReceptionCount;
 
     public async Task<MeshPacket> GetFirstPacketAsync(
         PacketByIdDataLoader packets,

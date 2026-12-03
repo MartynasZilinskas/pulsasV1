@@ -3,7 +3,6 @@ using Microsoft.Extensions.Options;
 using MQTTnet;
 using MQTTnet.Formatter;
 using MQTTnet.Protocol;
-using Pulsas.MeshCore.Cryptography;
 
 namespace Pulsas.TrafficGenerator;
 
@@ -138,8 +137,14 @@ public class TrafficGeneratorManager(
         string? error = null;
         try
         {
+            if (!KaunasFixture.SupportsRunPacing(config))
+            {
+                throw new InvalidOperationException(
+                    "TrafficGenerator pacing must allow five repeater introductions and five chat turns with 1–2 second jitter."
+                );
+            }
             observers = ObserverReports.CreateObservers(config.ObserverCount, cancellationToken);
-            using var sender = AdvertSigningKey.Generate();
+            using var fixture = new KaunasFixture();
             if (!client.IsConnected)
             {
                 await ConnectAsync(cancellationToken);
@@ -155,32 +160,29 @@ public class TrafficGeneratorManager(
                 );
             }
 
-            for (var round = 0; round < config.Rounds; round++)
+            await foreach (
+                var report in fixture.RunAsync(
+                    config,
+                    TimeProvider.System,
+                    Random.Shared,
+                    cancellationToken
+                )
+            )
             {
-                cancellationToken.ThrowIfCancellationRequested();
-                var at = DateTimeOffset.UtcNow;
-                var raw = ObserverReports.CreateAdvert(sender, round, at);
-                foreach (var observer in observers)
-                {
-                    await PublishReportAsync(
-                        observer,
-                        "packets",
-                        ObserverReports.Packet(observer, raw, at),
-                        cancellationToken
-                    );
-                }
+                var observer = observers[report.ObserverIndex];
+                await PublishReportAsync(
+                    observer,
+                    "packets",
+                    ObserverReports.Packet(observer, report.Raw, DateTimeOffset.UtcNow),
+                    cancellationToken
+                );
 
-                lock (statusLock)
+                if (report.CompletedRounds is { } completedRounds)
                 {
-                    status = status with { CompletedRounds = round + 1 };
-                }
-
-                if (round < config.Rounds - 1)
-                {
-                    await Task.Delay(
-                        TimeSpan.FromMilliseconds(config.IntervalMilliseconds),
-                        cancellationToken
-                    );
+                    lock (statusLock)
+                    {
+                        status = status with { CompletedRounds = completedRounds };
+                    }
                 }
             }
         }

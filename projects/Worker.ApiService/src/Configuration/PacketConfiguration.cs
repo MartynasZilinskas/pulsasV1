@@ -30,18 +30,29 @@ public class PacketConfiguration
     public ImmutableDictionary<string, ConfiguredRegionGroup> RegionGroups { get; }
     public ConfiguredDefaultView? DefaultView { get; }
 
-    public static PacketConfiguration Read(IConfigurationRoot configuration)
+    public static PacketConfiguration Read(
+        IConfigurationRoot configuration,
+        bool isDevelopment = false
+    )
     {
         using var snapshot = ConfigurationSnapshot.Read(configuration);
         var regions = GeographyConfiguration.ReadRegions(snapshot);
         var groups = GeographyConfiguration.ReadGroups(snapshot, regions);
         return new(
-            ChatConfiguration.Read(snapshot),
+            ChatConfiguration.Read(snapshot, FixtureName("PublicHashtag")),
             ChatConfiguration.ReadExplicitKeyRevision(snapshot),
-            ScopeConfiguration.Read(snapshot),
+            ScopeConfiguration.Read(snapshot, FixtureName("PublicScope")),
             regions,
             groups,
             GeographyConfiguration.ReadDefault(snapshot, regions, groups)
         );
+
+        string? FixtureName(string field)
+        {
+            var section = snapshot.GetSection("AspireFixture:" + field);
+            return isDevelopment && section.Exists()
+                ? ConfigurationValues.PublicName(ConfigurationValues.Text(section))
+                : null;
+        }
     }
 }

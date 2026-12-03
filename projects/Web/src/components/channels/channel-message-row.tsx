@@ -11,6 +11,7 @@ export function ChannelMessageRow({
     referenceTime,
     receptionCount,
     scopeName,
+    unresolvedScopeCode,
     variants,
     observers,
     selected,
@@ -25,6 +26,7 @@ export function ChannelMessageRow({
     referenceTime?: number;
     receptionCount?: number;
     scopeName?: string;
+    unresolvedScopeCode?: string;
     variants?: number;
     observers?: number;
     selected: boolean;
@@ -49,7 +51,11 @@ export function ChannelMessageRow({
     const description = [
         `First arrived ${arrivedAt.toISOString()}`,
         receptionCountLabel,
-        scope ? `MeshCore scope: ${scope}` : undefined,
+        scope
+            ? `MeshCore scope: ${scope}`
+            : unresolvedScopeCode
+              ? `Unresolved MeshCore scope: ${unresolvedScopeCode}`
+              : undefined,
     ]
         .filter(Boolean)
         .join(" · ");
@@ -75,11 +81,7 @@ export function ChannelMessageRow({
                         {receptionCountLabel}
                     </span>
                 )}
-                {scope && (
-                    <span className="channel-message-scope" data-tone="green" aria-hidden="true">
-                        <code>{scope}</code>
-                    </span>
-                )}
+                <ChannelScopeBadge name={scope} code={unresolvedScopeCode} decorative />
                 {hasCounts && (
                     <>
                         <span className="channel-message-counts">
@@ -104,5 +106,31 @@ export function ChannelMessageRow({
                 Show packet →
             </span>
         </Button>
+    );
+}
+
+export function ChannelScopeBadge({
+    name,
+    code,
+    decorative,
+}: {
+    name?: string | null;
+    code?: string | null;
+    decorative?: boolean;
+}) {
+    if (!name && !code) return null;
+    return (
+        <span
+            className="channel-message-scope"
+            data-tone={name ? "green" : "amber"}
+            aria-hidden={decorative}
+        >
+            {!decorative && (
+                <span className="ks-visually-hidden">
+                    {name ? "MeshCore scope: " : "Unresolved MeshCore scope: "}
+                </span>
+            )}
+            <code>{name ?? code}</code>
+        </span>
     );
 }

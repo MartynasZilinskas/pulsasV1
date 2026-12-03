@@ -8,7 +8,10 @@ namespace Pulsas.Worker.ApiService.Configuration;
 
 public static class ChatConfiguration
 {
-    public static ImmutableArray<ConfiguredChannel> Read(IConfiguration configuration)
+    public static ImmutableArray<ConfiguredChannel> Read(
+        IConfiguration configuration,
+        string? fixtureHashtag = null
+    )
     {
         var chat = configuration.GetSection("chat");
         ConfigurationValues.Members(
@@ -37,13 +40,11 @@ public static class ChatConfiguration
             {
                 throw new InvalidOperationException("Duplicate normalized hashtag channel name.");
             }
-            Add(
-                ChannelKind.Hashtag,
-                name,
-                null,
-                true,
-                SHA256.HashData(Encoding.UTF8.GetBytes(name))[..16]
-            );
+            AddHashtag(name);
+        }
+        if (fixtureHashtag is not null && names.Add(fixtureHashtag))
+        {
+            AddHashtag(fixtureHashtag);
         }
         var explicitChannels = chat.GetSection("explicit");
         if (explicitChannels.Value is not null and not "")
@@ -72,6 +73,15 @@ public static class ChatConfiguration
             );
         }
         return result.ToImmutable();
+
+        void AddHashtag(string name) =>
+            Add(
+                ChannelKind.Hashtag,
+                name,
+                null,
+                true,
+                SHA256.HashData(Encoding.UTF8.GetBytes(name))[..16]
+            );
 
         void Add(ChannelKind kind, string name, string? id, bool publication, byte[] key)
         {

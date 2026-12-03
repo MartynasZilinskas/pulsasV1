@@ -81,12 +81,10 @@ function message(fixture: ChannelMessageFixture) {
         firstArrivedAt: fixture.firstArrivedAt,
         lastArrivedAt: fixture.packets.at(-1)!.arrivedAt,
         firstPacket: packet(fixture.packets[0]),
-        receptions: {
-            totalCount: fixture.packets.reduce(
-                (count, packet) => count + packet.observers.length,
-                0,
-            ),
-        },
+        receptionCount: fixture.packets.reduce(
+            (count, packet) => count + packet.observers.length,
+            0,
+        ),
     };
 }
 

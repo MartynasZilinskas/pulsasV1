@@ -22,7 +22,12 @@ var builder = WebApplication.CreateBuilder(args);
 builder.Configuration.AddSecretJsonFiles(Environment.GetEnvironmentVariable("PULSAS_SECRETS_PATH"));
 builder.Configuration.AddEnvironmentVariables();
 builder.Configuration.AddCommandLine(args);
-builder.Services.AddSingleton(PacketConfiguration.Read(builder.Configuration));
+builder.Services.AddSingleton(
+    PacketConfiguration.Read(
+        builder.Configuration,
+        isDevelopment: builder.Environment.IsDevelopment()
+    )
+);
 builder.AddServiceDefaults();
 
 var deliveryEnabled =
@@ -40,6 +45,7 @@ if (deliveryEnabled)
     builder.Services.AddScoped<IPathAssessmentManager, PathAssessmentManager>();
     builder.Services.AddSingleton<IReportReceiver, ReportReceiver>();
     builder.Services.AddScoped<IReportIngestionManager, ReportIngestionManager>();
+    builder.Services.AddSingleton<ITransportScopeMatcher, TransportScopeMatcher>();
     builder.Services.AddScoped<IReportQueueProcessor, ReportQueueProcessor>();
     builder.Services.AddScoped<IPacketPayloadManager, PacketPayloadManager>();
     builder.Services.AddScoped<IGroupTextManager>(services => new GroupTextManager(

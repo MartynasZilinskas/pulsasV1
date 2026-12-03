@@ -82,6 +82,7 @@ export function pathScene(
     hops: readonly EvidenceHop[],
     hiddenKeys: ReadonlySet<string> = new Set(),
     id = "path",
+    gaps: "schematic" | "break" = "schematic",
 ): MapPreviewScene {
     const markers = new Map<string, Marker>();
     const paths: Line[] = [];
@@ -120,7 +121,7 @@ export function pathScene(
                         to.anchor.coordinates,
                         previous.solid && solid,
                     );
-        } else if (previous) {
+        } else if (previous && gaps === "schematic") {
             addSchematicBridge(markers, hops, previous, current, connect);
         }
         previous = current;

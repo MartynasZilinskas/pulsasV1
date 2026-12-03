@@ -1,6 +1,9 @@
 import { useInfiniteQuery } from "@tanstack/react-query";
+import type { Client } from "graphql-ws";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { ChannelKind } from "../../components/channels/channel-kind-icon";
 import type { RouteKind } from "../../components/packets/route-badge";
+import { liveActivityStore } from "../../live-activity";
 
 export type ChannelSummary = {
     id: string;
@@ -15,6 +18,8 @@ export type Packet = {
     path: readonly string[] | null;
     prefixWidth: number;
     payloadType: string;
+    scopeName?: string | null;
+    unresolvedScopeCode?: string | null;
 };
 export type Message = {
     id: string;
@@ -45,6 +50,8 @@ type PacketResponse = {
     pathPrefixWidth: string;
     pathHops: { prefix: string }[] | null;
     payload: { type: number } | null;
+    scopeName?: string | null;
+    unresolvedScopeCode?: string | null;
 };
 type ChannelResponse = {
     id: string;
@@ -52,14 +59,14 @@ type ChannelResponse = {
     kind: string;
     latestMessage: { firstArrivedAt: string } | null;
 };
-type MessageResponse = Omit<Message, "sender" | "firstPacket" | "receptionCount"> & {
+type MessageResponse = Omit<Message, "sender" | "firstPacket"> & {
     claimedSenderName: string | null;
     firstPacket: PacketResponse;
-    receptions: { totalCount: number };
 };
 
-const packetFields = `id shortHash routeType pathPrefixWidth pathHops { prefix } payload { type }`;
-const messageFields = `id text claimedSenderName sentAt firstArrivedAt lastArrivedAt firstPacket { ${packetFields} } receptions(first: 1) { totalCount }`;
+const packetFields = `id shortHash routeType pathPrefixWidth pathHops { prefix } payload { type } scopeName unresolvedScopeCode`;
+const messageFields = `id text claimedSenderName sentAt firstArrivedAt lastArrivedAt firstPacket { ${packetFields} } receptionCount`;
+const messageUpserted = `subscription ChannelMessageUpserted($channelId: ID!) { meshChannelMessageUpserted(channelId: $channelId) { ${messageFields} } }`;
 const channelFields = `id name kind latestMessage { firstArrivedAt }`;
 const nextCursor = ({ pageInfo }: { pageInfo: PageInfo }) =>
     pageInfo.hasNextPage ? pageInfo.endCursor : null;
@@ -114,12 +121,27 @@ function packet(row: PacketResponse): Packet {
     return {
         id: row.id,
         code: row.shortHash,
+        scopeName: row.scopeName,
+        unresolvedScopeCode: row.unresolvedScopeCode,
         route,
         path: row.pathHops?.map((hop) => hop.prefix) ?? null,
         prefixWidth: widths[row.pathPrefixWidth] ?? 0,
         payloadType: row.payload
             ? `0x${row.payload.type.toString(16).padStart(2, "0").toUpperCase()}`
             : "unknown",
+    };
+}
+
+function message(row: MessageResponse): Message {
+    return {
+        id: row.id,
+        text: row.text,
+        sender: row.claimedSenderName,
+        sentAt: row.sentAt,
+        firstArrivedAt: row.firstArrivedAt,
+        lastArrivedAt: row.lastArrivedAt,
+        firstPacket: packet(row.firstPacket),
+        receptionCount: row.receptionCount,
     };
 }
 
@@ -167,16 +189,7 @@ export function useChannelMessages(channelId: string | null) {
                 return { channel: null, items: [] as Message[], nextCursor: null };
             return {
                 channel: channel(row),
-                items: row.messages.edges.map(({ node }) => ({
-                    id: node.id,
-                    text: node.text,
-                    sender: node.claimedSenderName,
-                    sentAt: node.sentAt,
-                    firstArrivedAt: node.firstArrivedAt,
-                    lastArrivedAt: node.lastArrivedAt,
-                    firstPacket: packet(node.firstPacket),
-                    receptionCount: node.receptions.totalCount,
-                })),
+                items: row.messages.edges.map(({ node }) => message(node)),
                 nextCursor: nextCursor(row.messages),
             };
         },
@@ -184,6 +197,123 @@ export function useChannelMessages(channelId: string | null) {
         retry: false,
         refetchOnWindowFocus: false,
     });
+}
+
+function arrivalKey(instant: string) {
+    // Date truncates sub-millisecond arrivals; Gateway uses UTC with variable fractional precision.
+    return instant.replace(
+        /(?:\.(\d{1,9}))?Z$/,
+        (_, fraction?: string) => `.${(fraction ?? "").padEnd(9, "0")}Z`,
+    );
+}
+
+function olderEvidence(current: Message, candidate: Message) {
+    return (
+        current.receptionCount < candidate.receptionCount ||
+        (current.receptionCount === candidate.receptionCount &&
+            arrivalKey(current.lastArrivedAt) < arrivalKey(candidate.lastArrivedAt))
+    );
+}
+
+export function useChannelTimeline(
+    channelId: string | null,
+    history: ReturnType<typeof useChannelMessages>["data"],
+) {
+    // The thread is keyed by channel, so this overlay lasts only for the current visit.
+    const [live, setLive] = useState<ReadonlyMap<string, Message>>(() => new Map());
+    const displayedOrder = useRef(new Map<string, string>());
+
+    useEffect(() => {
+        if (!channelId) return;
+        type Operation = { dispose?: () => void };
+        let requestedClient: Client | undefined;
+        let operation: Operation | undefined;
+
+        function stop() {
+            const current = operation;
+            operation = undefined;
+            current?.dispose?.();
+        }
+
+        function reconcile() {
+            const { activityPaused, socketClient } = liveActivityStore.getState();
+            const client = activityPaused ? undefined : socketClient;
+            if (client === requestedClient) return;
+            requestedClient = client;
+            stop();
+            if (!client) return;
+
+            const current: Operation = {};
+            operation = current;
+            const end = () => {
+                if (operation === current) stop();
+            };
+            current.dispose = client.subscribe<{
+                meshChannelMessageUpserted: MessageResponse | null;
+            }>(
+                { query: messageUpserted, variables: { channelId } },
+                {
+                    next(result) {
+                        if (operation !== current) return;
+                        if (result.errors?.length || !result.data) return end();
+                        const row = result.data.meshChannelMessageUpserted;
+                        if (!row) return;
+                        try {
+                            const item = message(row);
+                            setLive((previous) => {
+                                const current = previous.get(item.id);
+                                return current && olderEvidence(item, current)
+                                    ? previous
+                                    : new Map(previous).set(item.id, item);
+                            });
+                        } catch {
+                            end();
+                        }
+                    },
+                    error: end,
+                    complete: end,
+                },
+            );
+        }
+
+        const unsubscribe = liveActivityStore.subscribe(reconcile);
+        reconcile();
+        return () => {
+            unsubscribe();
+            stop();
+        };
+    }, [channelId]);
+
+    const messages = useMemo(() => {
+        const messages = new Map<string, Message>();
+        function upsert(item: Message) {
+            const current = messages.get(item.id);
+            if (!current || !olderEvidence(item, current)) messages.set(item.id, item);
+        }
+        for (const page of history?.pages ?? []) {
+            for (const item of page.items) upsert(item);
+        }
+        for (const item of live.values()) upsert(item);
+        return [...messages.values()]
+            .map((item) => ({
+                item,
+                time: displayedOrder.current.get(item.id) ?? arrivalKey(item.firstArrivedAt),
+            }))
+            .sort((a, b) => {
+                if (a.time !== b.time) return a.time < b.time ? -1 : 1;
+                return a.item.id < b.item.id ? -1 : a.item.id > b.item.id ? 1 : 0;
+            })
+            .map(({ item }) => item);
+    }, [history, live]);
+
+    useLayoutEffect(() => {
+        // A late hearing can change first retained arrival; don't move a row already on screen.
+        for (const item of messages) {
+            if (!displayedOrder.current.has(item.id))
+                displayedOrder.current.set(item.id, arrivalKey(item.firstArrivedAt));
+        }
+    }, [messages]);
+    return messages;
 }
 
 export function useMessageReceptions(messageId: string | null, channelId: string | null) {

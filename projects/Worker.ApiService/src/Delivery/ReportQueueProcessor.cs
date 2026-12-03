@@ -170,6 +170,16 @@ public class ReportQueueProcessor(
                     none: () => PublishReceptionAsync(capture.ReceptionId, cancellationToken),
                     some: _ => Task.CompletedTask
                 );
+                await capture.PublicMessage.Match(
+                    none: () => Task.CompletedTask,
+                    some: linked =>
+                        PublishChatUpsertAsync(
+                            capture.ReceptionId,
+                            linked.ChannelId,
+                            linked.MessageId,
+                            cancellationToken
+                        )
+                );
                 break;
             case WorkIssue.CompletedAdvertRejection rejection:
                 await PublishReceptionAsync(rejection.ReceptionId, cancellationToken);
@@ -193,6 +203,12 @@ public class ReportQueueProcessor(
                         completed.ReceptionId,
                         LiveNotifications.ChannelMessageAdded,
                         $"{added.ChannelId:D}:{added.MessageId:D}",
+                        cancellationToken
+                    );
+                    await PublishChatUpsertAsync(
+                        completed.ReceptionId,
+                        added.ChannelId,
+                        added.MessageId,
                         cancellationToken
                     );
                 }
@@ -257,6 +273,20 @@ public class ReportQueueProcessor(
             id,
             LiveNotifications.ReceptionProcessed,
             id.ToString("D"),
+            cancellationToken
+        );
+
+    private Task PublishChatUpsertAsync(
+        Guid receptionId,
+        Guid channelId,
+        Guid messageId,
+        CancellationToken cancellationToken
+    ) =>
+        LiveNotifications.PublishAsync(
+            database,
+            receptionId,
+            LiveNotifications.ChannelMessageUpserted,
+            $"{channelId:D}:{messageId:D}",
             cancellationToken
         );
 
@@ -364,6 +394,28 @@ public class ReportQueueProcessor(
             return null;
         }
         var content = packet.Content;
+        AddedPublicMessage? addedMessage = null;
+        if (
+            packet.Type == PacketType.GroupText
+            && content.PayloadVersion == MeshCorePacket.SupportedPayloadVersion
+        )
+        {
+            // First association must acquire the content lock before interpretation can write this row.
+            var failure = (
+                await groupText.ProcessGroupTextAsync(new(work.ReceptionId), cancellationToken)
+            ).Match<WorkIssue?>(
+                left: error => new WorkIssue(new WorkIssue.TerminalFailure(error.ToString())),
+                right: message =>
+                {
+                    message.Switch(none: () => { }, some: value => addedMessage = value);
+                    return null;
+                }
+            );
+            if (failure is not null)
+            {
+                return failure;
+            }
+        }
         var wasPending = content.PayloadFacts is null;
         payloads.Interpret(content, cancellationToken);
         if (content.AdvertRejection is { } reason)
@@ -375,27 +427,11 @@ public class ReportQueueProcessor(
             await database.SaveChangesAsync(cancellationToken);
         }
         Guid? changedNode = null;
-        AddedPublicMessage? addedMessage = null;
         if (content.PayloadVersion == MeshCorePacket.SupportedPayloadVersion)
         {
             WorkIssue? failure = null;
             switch (packet.Type)
             {
-                case PacketType.GroupText:
-                    (
-                        await groupText.ProcessGroupTextAsync(
-                            new(work.ReceptionId),
-                            cancellationToken
-                        )
-                    ).Switch(
-                        left: error =>
-                            failure = new WorkIssue(
-                                new WorkIssue.TerminalFailure(error.ToString())
-                            ),
-                        right: message =>
-                            message.Switch(none: () => { }, some: value => addedMessage = value)
-                    );
-                    break;
                 case PacketType.Advert:
                     (
                         await nodes.ProcessStoredAdvertAsync(work.ReceptionId, cancellationToken)

@@ -186,14 +186,19 @@ function updateMarkers(
             marker.presentation !== old.presentation ||
             marker.prefix !== old.prefix;
         if (!moved && !propertiesChanged) continue;
+        const properties = propertiesChanged ? markerProperties(marker, roleColors) : undefined;
         update.push({
             id,
             ...(moved && { newGeometry: { type: "Point", coordinates: [...marker.coordinates] } }),
-            ...(propertiesChanged && {
-                removeAllProperties: true,
-                addOrUpdateProperties: Object.entries(markerProperties(marker, roleColors)).map(
-                    ([key, value]) => ({ key, value }),
+            ...(properties && {
+                // Clearing all properties in a diff can leave the rendered tile without its marker tags.
+                removeProperties: Object.keys(markerProperties(old, roleColors)).filter(
+                    (key) => !Object.hasOwn(properties, key),
                 ),
+                addOrUpdateProperties: Object.entries(properties).map(([key, value]) => ({
+                    key,
+                    value,
+                })),
             }),
         });
     }
@@ -399,6 +404,8 @@ export function MapPreview({
     const awaitingInitialCenter = usesInitialCamera && initialCamera.center === undefined;
     const mapCenter = initialCamera?.center ?? center;
     const clustered = scene.clustered ?? false;
+    // Live workspace markers already invalidate overlaps through marker source events.
+    const specimenScene = presentation === "workspace" ? null : scene;
     const markerIndex = useMemo(
         () => new Map(scene.markers.map((marker) => [marker.id, marker])),
         [scene.markers],
@@ -827,7 +834,7 @@ export function MapPreview({
             canvas.removeEventListener("blur", hide);
             canvas.removeEventListener("keydown", escape);
         };
-    }, [loadedMap, scene, expandedOverlap, spiderfy]);
+    }, [loadedMap, specimenScene, scene.paths, clustered, expandedOverlap, spiderfy]);
 
     useEffect(() => {
         setExpandedOverlap(null);
@@ -897,6 +904,8 @@ export function MapPreview({
             signature = next;
             overlapGroups.current = groups;
             setOverlaps(groups);
+            if (presentation === "workspace")
+                setExpandedOverlap((id) => (groups.some((group) => group.id === id) ? id : null));
         };
         loadedMap.on("render", update);
         loadedMap.on("sourcedata", sourceChanged);
@@ -912,7 +921,7 @@ export function MapPreview({
             overlapGroups.current = [];
             overlapFallbacks.current = [];
         };
-    }, [loadedMap, scene, spiderfy, regional]);
+    }, [loadedMap, specimenScene, scene.paths, clustered, spiderfy, regional, presentation]);
 
     const overlapMembership = JSON.stringify(
         spiderfy

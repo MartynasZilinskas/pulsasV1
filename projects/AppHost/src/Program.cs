@@ -1,3 +1,5 @@
+using Microsoft.Extensions.Hosting;
+
 var builder = DistributedApplication.CreateBuilder(args);
 
 // Aspire generates the password once and retains it in local user secrets.
@@ -59,6 +61,12 @@ if (builder.ExecutionContext.IsRunMode)
     var mqttEndpoint = ReferenceExpression.Create($"{mqtt.GetEndpoint("ws")}/mqtt");
 
     worker.WithEnvironment("DummyMqtt__Endpoint", mqttEndpoint).WaitFor(mqtt);
+    if (builder.Environment.IsDevelopment())
+    {
+        worker
+            .WithEnvironment("AspireFixture__PublicHashtag", "#test")
+            .WithEnvironment("AspireFixture__PublicScope", "#lt");
+    }
 
     builder
         .AddProject<Projects.Pulsas_TrafficGenerator>("traffic-generator")

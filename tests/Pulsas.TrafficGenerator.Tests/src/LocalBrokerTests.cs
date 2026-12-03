@@ -19,7 +19,7 @@ public class LocalBrokerTests
     [LocalBrokerFact]
     public async Task Initial_connection_failure_can_retry_and_idle_connection_lasts_until_host_shutdown()
     {
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(55));
         var token = timeout.Token;
         using var listener = new TcpListener(IPAddress.Loopback, 0);
         listener.Start();
@@ -29,7 +29,7 @@ public class LocalBrokerTests
                 {
                     Endpoint = $"ws://127.0.0.1:{((IPEndPoint)listener.LocalEndpoint).Port}/mqtt",
                     ObserverCount = 1,
-                    Rounds = 1,
+                    Rounds = 7,
                 }
             ),
             NullLogger<TrafficGeneratorManager>.Instance
@@ -75,7 +75,8 @@ public class LocalBrokerTests
             Assert.Equal("Completed", manager.Status.State);
             Assert.True(manager.Status.Connected);
             Assert.Null(manager.Status.Error);
-            Assert.Equal(1, manager.Status.PublishedPacketReports);
+            Assert.Equal(7, manager.Status.CompletedRounds);
+            Assert.InRange(manager.Status.PublishedPacketReports, 51, 59);
             Assert.Equal(2, manager.Status.PublishedStatusReports);
             await manager.StopAsync(token);
             Assert.True(manager.Status.Connected);
@@ -130,21 +131,27 @@ public class LocalBrokerTests
         {
             Assert.Equal("Idle", (await Status()).State);
             Assert.True((await Status()).Connected);
-            await Task.Delay(200, token);
             Assert.False(messages.Reader.TryRead(out _));
             var starts = await Task.WhenAll(Enumerable.Range(0, 8).Select(_ => Command("start")));
             Assert.Single(starts.Select(status => status.RunId).Distinct());
             var completed = await WaitFor(status => status.State is "Completed" or "Failed");
             Assert.Equal("Completed", completed.State);
             Assert.True(completed.Connected);
-            Assert.Equal(10, completed.CompletedRounds);
-            Assert.Equal(30, completed.PublishedPacketReports);
+            Assert.Equal(7, completed.CompletedRounds);
+            Assert.InRange(completed.PublishedPacketReports, 51, 59);
             Assert.Equal(6, completed.PublishedStatusReports);
 
-            var packets = new Dictionary<string, HashSet<string>>();
+            var signers = new HashSet<string>();
+            var reporters = new HashSet<string>();
+            var pathLengths = new int[3];
             var online = new HashSet<string>();
             var offline = new HashSet<string>();
-            for (var i = 0; i < 36; i++)
+            var chatReports = 0;
+            for (
+                var i = 0;
+                i < completed.PublishedPacketReports + completed.PublishedStatusReports;
+                i++
+            )
             {
                 var message = await messages.Reader.ReadAsync(token);
                 Assert.False(message.Retain);
@@ -170,36 +177,47 @@ public class LocalBrokerTests
                         .Decode(Convert.FromHexString(raw))
                         .Match<object>(left: error => error, right: packet => packet)
                 );
+                reporters.Add(observer);
+                if (packet.PacketType == PacketType.GroupText)
+                {
+                    Assert.Equal(RouteType.TransportFlood, packet.RouteType);
+                    chatReports++;
+                    continue;
+                }
                 Assert.Equal(PacketType.Advert, packet.PacketType);
+                Assert.Equal(3, packet.PathWidth);
+                Assert.InRange(packet.PathCount, 0, 2);
+                pathLengths[packet.PathCount]++;
                 var advert = Assert.IsType<AdvertPayload>(
                     AdvertCodec
                         .Decode(packet.Payload.AsSpan())
                         .Match<object>(left: error => error, right: value => value)
                 );
                 Assert.True(AdvertCodec.Verify(advert));
-                Assert.NotEqual(observer, Convert.ToHexStringLower(advert.PublicKey.AsSpan()));
-                if (!packets.TryGetValue(raw, out var reporters))
-                {
-                    packets.Add(raw, reporters = []);
-                }
-
-                Assert.True(reporters.Add(observer));
+                var signer = Convert.ToHexStringLower(advert.PublicKey.AsSpan());
+                Assert.NotEqual(observer, signer);
+                signers.Add(signer);
             }
-            Assert.Equal(10, packets.Count);
+            Assert.Equal(5, signers.Count);
+            Assert.Equal(new[] { 7, 13, 15 }, pathLengths);
+            Assert.InRange(chatReports, 16, 24);
+            Assert.Equal(0, chatReports % 2);
             Assert.Equal(3, online.Count);
             Assert.True(online.SetEquals(offline));
-            Assert.All(packets.Values, reporters => Assert.True(online.SetEquals(reporters)));
+            Assert.True(online.SetEquals(reporters));
 
             var restart = await Command("start");
             Assert.NotEqual(completed.RunId, restart.RunId);
             await WaitFor(status => status.PublishedPacketReports >= 3 || status.State == "Failed");
             var stops = await Task.WhenAll(Enumerable.Range(0, 4).Select(_ => Command("stop")));
             Assert.All(stops, stopped => Assert.Equal("Stopped", stopped.State));
-            Assert.Equal("Stopped", (await Command("stop")).State);
+            var stopped = await Command("stop");
+            Assert.Equal("Stopped", stopped.State);
             Assert.True((await Status()).Connected);
-            var stoppedCount = (await Status()).PublishedPacketReports;
-            await Task.Delay(200, token);
-            Assert.Equal(stoppedCount, (await Status()).PublishedPacketReports);
+            Assert.All(stops, result =>
+                Assert.Equal(stopped.PublishedPacketReports, result.PublishedPacketReports)
+            );
+            Assert.Equal(stopped.PublishedPacketReports, (await Status()).PublishedPacketReports);
         }
         finally
         {

@@ -1,6 +1,9 @@
+using System.Security.Cryptography;
 using System.Text;
+using Funcky.Monads;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.Extensions.Configuration;
+using Pulsas.MeshCore.Packets;
 using Pulsas.PacketProcessing.Contracts.Chat;
 using Pulsas.Worker.ApiService.Configuration;
 using Xunit;
@@ -42,6 +45,87 @@ public class CompactConfigurationTests
         Assert.DoesNotContain(channels, c => c.Kind == ChannelKind.StandardPublic);
         Assert.All(channels.Where(c => c.ConfigurationId != "private"), c => Assert.True(c.Public));
         Assert.False(channels.Single(c => c.ConfigurationId == "private").Public);
+    }
+
+    [Theory]
+    [InlineData("{}")]
+    [InlineData("""{"chat":{"hashtags":["existing"]},"scopes":[{"name":"existing"}]}""")]
+    [InlineData(
+        """{"chat":{"hashtags":["existing","test"]},"scopes":[{"name":"existing"},{"name":"lt"}]}"""
+    )]
+    public void Aspire_fixture_augments_only_development_catalogues(string configured)
+    {
+        using var configuration = Build(
+            """{"AspireFixture":{"PublicHashtag":"#test","PublicScope":"#lt"}}""",
+            configured
+        );
+        using var withoutFixture = Build(configured);
+        var baseline = PacketConfiguration.Read(withoutFixture);
+        var production = PacketConfiguration.Read(configuration);
+        Assert.Equal(
+            baseline.Channels.Select(c => c.Name),
+            production.Channels.Select(c => c.Name)
+        );
+        Assert.Equal(baseline.Scopes.Select(s => s.Name), production.Scopes.Select(s => s.Name));
+
+        var development = PacketConfiguration.Read(configuration, isDevelopment: true);
+        Assert.Equal(
+            baseline.Channels.Select(c => c.Name).Append("#test").Distinct(),
+            development.Channels.Select(c => c.Name)
+        );
+        var fixtureChannel = Assert.Single(development.Channels, c => c.Name == "#test");
+        Assert.True(fixtureChannel.Public);
+        Assert.Equal(ChannelKind.Hashtag, fixtureChannel.Kind);
+        Assert.Equal(
+            baseline.Scopes.Select(s => s.Name).Append("#lt").Distinct(),
+            development.Scopes.Select(s => s.Name)
+        );
+    }
+
+    [Fact]
+    public void Transport_scope_matches_the_observed_code_without_exposing_private_or_ambiguous_names()
+    {
+        var payload = Convert.FromHexString(
+            "D93AAD88FC8AD97A0DCB8B5932272D320CA3228A5C99E19953FF8BE8305A0F83018E3C755868801E28F4517C519E4584AA2C4D"
+        );
+        using var configured = Build("""{"scopes":[{"name":"lt"}]}""");
+        var matcher = new TransportScopeMatcher(PacketConfiguration.Read(configured));
+        var scoped = PacketCodec.Create(
+            RouteType.TransportFlood,
+            PacketType.GroupText,
+            payload,
+            transportCodes: [0xE1, 0xCE, 0xCA, 0xFE]
+        );
+        Assert.Equal("#lt", matcher.MatchPublicScope(scoped).ToNullable());
+        Assert.Null(
+            matcher
+                .MatchPublicScope(
+                    PacketCodec.Create(RouteType.Flood, PacketType.GroupText, payload)
+                )
+                .ToNullable()
+        );
+        Assert.Null(
+            matcher
+                .MatchPublicScope(
+                    PacketCodec.Create(
+                        RouteType.TransportFlood,
+                        PacketType.GroupText,
+                        payload,
+                        transportCodes: [1, 2, 0xE1, 0xCE]
+                    )
+                )
+                .ToNullable()
+        );
+
+        var syntheticAlias = Convert.ToBase64String(SHA256.HashData("#lt"u8).AsSpan(0, 16));
+        using var ambiguous = Build(
+            $$"""{"scopes":[{"name":"lt"},{"name":"$fixture","key":"{{syntheticAlias}}"}]}"""
+        );
+        Assert.Null(
+            new TransportScopeMatcher(PacketConfiguration.Read(ambiguous))
+                .MatchPublicScope(scoped)
+                .ToNullable()
+        );
     }
 
     [Fact]

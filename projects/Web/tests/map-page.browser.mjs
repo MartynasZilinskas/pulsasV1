@@ -87,11 +87,19 @@ async function withMap(options, verify, prepare, data = {}) {
         const target = new URL(route.request().url());
         if (target.origin === "https://tiles.openfreemap.org") return route.abort();
         if (target.origin === origin && target.pathname === "/graphql") {
-            const { operationName, variables } = route.request().postDataJSON();
+            const { operationName, variables, query } = route.request().postDataJSON();
             if (operationName === "PacketHistory" && data.readHistory)
                 return route.fulfill({
                     json: { data: { meshPacketReceptions: await data.readHistory(variables) } },
                 });
+            if (operationName === "PacketReceptionOverview" && data.readOverview) {
+                assert.match(query, /selectedCandidate\s*\{\s*nodeId\s*\}/);
+                return route.fulfill({
+                    json: {
+                        data: { meshPacketReceptionById: await data.readOverview(variables.id) },
+                    },
+                });
+            }
             const receptionData = mapReceptionResponse(operationName, variables);
             if (receptionData) return route.fulfill({ json: { data: receptionData } });
             if (operationName === "InitialMapCenter")
@@ -186,6 +194,250 @@ const readCamera = (page) =>
 const localCenter = coordinates(23.9036, 54.8985);
 const localRelay = node(1, "Local relay", localCenter);
 const remoteRelay = node(3, "Remote relay", coordinates(-21.94, 64.15));
+
+test(
+    "selected reception uses the Storybook supported-route encoding without bridging gaps",
+    { timeout: 30_000 },
+    async () => {
+        const [first, second] = mapReceptions.slice(2, 4);
+        const next = Promise.withResolvers();
+        const subscription = Promise.withResolvers();
+        const requests = [];
+        const middleHop = node(38, "Middle hop", coordinates(23.871102, 54.908078));
+        const unrelated = node(40, "Unrelated node", coordinates(23.91, 54.883));
+        const resolved = (position, index) => ({
+            position,
+            prefix: nodeId(index).slice(-6),
+            width: 3,
+            outcome: "RESOLVED",
+            selectedCandidate: { nodeId: nodeId(index) },
+        });
+        const assessment = (reception, hops) => ({
+            ...reception,
+            pathAssessment: { ...reception.pathAssessment, hops },
+        });
+        const waitForRoute = async (page, lines, hops) => {
+            await page.waitForFunction(
+                ({ lineCount, hops }) => {
+                    const map = window.workspaceMap;
+                    if (!map?.getSource("paths") || !map.getSource("markers")) return false;
+                    const markedHops = map.queryRenderedFeatures({
+                        layers: ["preview-hop-number"],
+                    });
+                    return (
+                        new Set(
+                            map
+                                .queryRenderedFeatures({ layers: ["preview-path"] })
+                                .map(({ properties }) => properties.previewId),
+                        ).size === lineCount &&
+                        JSON.stringify(
+                            [
+                                ...new Set(
+                                    markedHops.map(({ properties }) =>
+                                        JSON.stringify([
+                                            properties.previewId,
+                                            properties.hopLabel,
+                                            properties.confidence,
+                                        ]),
+                                    ),
+                                ),
+                            ].sort(),
+                        ) === JSON.stringify(hops.map((hop) => JSON.stringify(hop)).sort())
+                    );
+                },
+                { lineCount: lines.length, hops },
+            );
+            const scene = await page.evaluate(async () => {
+                const map = window.workspaceMap;
+                const { features: paths } = await map.getSource("paths").getData();
+                const { features: markers } = await map.getSource("markers").getData();
+                return {
+                    lines: paths.map(({ geometry, properties }) => ({
+                        coordinates: geometry.coordinates,
+                        confidence: properties.confidence,
+                    })),
+                    hasGap: markers.some(({ properties }) => properties.presentation === "gap"),
+                };
+            });
+            assert.deepEqual(scene, { lines, hasGap: false });
+        };
+        await withMap(
+            desktop,
+            async (page) => {
+                await page.waitForFunction(() => window.workspaceMap.getZoom() === 11);
+                const camera = await readCamera(page);
+                const reference = await page.evaluate(async () => {
+                    const { mapCatalogue } = await import("/stories/map/map-catalogue.ts");
+                    const { scene } = mapCatalogue.paths.find(({ id }) => id === "mixed");
+                    return {
+                        lines: scene.paths.map(({ coordinates, confidence }) => ({
+                            coordinates,
+                            confidence,
+                        })),
+                        markers: scene.markers.filter(({ confidence }) => confidence === "strong"),
+                    };
+                });
+                const referenceHops = reference.markers.map(({ label, confidence }, index) => [
+                    nodeId(37 + index),
+                    label,
+                    confidence,
+                ]);
+                await page.locator(`[data-reception-id="${first.id}"]`).click();
+                await waitForRoute(page, reference.lines, referenceHops);
+                assert.deepEqual(
+                    await page.evaluate(() => {
+                        const map = window.workspaceMap;
+                        return {
+                            strokeWidth: map.getPaintProperty("preview-path", "line-width"),
+                            haloWidth: map.getPaintProperty("path-halo", "line-width"),
+                            cap: map.getLayoutProperty("preview-path", "line-cap"),
+                        };
+                    }),
+                    { strokeWidth: 4, haloWidth: 8, cap: "round" },
+                );
+                const [socket, id] = await subscription.promise;
+                const upsert = (record) =>
+                    socket.send(
+                        JSON.stringify({
+                            type: "next",
+                            id,
+                            payload: { data: { meshNodeChanged: record } },
+                        }),
+                    );
+                const stack = page.getByRole("button", { name: "Choose 2 overlapping nodes" });
+                const fan = page.getByRole("dialog", { name: "2 overlapping nodes", exact: true });
+                await stack.click();
+                await fan.waitFor();
+                await page.evaluate(async () => {
+                    const { nodeRegistryStore } = await import("/src/nodes/node-registry.ts");
+                    const source = window.workspaceMap.getSource("paths");
+                    const setData = source.setData.bind(source);
+                    window.routeWrites = 0;
+                    window.registryUpdates = 0;
+                    source.setData = (data) => {
+                        window.routeWrites++;
+                        return setData(data);
+                    };
+                    nodeRegistryStore.subscribe((state, previous) => {
+                        if (state.nodesById !== previous.nodesById) window.registryUpdates++;
+                    });
+                });
+                const writes = () => page.evaluate(() => window.routeWrites);
+                upsert({ ...unrelated, name: "Updated unrelated node" });
+                await page.waitForFunction(async (id) => {
+                    const { features } = await window.workspaceMap.getSource("markers").getData();
+                    return features.some(
+                        ({ properties }) =>
+                            properties.previewId === id &&
+                            properties.name === "Updated unrelated node",
+                    );
+                }, unrelated.id);
+                await page.evaluate(
+                    () =>
+                        new Promise((resolve) =>
+                            requestAnimationFrame(() => requestAnimationFrame(resolve)),
+                        ),
+                );
+                assert.equal(await writes(), 0, "unrelated registry update rewrote the route");
+                assert.ok(
+                    await fan.isVisible(),
+                    "unrelated registry update closed the overlap fan",
+                );
+
+                upsert(middleHop);
+                await page.waitForFunction(() => window.registryUpdates === 2);
+                await page.evaluate(
+                    () =>
+                        new Promise((resolve) =>
+                            requestAnimationFrame(() => requestAnimationFrame(resolve)),
+                        ),
+                );
+                assert.equal(await writes(), 0, "identical selected-hop upsert rewrote the route");
+                assert.ok(await fan.isVisible(), "identical upsert closed the overlap fan");
+
+                const moved = [23.875, 54.909];
+                upsert({ ...middleHop, location: coordinates(...moved) });
+                const movedLines = [
+                    {
+                        ...reference.lines[0],
+                        coordinates: [reference.lines[0].coordinates[0], moved],
+                    },
+                    {
+                        ...reference.lines[1],
+                        coordinates: [moved, reference.lines[1].coordinates[1]],
+                    },
+                ];
+                await page.waitForFunction(() => window.routeWrites === 1);
+                await waitForRoute(page, movedLines, referenceHops);
+                upsert({ ...middleHop, location: null });
+                await waitForRoute(page, [], [referenceHops[0], referenceHops[2]]);
+                upsert(middleHop);
+                await waitForRoute(page, reference.lines, referenceHops);
+
+                await page.locator(`[data-reception-id="${second.id}"]`).click();
+                try {
+                    await waitForRoute(page, [], []);
+                } finally {
+                    next.resolve();
+                }
+                await waitForRoute(
+                    page,
+                    [reference.lines[1]],
+                    [
+                        [nodeId(37), "1, 8", "strong"],
+                        [nodeId(38), "5", "strong"],
+                        [nodeId(39), "3, 6", "strong"],
+                    ],
+                );
+                assert.deepEqual(await readCamera(page), camera);
+                assert.deepEqual(requests, [first.id, second.id]);
+                await page.getByRole("button", { name: "Clear selection" }).click();
+                await waitForRoute(page, [], []);
+            },
+            exposeWorkspaceMap,
+            {
+                center: localCenter,
+                onSubscription: (socket, id) => subscription.resolve([socket, id]),
+                readPage: () =>
+                    registryPage([
+                        node(37, "Origin-side hop", coordinates(23.89257, 54.91074)),
+                        middleHop,
+                        node(39, "Last hop", coordinates(23.939816, 54.913632)),
+                        registryNodes[70],
+                        unrelated,
+                        localRelay,
+                        node(2, "Second relay", localCenter),
+                    ]),
+                readOverview: async (id) => {
+                    requests.push(id);
+                    if (id === first.id)
+                        return assessment(first, [
+                            resolved(0, 37),
+                            resolved(1, 38),
+                            resolved(2, 39),
+                        ]);
+                    assert.equal(id, second.id);
+                    await next.promise;
+                    return assessment(second, [
+                        resolved(0, 37),
+                        {
+                            position: 1,
+                            prefix: "ee0000",
+                            width: 3,
+                            outcome: "UNKNOWN",
+                            selectedCandidate: null,
+                        },
+                        resolved(2, 39),
+                        resolved(3, 71), // In the registry but unlocated.
+                        resolved(4, 38),
+                        resolved(5, 39),
+                        resolved(7, 37), // Missing position 6, repeated candidate.
+                    ]);
+                },
+            },
+        );
+    },
+);
 
 function waitForRegistry(page, state) {
     return page.waitForFunction(async (expected) => {

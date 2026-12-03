@@ -6,7 +6,10 @@ namespace Pulsas.Worker.ApiService.Configuration;
 
 public static class ScopeConfiguration
 {
-    public static ImmutableArray<ConfiguredTransportScope> Read(IConfiguration configuration)
+    public static ImmutableArray<ConfiguredTransportScope> Read(
+        IConfiguration configuration,
+        string? fixtureScope = null
+    )
     {
         var result = ImmutableArray.CreateBuilder<ConfiguredTransportScope>();
         var names = new HashSet<string>(StringComparer.Ordinal);
@@ -40,9 +43,21 @@ public static class ScopeConfiguration
                     "Only private transport scopes accept a configured Key."
                 );
             }
-            var key = privateScope
-                ? ConfigurationKeys.Read(section, allow32Bytes: false)
-                : SHA256.HashData(Encoding.UTF8.GetBytes(name))[..16];
+            Add(
+                name,
+                privateScope
+                    ? ConfigurationKeys.Read(section, allow32Bytes: false)
+                    : PublicKey(name)
+            );
+        }
+        if (fixtureScope is not null && names.Add(fixtureScope))
+        {
+            Add(fixtureScope, PublicKey(fixtureScope));
+        }
+        return result.ToImmutable();
+
+        void Add(string name, byte[] key)
+        {
             try
             {
                 result.Add(new(name, key));
@@ -52,6 +67,8 @@ public static class ScopeConfiguration
                 CryptographicOperations.ZeroMemory(key);
             }
         }
-        return result.ToImmutable();
     }
+
+    private static byte[] PublicKey(string name) =>
+        SHA256.HashData(Encoding.UTF8.GetBytes(name))[..16];
 }

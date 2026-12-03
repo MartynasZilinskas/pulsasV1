@@ -9,6 +9,7 @@ public static class LiveNotifications
 {
     public const string ReceptionProcessed = "pulsas_v1_reception_processed";
     public const string ChannelMessageAdded = "pulsas_v1_channel_message_added";
+    public const string ChannelMessageUpserted = "pulsas_v1_channel_message_upserted";
     public const string NodeChanged = "pulsas_v1_node_changed";
 
     public static async Task PublishAsync(

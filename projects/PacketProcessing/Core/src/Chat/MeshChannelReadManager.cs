@@ -162,11 +162,16 @@ public class MeshChannelReadManager(IDbContextFactory<TrackingDbContext> dbFacto
                     PacketId = row.PacketId!.Value,
                     PacketPayloadId = row.Packet!.ContentId,
                     row.ArrivedAt,
-                    LastArrivedAt = receptions
-                        .Where(other => other.Packet!.Content.ChatMessageId == message.Id)
-                        .Max(other => other.ArrivedAt),
                 })
                 .Take(1)
+            from stats in receptions
+                .Where(other => other.Packet!.Content.ChatMessageId == message.Id)
+                .GroupBy(_ => 1)
+                .Select(rows => new
+                {
+                    Last = rows.Max(row => row.ArrivedAt),
+                    Count = rows.LongCount(),
+                })
             select new MessageEvidence
             {
                 Id = message.Id,
@@ -177,7 +182,8 @@ public class MeshChannelReadManager(IDbContextFactory<TrackingDbContext> dbFacto
                 FirstPacketId = first.PacketId,
                 PacketPayloadId = first.PacketPayloadId,
                 FirstArrivedAt = first.ArrivedAt,
-                LastArrivedAt = first.LastArrivedAt,
+                LastArrivedAt = stats.Last,
+                ReceptionCount = stats.Count,
             };
     }
 
@@ -192,6 +198,7 @@ public class MeshChannelReadManager(IDbContextFactory<TrackingDbContext> dbFacto
         public required Guid PacketPayloadId { get; init; }
         public required Instant FirstArrivedAt { get; init; }
         public required Instant LastArrivedAt { get; init; }
+        public required long ReceptionCount { get; init; }
 
         public MessageRow ToMessageRow() =>
             new(
@@ -203,7 +210,8 @@ public class MeshChannelReadManager(IDbContextFactory<TrackingDbContext> dbFacto
                 FirstPacketId,
                 PacketPayloadId,
                 FirstArrivedAt,
-                LastArrivedAt
+                LastArrivedAt,
+                ReceptionCount
             );
     }
 

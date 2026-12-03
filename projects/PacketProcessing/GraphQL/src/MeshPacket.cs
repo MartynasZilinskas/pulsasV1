@@ -24,6 +24,9 @@ public record MeshPacket(
     [property: GraphQLIgnore] PacketReceptionStats? Stats
 ) : IPacketResult, IMeshPacketByIdResult
 {
+    public string? ScopeName { get; init; }
+    public string? UnresolvedScopeCode { get; init; }
+
     internal static IPacketResult From(PacketRow? row)
     {
         return row is not null
@@ -42,7 +45,16 @@ public record MeshPacket(
             PacketPayloadProjection.Read(row),
             row.ContentId,
             row.Stats
-        );
+        )
+        {
+            ScopeName = row.ResolvedScopeName is { } name && name.StartsWith('#') ? name : null,
+            UnresolvedScopeCode =
+                row.ResolvedScopeName?.StartsWith('#') != true
+                && row.TransportCodes is [var first, var second, _, _]
+                && (first != 0 || second != 0)
+                    ? Convert.ToHexString(row.TransportCodes.AsSpan(0, 2))
+                    : null,
+        };
 }
 
 [GraphQLName("MeshPacketPathHop")]

@@ -18,7 +18,10 @@ import {
 } from "react";
 import { ChannelDirectoryItem } from "../../components/channels/channel-directory-item";
 import { ChannelKindIcon } from "../../components/channels/channel-kind-icon";
-import { ChannelMessageRow } from "../../components/channels/channel-message-row";
+import {
+    ChannelMessageRow,
+    ChannelScopeBadge,
+} from "../../components/channels/channel-message-row";
 import { PacketTypeBadge, type PacketTypeCode } from "../../components/packets/packet-type-badge";
 import { RouteBadge } from "../../components/packets/route-badge";
 import { SectionError, StateRegion } from "../../components/ui/generic-states";
@@ -26,6 +29,7 @@ import { Panel, PanelHeader } from "../../components/ui/panel";
 import {
     useChannels,
     useChannelMessages,
+    useChannelTimeline,
     useMessageReceptions,
     type ChannelSummary,
     type Message,
@@ -81,6 +85,7 @@ function PacketFacts({ packet }: { packet: Packet }) {
                 </h4>
                 <PacketTypeBadge code={packet.payloadType as PacketTypeCode} passive />
                 <RouteBadge route={packet.route} />
+                <ChannelScopeBadge name={packet.scopeName} code={packet.unresolvedScopeCode} />
             </div>
             <dl className="channel-evidence-facts">
                 <div>
@@ -406,7 +411,10 @@ function ChannelThread({
     const historyIntent = useRef(false);
     const lastRequestedCursor = useRef<string | null>(null);
     const touchY = useRef<number | null>(null);
-    const messages = uniqueItems(query.data?.pages.flatMap((page) => page.items) ?? []).reverse();
+    const messages = useChannelTimeline(channelId, query.data);
+    const unavailable = channel === null;
+    const hasMessages = !unavailable && messages.length > 0;
+    const needsInitialHistory = Boolean(channelId && !hasMessages && !query.data);
     const hasOlder = Boolean(query.hasNextPage);
     const cursor = query.data?.pages.at(-1)?.nextCursor ?? null;
     const scopes = channel ? recommendedScopes : undefined;
@@ -450,7 +458,7 @@ function ChannelThread({
 
     function reconcilePosition() {
         const element = scroll.current;
-        if (!element?.clientHeight || !messages.length) return;
+        if (!element?.clientHeight || !hasMessages) return;
         if (!initialized.current || following.current) {
             element.scrollTop = element.scrollHeight;
             initialized.current = true;
@@ -494,7 +502,14 @@ function ChannelThread({
 
     useLayoutEffect(() => {
         reconcilePosition();
-    }, [messages.length, evidence?.id, query.isPending, query.isFetchingNextPage, query.isError]);
+    }, [
+        messages,
+        hasMessages,
+        evidence?.id,
+        query.isPending,
+        query.isFetchingNextPage,
+        query.isError,
+    ]);
 
     return (
         <section className="channels-thread" aria-labelledby="channels-thread-title">
@@ -517,11 +532,11 @@ function ChannelThread({
                         aria-describedby={hasScopes ? "channels-recommended-scopes" : undefined}
                     >
                         {channel?.name ??
-                            (channelId
-                                ? query.isPending
-                                    ? "Loading channel…"
-                                    : "Unavailable channel"
-                                : "Messages")}
+                            (unavailable
+                                ? "Unavailable channel"
+                                : channelId && !hasMessages && query.isPending
+                                  ? "Loading channel…"
+                                  : "Messages")}
                     </h2>
                     {hasScopes && (
                         <p className="channels-recommended-scopes" id="channels-recommended-scopes">
@@ -542,9 +557,9 @@ function ChannelThread({
             <StateRegion
                 className="channels-pane-state"
                 state={
-                    channelId && !query.data && query.isPending
+                    needsInitialHistory && query.isPending
                         ? "loading"
-                        : channelId && !query.data && query.isError
+                        : needsInitialHistory && query.isError
                           ? "error"
                           : "ready"
                 }
@@ -600,18 +615,18 @@ function ChannelThread({
                     }}
                 >
                     <div
-                        className={`channels-message-content${messages.length ? "" : " channels-message-content-empty"}`}
+                        className={`channels-message-content${hasMessages ? "" : " channels-message-content-empty"}`}
                     >
                         {!channelId ? (
                             <p className="channels-empty">Select a channel</p>
-                        ) : !query.isPending && !query.isError && !channel ? (
+                        ) : unavailable ? (
                             <SectionError
                                 title="Channel unavailable"
                                 description="Choose another channel from the directory."
                                 onRetry={onBack}
                                 retryLabel="Back to channels"
                             />
-                        ) : !messages.length ? (
+                        ) : !hasMessages ? (
                             <p className="channels-empty">No messages in this channel</p>
                         ) : (
                             <>
@@ -624,9 +639,15 @@ function ChannelThread({
                                             </span>
                                             <Button
                                                 className="channels-control"
-                                                onClick={() => {
+                                                onClick={(event) => {
                                                     if (hasOlder) requestOlder(true);
-                                                    else void query.refetch();
+                                                    else {
+                                                        if (event.currentTarget.matches(":focus"))
+                                                            scroll.current?.focus({
+                                                                preventScroll: true,
+                                                            });
+                                                        void query.refetch();
+                                                    }
                                                 }}
                                             >
                                                 Retry history
@@ -634,11 +655,13 @@ function ChannelThread({
                                         </>
                                     ) : (
                                         <span role="status">
-                                            {query.isFetchingNextPage
-                                                ? "Loading older messages…"
-                                                : hasOlder
-                                                  ? "Scroll up for older messages"
-                                                  : "Beginning of history"}
+                                            {query.isPending
+                                                ? "Loading message history…"
+                                                : query.isFetchingNextPage
+                                                  ? "Loading older messages…"
+                                                  : hasOlder
+                                                    ? "Scroll up for older messages"
+                                                    : "Beginning of history"}
                                         </span>
                                     )}
                                 </div>
@@ -653,7 +676,14 @@ function ChannelThread({
                                                 text={message.text}
                                                 arrival={message.firstArrivedAt}
                                                 receptionCount={message.receptionCount}
-                                                scopeName={previewScopeNames?.get(message.id)}
+                                                scopeName={
+                                                    message.firstPacket.scopeName ??
+                                                    previewScopeNames?.get(message.id)
+                                                }
+                                                unresolvedScopeCode={
+                                                    message.firstPacket.unresolvedScopeCode ??
+                                                    undefined
+                                                }
                                                 selected={evidence?.id === message.id}
                                                 evidenceId={evidenceId}
                                                 opensDialog={opensDialog}
@@ -671,7 +701,7 @@ function ChannelThread({
                     </div>
                 </div>
             </StateRegion>
-            {!atBottom && messages.length > 0 && (
+            {!atBottom && hasMessages && (
                 <div className="channels-latest">
                     <Button
                         className="channels-control"

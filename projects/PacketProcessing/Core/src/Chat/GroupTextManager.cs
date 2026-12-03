@@ -50,6 +50,12 @@ public class GroupTextManager(
         {
             return Option<AddedPublicMessage>.None;
         }
+        await ChatContentLock.AcquireAsync(database, packet.ContentId, cancellationToken);
+        await database.Entry(packet.Content).ReloadAsync(cancellationToken);
+        if (packet.Content.ChatMessageId is not null)
+        {
+            return Option<AddedPublicMessage>.None;
+        }
         if (
             matchingRevision is not null
             && packet.Content.GroupTextNoMatchRevision == matchingRevision
