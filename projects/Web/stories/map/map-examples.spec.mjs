@@ -503,9 +503,7 @@ test("hover and keyboard focus reveal full native and fan names without picking 
                 await showcase
                     .locator(".map-preview-stage")
                     .screenshot({ path: "../../.tmp/node-hover-fan.png" });
-            await fan
-                .getByRole("button", { name: "Collapse overlapping nodes", exact: true })
-                .hover();
+            await showcase.locator(".map-preview-zoom").hover();
             await hint.waitFor({ state: "hidden" });
             await fan.locator('[data-node-id="specimen-0"]').focus();
             await page.keyboard.press("Tab");
@@ -828,9 +826,7 @@ test("near-screen fan and dense chooser stay usable on a 320px touch map", async
                         JSON.stringify({ edge, box, edgeBounds }),
                     );
                 }
-                await fan
-                    .getByRole("button", { name: "Collapse overlapping nodes", exact: true })
-                    .tap();
+                await showcase.locator(".map-preview-zoom").tap();
             }
             await openStory("dense-overlap");
             await showcase

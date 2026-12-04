@@ -8,6 +8,7 @@ import {
 } from "@ui-sdk/react/resizable";
 import {
     useCallback,
+    useEffect,
     useLayoutEffect,
     useMemo,
     useRef,
@@ -114,6 +115,10 @@ export default function MapPage() {
     const [minimumMapHeight, setMinimumMapHeight] = useState<number | null>(null);
     const [clustered, setClustered] = useState(false);
     const [focusRequest, setFocusRequest] = useState(0);
+    const [dockRouteFit, setDockRouteFit] = useState<{
+        receptionId: string;
+        getLeftInset: () => number;
+    }>();
     const [lastLocatedNode, setLastLocatedNode] = useState<string>();
     const [viewportNodes, setViewportNodes] = useState<readonly string[] | null>(null);
     const overlapOrigin = useRef<HTMLCanvasElement | null>(null);
@@ -128,6 +133,9 @@ export default function MapPage() {
                 : visibleContext;
     }
     const { reception, node } = search;
+    useEffect(() => {
+        setDockRouteFit((request) => (request?.receptionId === reception ? request : undefined));
+    }, [reception]);
     const receptionDetail = useReceptionDetail(reception).data;
     const assessment = receptionDetail?.id === reception ? receptionDetail?.pathAssessment : null;
     const route = useSelectedReceptionRoute(anchorsById, reception, assessment?.hops);
@@ -332,6 +340,20 @@ export default function MapPage() {
         overlapOrigin.current = null;
     }
 
+    function activateDockReception(row: PacketTableRow, replace = false) {
+        setDockRouteFit({
+            receptionId: row.id,
+            getLeftInset: () => {
+                const view = mapView.current;
+                const panel = view?.querySelector(".map-workspace-nodes[data-open]");
+                return view && panel
+                    ? panel.getBoundingClientRect().right - view.getBoundingClientRect().left
+                    : 0;
+            },
+        });
+        selectReception(row, replace);
+    }
+
     function pick(ids: readonly string[]) {
         const available = ids.filter((id) => anchorsById.has(id));
         if (!available.length) return;
@@ -389,10 +411,13 @@ export default function MapPage() {
                         scene={scene}
                         selectedId={locatedNode ?? null}
                         focusRequest={focusRequest}
+                        routeFitRequest={
+                            dockRouteFit?.receptionId === reception ? dockRouteFit : undefined
+                        }
                         regional
                         onPick={pick}
                         clusterPickRevision={clusterPickRevision}
-                        onClearSelection={dismissLocalContext}
+                        onClearSelection={clearSelection}
                         onClusterToggle={(enabled) => {
                             cancelClusterPick();
                             setClustered(enabled);
@@ -507,9 +532,11 @@ export default function MapPage() {
                         <PacketTrafficReceptions
                             traffic={traffic}
                             compact={compact}
-                            onActivate={selectReception}
+                            onActivate={activateDockReception}
                             selectedId={reception}
-                            onNavigate={reception ? (row) => selectReception(row, true) : undefined}
+                            onNavigate={
+                                reception ? (row) => activateDockReception(row, true) : undefined
+                            }
                             selectionControls="map-active-panel"
                             preserveScroll
                         />

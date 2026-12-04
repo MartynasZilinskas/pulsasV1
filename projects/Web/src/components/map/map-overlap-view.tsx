@@ -2,7 +2,6 @@ import { Button } from "@ui-sdk/react/button";
 import {
     createPopoverController,
     Popover,
-    PopoverClose,
     PopoverContent,
     PopoverDescription,
     PopoverTitle,
@@ -272,9 +271,6 @@ export function MapOverlap({
                         ? "Display offsets only · lines lead to advertised positions"
                         : "Choose a node · advertised positions are unchanged"}
                 </PopoverDescription>
-                <PopoverClose className="map-overlap-close" aria-label="Collapse overlapping nodes">
-                    ×
-                </PopoverClose>
                 {displayedFan ? (
                     <>
                         <svg

@@ -102,6 +102,7 @@ type MapPreviewProps = {
     scene: MapPreviewScene;
     selectedId: string | null;
     focusRequest: number;
+    routeFitRequest?: { getLeftInset: () => number };
     regional?: boolean;
     onPick: (ids: readonly string[]) => void;
     clusterPickRevision?: RefObject<number>;
@@ -206,9 +207,10 @@ function updateMarkers(
         return source.updateData({ remove, add, update });
 }
 
-function fitBounds(map: MapLibre, bounds: LngLatBounds) {
-    const padding = Math.min(64, Math.floor(map.getContainer().clientWidth * 0.22));
-    map.fitBounds(bounds, { padding, maxZoom: 14.5, duration: 0 });
+function fitBounds(map: MapLibre, bounds: LngLatBounds, leftInset = 0, duration = 0) {
+    const margin = Math.min(64, Math.floor((map.getContainer().clientWidth - leftInset) * 0.22));
+    const padding = { left: leftInset + margin, right: margin, top: margin, bottom: margin };
+    map.fitBounds(bounds, { padding, maxZoom: 14.5, duration, linear: duration > 0 });
 }
 
 function fitScene(
@@ -281,6 +283,7 @@ const fixtureReportLayers = [
 ];
 const minZoom = 0;
 const maxZoom = 18;
+const selectionFocusDuration = 420;
 
 function frameDiagnosticsEnabled() {
     return new URLSearchParams(window.location.search).has("mapDiagnostics");
@@ -294,6 +297,7 @@ export function MapPreview({
     scene,
     selectedId,
     focusRequest,
+    routeFitRequest,
     regional = false,
     onPick,
     clusterPickRevision,
@@ -329,6 +333,7 @@ export function MapPreview({
     } | null>(null);
     const clusterSignature = useRef("[]");
     const lastFocus = useRef(0);
+    const lastRouteFit = useRef<typeof routeFitRequest>(undefined);
     const zoomTarget = useRef<number | null>(null);
     const descriptionId = useId();
     const [attempt, setAttempt] = useState(0);
@@ -354,10 +359,15 @@ export function MapPreview({
     } | null>(null);
     const [basemapAttempt, setBasemapAttempt] = useState(0);
     const [zoom, setZoom] = useState(11);
+    const [showCameraDebug] = useState(
+        () => presentation === "workspace" && frameDiagnosticsEnabled(),
+    );
+    const [cameraDebug, setCameraDebug] = useState<string>();
     const [clusters, setClusters] = useState<ReturnType<typeof visibleClusters>>([]);
     const [clusterError, setClusterError] = useState(false);
     const [centerPickMissed, setCenterPickMissed] = useState(false);
     const [spiderfy, setSpiderfy] = useState(true);
+    const spiderfyEnabled = presentation === "specimen" && spiderfy;
     const [overlaps, setOverlaps] = useState<ScreenOverlap[]>([]);
     const [expandedOverlap, setExpandedOverlap] = useState<string | null>(null);
     const overlapGroups = useRef<ScreenOverlap[]>([]);
@@ -373,14 +383,14 @@ export function MapPreview({
     });
     const pick = useEffectEvent((ids: readonly string[]) => {
         const overlap =
-            spiderfy &&
+            spiderfyEnabled &&
             overlapGroups.current.find((group) =>
                 group.nodes.some((node) => ids.includes(node.id)),
             );
         if (overlap && openOverlap.current) openOverlap.current(overlap.id);
         else {
             const fallback =
-                spiderfy &&
+                spiderfyEnabled &&
                 overlapFallbacks.current.find((group) =>
                     group.nodes.some((node) => ids.includes(node.id)),
                 );
@@ -425,6 +435,21 @@ export function MapPreview({
         observer.observe(root, { attributes: true, attributeFilter: ["data-theme"] });
         return () => observer.disconnect();
     }, [presentation]);
+
+    useEffect(() => {
+        if (!loadedMap || !showCameraDebug) return;
+        const update = () => {
+            const { lat, lng } = loadedMap.getCenter();
+            setCameraDebug(
+                `Zoom: ${loadedMap.getZoom().toFixed(2)} · Center: ${lat.toFixed(5)}, ${lng.toFixed(5)}`,
+            );
+        };
+        loadedMap.on("move", update);
+        update();
+        return () => {
+            loadedMap.off("move", update);
+        };
+    }, [loadedMap, showCameraDebug]);
 
     async function expandCluster(
         map: MapLibre,
@@ -786,7 +811,7 @@ export function MapPreview({
             );
             const ids = renderedIds(features);
             const group =
-                spiderfy &&
+                spiderfyEnabled &&
                 overlapGroups.current.find((group) =>
                     group.nodes.some((node) => ids.includes(node.id)),
                 );
@@ -834,7 +859,7 @@ export function MapPreview({
             canvas.removeEventListener("blur", hide);
             canvas.removeEventListener("keydown", escape);
         };
-    }, [loadedMap, specimenScene, scene.paths, clustered, expandedOverlap, spiderfy]);
+    }, [loadedMap, specimenScene, scene.paths, clustered, expandedOverlap, spiderfyEnabled]);
 
     useEffect(() => {
         setExpandedOverlap(null);
@@ -843,7 +868,7 @@ export function MapPreview({
         overlapFallbacks.current = [];
         if (!loadedMap) return;
         excludeRaisedLabels(loadedMap, selectedId);
-        if (!spiderfy) return;
+        if (!spiderfyEnabled) return;
         let dirty = true;
         let signature = "";
         const invalidate = () => {
@@ -854,21 +879,10 @@ export function MapPreview({
         };
         const collapse = () => {
             setExpandedOverlap(null);
-            if (regional) {
-                signature = "";
-                overlapGroups.current = [];
-                overlapFallbacks.current = [];
-                setOverlaps([]);
-            }
             invalidate();
         };
         const update = () => {
-            if (
-                !dirty ||
-                (regional && loadedMap.isMoving()) ||
-                !loadedMap.isSourceLoaded("markers")
-            )
-                return;
+            if (!dirty || !loadedMap.isSourceLoaded("markers")) return;
             dirty = false;
             const { clientWidth: width, clientHeight: height } = loadedMap.getCanvas();
             const zoom = loadedMap.getZoom();
@@ -904,8 +918,6 @@ export function MapPreview({
             signature = next;
             overlapGroups.current = groups;
             setOverlaps(groups);
-            if (presentation === "workspace")
-                setExpandedOverlap((id) => (groups.some((group) => group.id === id) ? id : null));
         };
         loadedMap.on("render", update);
         loadedMap.on("sourcedata", sourceChanged);
@@ -921,10 +933,10 @@ export function MapPreview({
             overlapGroups.current = [];
             overlapFallbacks.current = [];
         };
-    }, [loadedMap, specimenScene, scene.paths, clustered, spiderfy, regional, presentation]);
+    }, [loadedMap, specimenScene, clustered, spiderfyEnabled, regional]);
 
     const overlapMembership = JSON.stringify(
-        spiderfy
+        spiderfyEnabled
             ? overlaps.map((group) => ({ id: group.id, ids: group.nodes.map((node) => node.id) }))
             : [],
     );
@@ -1107,10 +1119,27 @@ export function MapPreview({
                 loadedMap.getZoom(),
                 zoomTarget.current ?? minZoom,
             );
-            loadedMap.easeTo({ center: [...selected.coordinates], zoom, duration: 420 });
+            loadedMap.easeTo({
+                center: [...selected.coordinates],
+                zoom,
+                duration: selectionFocusDuration,
+            });
         }
         lastFocus.current = focusRequest;
     }, [loadedMap, selected, focusRequest, regional]);
+
+    useEffect(() => {
+        if (!loadedMap || !routeFitRequest || lastRouteFit.current === routeFitRequest) return;
+        if (!scene.paths.length) return;
+        const bounds = new LngLatBounds();
+        for (const { coordinates } of scene.paths)
+            for (const point of coordinates) bounds.extend([...point]);
+        for (const { coordinates, confidence, presentation } of scene.markers)
+            if (confidence && presentation !== "gap") bounds.extend([...coordinates]);
+        lastRouteFit.current = routeFitRequest;
+        initialCameraDone.current = true;
+        fitBounds(loadedMap, bounds, routeFitRequest.getLeftInset(), selectionFocusDuration);
+    }, [loadedMap, routeFitRequest, scene.paths, scene.markers]);
 
     useEffect(() => {
         if (!loadedMap) return;
@@ -1386,7 +1415,7 @@ export function MapPreview({
             )}
         </>
     );
-    const instructions = `Drag or use arrow keys to pan. On touch, use two fingers. Use the map controls or + / − to zoom. Press Enter on the map to pick at the crosshair. Selecting a node zooms in.${spiderfy ? " Pick overlapping nodes to open a chooser." : ""} ${presentation === "workspace" ? "Pick a cluster to list its nodes. Press Escape on the map to dismiss a temporary view." : `Pick a cluster to expand it.${onClearSelection ? " Press Escape on the map to clear selection." : ""}`}`;
+    const instructions = `Drag or use arrow keys to pan. On touch, use two fingers. Use the map controls or + / − to zoom. Press Enter on the map to pick at the crosshair. Selecting a node zooms in. ${presentation === "workspace" ? "Pick a cluster or overlapping nodes to list its nodes." : `Pick a cluster to expand it.${spiderfyEnabled ? " Pick overlapping nodes to open a chooser." : ""}`}${onClearSelection ? " Press Escape on the map to clear selection." : ""}`;
 
     return (
         <div
@@ -1433,7 +1462,7 @@ export function MapPreview({
             {renderControls?.(ready)}
             <div className="map-preview-stage">
                 <div className="map-preview-canvas" ref={container} hidden={status === "error"} />
-                {ready && spiderfy && loadedMap && (
+                {ready && spiderfyEnabled && loadedMap && (
                     <MapOverlap
                         map={loadedMap}
                         groups={overlaps}
@@ -1478,17 +1507,22 @@ export function MapPreview({
                     </Button>
                 )}
             </div>
-            {(presentation === "specimen" || basemapStatus === "error") && (
+            {(presentation === "specimen" ||
+                basemapStatus === "error" ||
+                (ready && cameraDebug)) && (
                 <div className="map-preview-map-meta">
-                    <p role="status">
-                        {basemapStatus === "ready"
-                            ? "Live basemap · OpenFreeMap"
-                            : basemapStatus === "loading"
-                              ? "Loading OpenFreeMap basemap…"
-                              : basemapStatus === "error"
-                                ? "Basemap unavailable · Showing map evidence only"
-                                : null}
-                    </p>
+                    {ready && cameraDebug && <code>{cameraDebug}</code>}
+                    {(presentation === "specimen" || basemapStatus === "error") && (
+                        <p role="status">
+                            {basemapStatus === "ready"
+                                ? "Live basemap · OpenFreeMap"
+                                : basemapStatus === "loading"
+                                  ? "Loading OpenFreeMap basemap…"
+                                  : basemapStatus === "error"
+                                    ? "Basemap unavailable · Showing map evidence only"
+                                    : null}
+                        </p>
+                    )}
                     {basemapStatus === "error" && (
                         <Button
                             className="map-preview-button"

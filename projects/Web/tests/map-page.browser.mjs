@@ -195,6 +195,182 @@ const localCenter = coordinates(23.9036, 54.8985);
 const localRelay = node(1, "Local relay", localCenter);
 const remoteRelay = node(3, "Remote relay", coordinates(-21.94, 64.15));
 
+test("the Map diagnostics banner tracks zoom and center only when requested", async () => {
+    await withMap(
+        desktop,
+        async (page) => {
+            await page
+                .getByText("Zoom: 11.00 · Center: 54.89850, 23.90360", { exact: true })
+                .waitFor();
+            await page.getByRole("button", { name: "Zoom in", exact: true }).press("Enter");
+            await page
+                .getByText("Zoom: 12.00 · Center: 54.89850, 23.90360", { exact: true })
+                .waitFor();
+            await page.evaluate(() => window.workspaceMap.setZoom(15.75));
+            await page
+                .getByText("Zoom: 15.75 · Center: 54.89850, 23.90360", { exact: true })
+                .waitFor();
+            await page.evaluate(() => window.workspaceMap.panTo([23.91234, 54.92345]));
+            await page
+                .getByText("Zoom: 15.75 · Center: 54.92345, 23.91234", { exact: true })
+                .waitFor();
+
+            await page.goto(`${origin}/map`);
+            await page.locator('.map-preview[data-map-state="ready"]').waitFor();
+            assert.equal(await page.getByText(/^Zoom: \d/).count(), 0);
+        },
+        exposeWorkspaceMap,
+        { center: localCenter, readPage: () => registryPage([localRelay]) },
+    );
+});
+
+for (const reducedMotion of ["reduce", "no-preference"]) {
+    test(`low-zoom route stays geographic when fitting and panning (${reducedMotion})`, () =>
+        checkLowZoomPacketRoute(reducedMotion));
+}
+
+async function checkLowZoomPacketRoute(reducedMotion) {
+    const reception = mapReceptions[2];
+    const nearby = node(2, "Nearby relay", coordinates(23.9176, 54.9));
+    const last = node(3, "Last relay", coordinates(25, 55));
+    await withMap(
+        { ...desktop, reducedMotion },
+        async (page) => {
+            const canvas = page.getByLabel("Node map", { exact: true });
+            const zoomOut = page.getByRole("button", { name: "Zoom out", exact: true });
+            for (let zoom = 10; zoom >= 5; zoom--) {
+                await zoomOut.click();
+                await page.waitForFunction(
+                    (zoom) =>
+                        window.workspaceMap.getZoom() === zoom && !window.workspaceMap.isMoving(),
+                    zoom,
+                );
+            }
+            assert.equal(await page.locator(".map-overlap-stack").count(), 0);
+            const camera = await readCamera(page);
+            const trackOverlap = () =>
+                page.evaluate((id) => {
+                    const map = window.workspaceMap;
+                    const states = [];
+                    const zooms = new Set();
+                    const sample = () => {
+                        zooms.add(map.getZoom());
+                        const stacked = Boolean(document.querySelector(".map-overlap-stack"));
+                        const geographicHop = map
+                            .queryRenderedFeatures({ layers: ["preview-hop-number"] })
+                            .some(({ properties }) => properties.previewId === id);
+                        const state = `${stacked ? "stack" : "no stack"}${geographicHop ? " + geographic hop" : ""}`;
+                        if (states.at(-1) !== state) states.push(state);
+                    };
+                    const observer = new MutationObserver(sample);
+                    observer.observe(map.getContainer().parentElement, {
+                        childList: true,
+                        subtree: true,
+                    });
+                    map.on("render", sample);
+                    sample();
+                    window.stopTrackingOverlap = () => {
+                        observer.disconnect();
+                        map.off("render", sample);
+                        return { states, zooms: [...zooms] };
+                    };
+                }, localRelay.id);
+            const readOverlap = () => page.evaluate(() => window.stopTrackingOverlap());
+
+            await trackOverlap();
+            const packetRow = page.locator(`[data-reception-id="${reception.id}"]`);
+            if (reducedMotion === "no-preference") await packetRow.press("Enter");
+            else await packetRow.click();
+            await page.waitForFunction(
+                (id) =>
+                    !window.workspaceMap.isMoving() &&
+                    window.renderedMap.strongPathIds.length === 2 &&
+                    window.renderedMap.hopLabels[id] === "3",
+                last.id,
+            );
+            const { states: selectionStates, zooms } = await readOverlap();
+            const fittedZoom = (await readCamera(page)).zoom;
+            assert.ok(fittedZoom > camera.zoom, "packet activation fits the route");
+            assert.equal(
+                zooms.some((zoom) => zoom > camera.zoom && zoom < fittedZoom),
+                reducedMotion === "no-preference",
+                "packet fit renders intermediate zoom levels only when motion is allowed",
+            );
+            const routeIsUnobscured = await page.evaluate(async () => {
+                const map = window.workspaceMap;
+                const bounds = map.getCanvas().getBoundingClientRect();
+                const panel = document
+                    .querySelector(".map-workspace-node-panel")
+                    .getBoundingClientRect();
+                const { features } = await map.getSource("paths").getData();
+                return features
+                    .flatMap(({ geometry }) => geometry.coordinates)
+                    .every((position) => {
+                        const { x, y } = map.project(position);
+                        return (
+                            x > panel.right - bounds.left &&
+                            x < bounds.width &&
+                            y > 0 &&
+                            y < bounds.height
+                        );
+                    });
+            });
+            assert.ok(routeIsUnobscured, "the whole route fits beside the open node dock");
+
+            await page.evaluate((camera) => window.workspaceMap.jumpTo(camera), camera);
+
+            await trackOverlap();
+            const { x, y, width, height } = await canvas.boundingBox();
+            await page.mouse.move(x + width * 0.65, y + height / 2);
+            await page.mouse.down();
+            await page.mouse.move(x + width * 0.65 + 75, y + height / 2, { steps: 8 });
+            await page.waitForFunction(() => window.workspaceMap.isMoving());
+            await page.mouse.up();
+            await page.waitForFunction(() => !window.workspaceMap.isMoving());
+            const { states: panStates } = await readOverlap();
+            assert.notDeepEqual((await readCamera(page)).center, camera.center);
+            assert.deepEqual(
+                { selectionStates, panStates },
+                {
+                    selectionStates: ["no stack", "no stack + geographic hop"],
+                    panStates: ["no stack + geographic hop"],
+                },
+            );
+
+            const pannedCamera = await readCamera(page);
+            if (reducedMotion === "no-preference") await canvas.press("Escape");
+            else await canvas.click({ position: { x: width * 0.75, y: height / 2 } });
+            await page.waitForURL((url) => !url.searchParams.has("reception"));
+            await page.waitForFunction(() => window.renderedMap.strongPathIds.length === 0);
+            await page
+                .getByRole("region", { name: "Packet overview", exact: true })
+                .waitFor({ state: "hidden" });
+            assert.deepEqual(await readCamera(page), pannedCamera);
+        },
+        exposeWorkspaceMap,
+        {
+            center: localCenter,
+            readPage: () => registryPage([localRelay, nearby, last]),
+            readOverview: (id) => {
+                assert.equal(id, reception.id);
+                return {
+                    ...reception,
+                    pathAssessment: {
+                        ...reception.pathAssessment,
+                        hops: [localRelay, nearby, last].map(({ id }, position) => ({
+                            position,
+                            prefix: id.slice(-6),
+                            width: 3,
+                            outcome: "RESOLVED",
+                            selectedCandidate: { nodeId: id },
+                        })),
+                    },
+                };
+            },
+        },
+    );
+}
+
 test(
     "selected reception uses the Storybook supported-route encoding without bridging gaps",
     { timeout: 30_000 },
@@ -282,8 +458,10 @@ test(
                     label,
                     confidence,
                 ]);
-                await page.locator(`[data-reception-id="${first.id}"]`).click();
+                const firstRow = page.locator(`[data-reception-id="${first.id}"]`);
+                await firstRow.press("Space");
                 await waitForRoute(page, reference.lines, referenceHops);
+                assert.notDeepEqual(await readCamera(page), camera, "Space fits the route");
                 assert.deepEqual(
                     await page.evaluate(() => {
                         const map = window.workspaceMap;
@@ -295,6 +473,7 @@ test(
                     }),
                     { strokeWidth: 4, haloWidth: 8, cap: "round" },
                 );
+                await page.evaluate((camera) => window.workspaceMap.jumpTo(camera), camera);
                 const [socket, id] = await subscription.promise;
                 const upsert = (record) =>
                     socket.send(
@@ -304,10 +483,6 @@ test(
                             payload: { data: { meshNodeChanged: record } },
                         }),
                     );
-                const stack = page.getByRole("button", { name: "Choose 2 overlapping nodes" });
-                const fan = page.getByRole("dialog", { name: "2 overlapping nodes", exact: true });
-                await stack.click();
-                await fan.waitFor();
                 await page.evaluate(async () => {
                     const { nodeRegistryStore } = await import("/src/nodes/node-registry.ts");
                     const source = window.workspaceMap.getSource("paths");
@@ -339,10 +514,6 @@ test(
                         ),
                 );
                 assert.equal(await writes(), 0, "unrelated registry update rewrote the route");
-                assert.ok(
-                    await fan.isVisible(),
-                    "unrelated registry update closed the overlap fan",
-                );
 
                 upsert(middleHop);
                 await page.waitForFunction(() => window.registryUpdates === 2);
@@ -353,7 +524,8 @@ test(
                         ),
                 );
                 assert.equal(await writes(), 0, "identical selected-hop upsert rewrote the route");
-                assert.ok(await fan.isVisible(), "identical upsert closed the overlap fan");
+                await waitForRoute(page, reference.lines, referenceHops);
+                assert.deepEqual(await readCamera(page), camera, "identical upsert did not refit");
 
                 const moved = [23.875, 54.909];
                 upsert({ ...middleHop, location: coordinates(...moved) });
@@ -373,10 +545,17 @@ test(
                 await waitForRoute(page, [], [referenceHops[0], referenceHops[2]]);
                 upsert(middleHop);
                 await waitForRoute(page, reference.lines, referenceHops);
+                assert.deepEqual(await readCamera(page), camera, "registry updates did not refit");
 
-                await page.locator(`[data-reception-id="${second.id}"]`).click();
+                const historyLength = await page.evaluate(() => history.length);
+                await firstRow.press("ArrowDown");
                 try {
+                    await page.waitForURL((url) => url.searchParams.get("reception") === second.id);
+                    const secondRow = page.locator(`[data-reception-id="${second.id}"]`);
+                    assert.ok(await secondRow.evaluate((row) => row === document.activeElement));
+                    assert.equal(await page.evaluate(() => history.length), historyLength);
                     await waitForRoute(page, [], []);
+                    assert.deepEqual(await readCamera(page), camera, "pending route did not refit");
                 } finally {
                     next.resolve();
                 }
@@ -389,7 +568,11 @@ test(
                         [nodeId(39), "3, 6", "strong"],
                     ],
                 );
-                assert.deepEqual(await readCamera(page), camera);
+                assert.notDeepEqual(
+                    await readCamera(page),
+                    camera,
+                    "Arrow Down fits the new route",
+                );
                 assert.deepEqual(requests, [first.id, second.id]);
                 await page.getByRole("button", { name: "Clear selection" }).click();
                 await waitForRoute(page, [], []);
@@ -405,8 +588,6 @@ test(
                         node(39, "Last hop", coordinates(23.939816, 54.913632)),
                         registryNodes[70],
                         unrelated,
-                        localRelay,
-                        node(2, "Second relay", localCenter),
                     ]),
                 readOverview: async (id) => {
                     requests.push(id);
@@ -1514,54 +1695,48 @@ for (const [input, options] of [
     ["keyboard", desktop],
     ["touch", { viewport: { width: 390, height: 900 }, isMobile: true, hasTouch: true }],
 ]) {
-    test(`regional Spiderfy preserves selection and camera until an explicit ${input} pick`, async () => {
-        const secondRelay = node(2, "Second relay", localCenter);
+    test(`overlapping nodes at maximum zoom use the finder for ${input} selection`, async () => {
+        const secondRelay = node(2, "Second relay", coordinates(23.903635, 54.8985));
         await withMap(
             options,
             async (page) => {
                 const panel = page.getByRole("region", { name: "What's active", exact: true });
                 const canvas = page.locator(".maplibregl-canvas");
-                const stack = page.getByRole("button", { name: "Choose 2 overlapping nodes" });
-                const fan = page.getByRole("dialog", { name: "2 overlapping nodes", exact: true });
-                const second = fan.getByRole("button", { name: "Second relay · Repeater" });
-                const selectOnMap = () =>
-                    input === "keyboard" ? canvas.press("Enter") : stack.tap();
-                const urlNode = () => new URL(page.url()).searchParams.get("node");
-
-                await panel.getByRole("heading", { name: localRelay.name, exact: true }).waitFor();
-                await page.waitForFunction(() => !window.workspaceMap.isMoving());
-                const camera = await readCamera(page);
-                assert.equal(urlNode(), localRelay.id);
-                await stack.waitFor();
-                // Compact Map keeps the canvas behind a separately opened context panel.
                 const hide = page.getByRole("button", { name: "Hide nodes", exact: true });
                 if (await hide.isVisible()) await hide.click();
-
-                await selectOnMap();
-                await fan.waitFor();
-                assert.equal(await fan.getAttribute("data-overlap-layout"), "fan");
-                assert.equal(await fan.locator("[data-node-id]").count(), 2);
-                if (input === "keyboard") {
-                    await page.waitForFunction(() =>
-                        document.activeElement?.hasAttribute("data-node-id"),
-                    );
-                    await page.keyboard.press("Escape");
-                    assert.ok(
-                        await canvas.evaluate((element) => element === document.activeElement),
-                    );
-                } else {
-                    await fan.getByRole("button", { name: "Collapse overlapping nodes" }).tap();
-                }
-                await fan.waitFor({ state: "hidden" });
-                assert.equal(urlNode(), localRelay.id);
+                await page.evaluate(
+                    () =>
+                        new Promise((resolve) => {
+                            const map = window.workspaceMap;
+                            map.once("idle", resolve);
+                            map.setZoom(18);
+                        }),
+                );
+                assert.equal(await page.locator(".map-overlap-stack").count(), 0);
+                const camera = await readCamera(page);
+                assert.equal(camera.zoom, 18);
+                if (input === "keyboard") await canvas.press("Enter");
+                else await canvas.tap();
+                const list = panel.getByRole("listbox", { name: "Nodes in cluster", exact: true });
+                await list.waitFor();
+                assert.equal(await list.getByRole("option").count(), 2);
+                assert.equal(
+                    await page.getByRole("dialog", { name: /overlapping nodes/ }).count(),
+                    0,
+                );
                 assert.deepEqual(await readCamera(page), camera);
-
-                await selectOnMap();
-                if (input === "keyboard") await second.press("Enter");
-                else await second.tap();
+                if (input === "keyboard") {
+                    await panel
+                        .getByRole("searchbox", { name: "Search cluster nodes" })
+                        .fill("Second relay");
+                    await list.getByRole("option", { name: /^Second relay/ }).waitFor();
+                    await list.press("Home");
+                    await list.press("Enter");
+                } else {
+                    await list.getByRole("option", { name: /^Second relay/ }).tap();
+                }
                 await panel.getByRole("heading", { name: secondRelay.name, exact: true }).waitFor();
-                await fan.waitFor({ state: "hidden" });
-                assert.equal(urlNode(), secondRelay.id);
+                assert.equal(new URL(page.url()).searchParams.get("node"), secondRelay.id);
                 assert.equal(
                     await page.getByRole("button", { name: "Spiderfy", exact: true }).count(),
                     0,
@@ -1569,7 +1744,6 @@ for (const [input, options] of [
             },
             exposeWorkspaceMap,
             {
-                search: { node: localRelay.id },
                 center: localCenter,
                 readPage: () => registryPage([localRelay, secondRelay]),
             },
@@ -3209,6 +3383,7 @@ test("ready workspace omits metadata chrome and collapsed packets fit their head
                 ...(width < 500 ? { isMobile: true, hasTouch: true } : {}),
             },
             async (page) => {
+                await page.goto(`${origin}/map`);
                 await page.locator('.map-preview[data-basemap-state="ready"]').waitFor();
                 assert.equal(await page.locator(".map-preview-map-meta").count(), 0);
                 assert.equal(await page.locator(".map-workspace-fixture").count(), 0);
