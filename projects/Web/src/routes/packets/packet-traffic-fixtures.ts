@@ -1,5 +1,6 @@
 import type { PacketTableRow, PacketTableStatusRow } from "../../components/packets/packet-table";
 import type { PacketTypeCode } from "../../components/packets/packet-type-badge";
+import { packetTypeAppearance } from "../../components/packets/packet-type-palette";
 import type { RouteKind } from "../../components/packets/route-badge";
 import type {
     HistogramBucket,
@@ -11,38 +12,32 @@ const packetExamples = [
     {
         key: "0x04",
         label: "Advert",
-        color: "#2563eb",
         summary: "Hilltop repeater · node announcement",
     },
     {
         key: "0x02",
         label: "Text",
-        color: "#059669",
         summary: "Direct message · encrypted contents unavailable",
     },
-    { key: "0x05", label: "Group text", color: "#7c3aed", summary: "#baltics · group message" },
+    { key: "0x05", label: "Group text", summary: "#baltics · group message" },
     {
         key: "0x03",
         label: "Ack",
-        color: "#b45309",
         summary: "Acknowledgement for a received packet",
     },
     {
         key: "0x09",
         label: "Trace",
-        color: "#be185d",
         summary: "Path trace · signal samples reported",
     },
     {
         key: "unavailable",
         label: "Unavailable",
-        color: "#64748b",
         summary: "Payload type could not be decoded",
     },
 ] as const satisfies readonly {
     key: PacketTypeCode | "unavailable";
     label: string;
-    color: string;
     summary: string;
 }[];
 
@@ -65,9 +60,11 @@ const activityPattern = [
 const activity = [7, 3, 7].flatMap((scale) => activityPattern.map((count) => count * scale));
 
 export const trafficReferenceTime = new Date(start + activity.length * interval).toISOString();
-export const trafficSeries: readonly HistogramSeries[] = packetExamples.map(
-    ({ key, label, color }) => ({ key, label, color }),
-);
+export const trafficSeries: readonly HistogramSeries[] = packetExamples.map(({ key, label }) => ({
+    key,
+    label,
+    color: packetTypeAppearance(key).histogramColor,
+}));
 
 export type TrafficReception = PacketTableRow & { observer: string };
 

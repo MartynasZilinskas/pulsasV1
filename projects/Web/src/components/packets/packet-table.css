@@ -191,6 +191,12 @@
 .packet-reception-table td:has(.ks-type-badge[data-tone="green"]) {
     background: var(--ks-green-fill);
 }
+.packet-reception-table td:has(.ks-type-badge[data-tone="teal"]) {
+    background: var(--ks-packet-exchange-fill);
+}
+.packet-reception-table td:has(.ks-type-badge[data-tone="magenta"]) {
+    background: var(--ks-packet-type-group-data-fill);
+}
 .packet-reception-table td:has([data-tone="violet"]) {
     background: var(--ks-violet-fill);
 }

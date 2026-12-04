@@ -4,7 +4,9 @@ import {
     PacketTypeBadge,
     type PacketTypeCode,
 } from "../../src/components/packets/packet-type-badge";
+import { packetTypeAppearance } from "../../src/components/packets/packet-type-palette";
 import { RouteBadge, type RouteKind } from "../../src/components/packets/route-badge";
+import { packetTypes } from "../../src/receptions/packet-data";
 import "./packet-evidence.css";
 
 const packetVariants = [
@@ -137,6 +139,47 @@ const meta = {
 } satisfies Meta<typeof BadgeGallery>;
 export default meta;
 type Story = StoryObj<typeof meta>;
+
+export const PacketTypePalette: Story = {
+    render: () => (
+        <main className="story-packet-evidence">
+            <header>
+                <h1>Packet type palette</h1>
+                <p>Compare each histogram label with its packet badge.</p>
+            </header>
+            <table className="evidence-palette-table" aria-label="Packet type colors">
+                <thead>
+                    <tr>
+                        <th scope="col">Histogram label</th>
+                        <th scope="col">Badge</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {packetVariants.map(([code]) => {
+                        const { histogramColor } = packetTypeAppearance(code ?? "unavailable");
+                        return (
+                            <tr key={code ?? "unavailable"}>
+                                <th scope="row">
+                                    <span className="evidence-palette-label">
+                                        <span
+                                            className="evidence-palette-swatch"
+                                            style={{ backgroundColor: histogramColor }}
+                                            aria-hidden="true"
+                                        />
+                                        <span>{code ? packetTypes[code][1] : "Unavailable"}</span>
+                                    </span>
+                                </th>
+                                <td>
+                                    <PacketTypeBadge code={code} passive />
+                                </td>
+                            </tr>
+                        );
+                    })}
+                </tbody>
+            </table>
+        </main>
+    ),
+};
 
 export const CompactLabels: Story = {
     play: async ({ canvasElement, step }) => {

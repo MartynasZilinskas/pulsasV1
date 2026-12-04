@@ -1,0 +1,25 @@
+:root {
+    --ks-packet-type-request: light-dark(#00657e, #68d3ec);
+    --ks-packet-type-response: light-dark(#173e50, #afeafa);
+    --ks-packet-type-anonymous-request: light-dark(#006f79, #89b7ca);
+    --ks-packet-exchange-fill: light-dark(#e2f2f5, #213b43);
+    --ks-packet-type-text: light-dark(#1d5c43, #a9e2c3);
+    --ks-packet-type-group-text: light-dark(#297042, #74c493);
+    --ks-packet-type-group-data: light-dark(#941d59, #f695c5);
+    --ks-packet-type-group-data-fill: light-dark(#fae9f1, #49263b);
+    --ks-packet-type-ack: light-dark(#875007, #f1bd61);
+    --ks-packet-type-advert: light-dark(#294e7e, #8bbcff);
+    --ks-packet-type-control: light-dark(#20395c, #c4deff);
+    --ks-packet-type-path: light-dark(#6c478e, #b996ed);
+    --ks-packet-type-trace: light-dark(#4e367e, #dfc7ff);
+    --ks-packet-type-other: light-dark(#45505f, #c4cbd5);
+    --ks-packet-type-unavailable: light-dark(#636c7a, #a0a9b5);
+}
+
+:root,
+[data-theme="light"] {
+    --ks-packet-histogram-color-weight: 78%;
+}
+[data-theme="dark"] {
+    --ks-packet-histogram-color-weight: 67%;
+}

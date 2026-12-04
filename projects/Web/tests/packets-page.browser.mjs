@@ -71,6 +71,10 @@ const rows = (page) => page.locator("[data-reception-id]");
 const filterRail = (page) => page.getByRole("region", { name: "Packet filters", exact: true });
 const filterDrawer = (page) => page.getByRole("dialog", { name: "Packet filters", exact: true });
 const filters = (page) => filterRail(page).or(filterDrawer(page));
+const openFilterSection = async (container, name) => {
+    const heading = container.getByRole("button", { name, exact: true });
+    if ((await heading.getAttribute("aria-expanded")) === "false") await heading.press("Enter");
+};
 const showFilters = (page) => page.getByRole("button", { name: "Show filters", exact: true });
 const hideFilters = (page) => page.getByRole("button", { name: "Hide filters", exact: true });
 const closeFilters = (page) =>
@@ -82,8 +86,9 @@ const resizeDetails = (page) =>
     page.getByRole("separator", { name: "Resize reception details", exact: true });
 const detailDrawer = (page) => page.getByRole("dialog", { name: "Reception details", exact: true });
 const showDetails = (page) => page.getByRole("button", { name: "Show details", exact: true });
-const resetFilters = (page) =>
-    page.getByRole("button", { name: "Reset search and filters", exact: true });
+const hideDetails = (container) =>
+    container.getByRole("button", { name: "Hide details", exact: true });
+const resetFilters = (page) => page.getByRole("button", { name: "Clear filters", exact: true });
 const scroller = (page) => page.getByRole("region", { name: "Reception list scroll area" });
 const histogram = (page) => page.getByRole("figure", { name: /^All sample receptions over time/ });
 const textFitsOnOneLine = (locator) =>
@@ -236,7 +241,7 @@ test("desktop packets fills the viewport and toggles its in-flow filter rail", a
                 await filterRail(page)
                     .getByRole("button", { name: label, exact: true })
                     .getAttribute("aria-expanded"),
-                "true",
+                "false",
             );
         }
         await hideFilters(page).press("Enter");
@@ -344,7 +349,7 @@ test("packet code search, filters and reset compose without losing search or fil
         const reset = resetFilters(page);
         assert.equal(await reset.count(), 0);
         await search.fill("a41000");
-        assert.equal(await reset.innerText(), "Reset");
+        assert.equal(await reset.count(), 0);
         await page.waitForFunction(
             () => document.querySelectorAll("[data-reception-id]").length === 2,
         );
@@ -361,6 +366,7 @@ test("packet code search, filters and reset compose without losing search or fil
         assert.equal(await search.inputValue(), "");
         assert.ok(await search.evaluate((node) => node === document.activeElement));
         assert.equal(await reset.count(), 0);
+        await openFilterSection(filters(page), "Packet type");
         const type = filters(page).getByRole("checkbox", { name: "Text", exact: true });
         await type.focus();
         await page.keyboard.press("Space");
@@ -374,8 +380,8 @@ test("packet code search, filters and reset compose without losing search or fil
                     .evaluateAll((nodes) => nodes.map((node) => node.dataset.packetType))
             ).every((value) => value === "0x02"),
         );
-        assert.ok(await reset.isVisible(), "A filter alone makes Reset available");
-        assert.equal(await reset.locator(".packets-reset-count").innerText(), "1");
+        assert.ok(await reset.isVisible(), "A filter alone makes Clear filters available");
+        assert.equal(await showFilters(page).locator(".packets-filter-count").innerText(), "1");
         await search.fill("not-a-code");
         assert.ok(
             await page
@@ -384,9 +390,10 @@ test("packet code search, filters and reset compose without losing search or fil
         );
         await reset.press("Enter");
         assert.equal(await reset.count(), 0);
-        assert.equal(await search.inputValue(), "");
+        assert.equal(await search.inputValue(), "not-a-code");
         assert.ok(await showFilters(page).evaluate((node) => node === document.activeElement));
         await page.keyboard.press("Enter");
+        await openFilterSection(filters(page), "Packet type");
         assert.equal(await type.getAttribute("aria-checked"), "false");
         await noDocumentOverflow(page);
     });
@@ -458,6 +465,8 @@ test("arrival editor validates and applies a range; histogram zoom shares the fi
             "2026-11-19T14:14:43.928Z",
         );
         const search = page.getByRole("searchbox", { name: "Search by packet code" });
+        await openFilterSection(filters(page), "Packet type");
+        await openFilterSection(filters(page), "Region");
         const types = filters(page).getByRole("group", { name: "Packet type options" });
         const regions = filters(page).getByRole("group", { name: "Region options" });
         const advert = types.getByRole("checkbox", { name: "Advert", exact: true });
@@ -498,6 +507,7 @@ test("arrival editor validates and applies a range; histogram zoom shares the fi
         assert.equal(await page.locator(".time-histogram-brush[data-applied]").count(), 0);
         assert.equal(await editor.isVisible(), false);
         await resetFilters(page).click();
+        await page.getByRole("button", { name: "Clear packet code search" }).click();
         await closeFilters(page).click();
         await page.locator("[data-histogram-bucket]").nth(1).click();
         await page.getByRole("button", { name: "Zoom", exact: true }).click();
@@ -753,6 +763,16 @@ test("desktop reception details opens an inline inspector, browses, and restores
         assert.ok(await first.evaluate((node) => node === document.activeElement));
         await page.keyboard.press("Space");
         await details.waitFor();
+        assert.ok(await first.evaluate((node) => node === document.activeElement));
+        await page.keyboard.press("Space");
+        await details.waitFor({ state: "hidden" });
+        assert.equal(await first.getAttribute("aria-current"), "true");
+        assert.ok(await first.evaluate((node) => node === document.activeElement));
+        await page.keyboard.press("Space");
+        await details.waitFor();
+        const second = rows(page).nth(1);
+        await second.press("Space");
+        assert.equal(await second.getAttribute("aria-current"), "true");
         await page.keyboard.press("Escape");
         await details.waitFor({ state: "hidden" });
     });
@@ -873,11 +893,15 @@ test("desktop side panels coexist and reserve space to either side of the table"
             assert.ok(await inspector(page).isVisible());
             await showFilters(page).click();
             assert.deepEqual(await scroller(page).boundingBox(), center);
-            await inspector(page).getByRole("button", { name: "Close reception details" }).click();
+            await hideDetails(page).press("Enter");
             assert.deepEqual(await scroller(page).boundingBox(), listWithRail);
+            assert.equal(await showDetails(page).getAttribute("aria-expanded"), "false");
             await showDetails(page).click();
             await inspector(page).waitFor();
             assert.deepEqual(await scroller(page).boundingBox(), center);
+            await detailClose(inspector(page)).click();
+            assert.equal(await showDetails(page).count(), 0);
+            assert.equal(await rows(page).and(page.locator('[aria-current="true"]')).count(), 0);
             await noDocumentOverflow(page);
         });
     }
@@ -961,6 +985,11 @@ test("desktop sidebar headers align at default and minimum widths", async () => 
         await resizeFilters(page).press("Home");
         await resizeDetails(page).press("End");
         const header = await assertAligned();
+        for (const name of ["Packet type", "Scope", "Observer"])
+            await openFilterSection(rail, name);
+        await rail.getByRole("group", { name: "Filter options" }).evaluate((node) => {
+            node.scrollTop = 0;
+        });
         const region = rail.getByRole("button", { name: "Region", exact: true });
         const before = await region.boundingBox();
         await region.scrollIntoViewIfNeeded();
@@ -1114,11 +1143,16 @@ test("medium desktop keeps packet type labels and the table readable with classi
         { viewport: { width: 1200, height: 780 }, colorScheme: "dark" },
         async (page) => {
             const rail = filterRail(page);
+            await openFilterSection(rail, "Packet type");
             const types = rail.getByRole("group", { name: "Packet type options" });
             const typeList = types.locator(".ks-searchable-multi-select-scroll");
             assert.ok(
-                await typeList.evaluate((node) => node.scrollHeight <= node.clientHeight),
-                "The short list must not have its own vertical scrollbar",
+                await typeList.evaluate(
+                    (node) =>
+                        node.scrollHeight > node.clientHeight &&
+                        node.scrollWidth === node.clientWidth,
+                ),
+                "The packet type list scrolls vertically without clipping horizontally",
             );
             for (const label of ["Group text", "Unavailable"]) {
                 assert.ok(
@@ -1199,7 +1233,7 @@ test("mobile cards show packet search matches and can browse older receptions", 
                 exact: true,
             });
             await empty.waitFor();
-            await resetFilters(page).tap();
+            await page.getByRole("button", { name: "Clear packet code search" }).tap();
             await empty.waitFor({ state: "hidden", timeout: 4000 });
             assert.equal(await search.inputValue(), "");
             assert.equal(await resetFilters(page).count(), 0);
@@ -1256,6 +1290,7 @@ test("resizing between desktop panels and mobile drawers preserves filters, sear
     await withPackets({}, async (page) => {
         const table = page.getByRole("table", { name: "Packet receptions" });
         const search = page.getByRole("searchbox", { name: "Search by packet code" });
+        await openFilterSection(filterRail(page), "Packet type");
         await filterRail(page).getByRole("checkbox", { name: "Advert", exact: true }).click();
         await filterRail(page).getByRole("button", { name: "Edit arrival time" }).click();
         const editor = page.getByRole("dialog", { name: "Arrival time", exact: true });
@@ -1297,6 +1332,7 @@ test("resizing between desktop panels and mobile drawers preserves filters, sear
         assert.ok(await inspector(page).evaluate((node) => node.contains(document.activeElement)));
         assert.equal(await search.inputValue(), "a41000");
         assert.equal(await rows(page).count(), 2);
+        await openFilterSection(filterRail(page), "Packet type");
         assert.equal(
             await filterRail(page)
                 .getByRole("checkbox", { name: "Advert", exact: true })
@@ -1311,6 +1347,7 @@ test("resizing an open filters drawer returns focus to the desktop filter rail w
     await withPackets({ viewport: { width: 390, height: 844 } }, async (page) => {
         await showFilters(page).press("Enter");
         const drawer = filterDrawer(page);
+        await openFilterSection(drawer, "Packet type");
         const advert = drawer.getByRole("checkbox", { name: "Advert", exact: true });
         await advert.press("Space");
         assert.equal(await advert.getAttribute("aria-checked"), "true");
@@ -1318,13 +1355,14 @@ test("resizing an open filters drawer returns focus to the desktop filter rail w
         const rail = filterRail(page);
         await rail.waitFor();
         assert.equal(await drawer.count(), 0);
+        assert.ok(await rail.evaluate((node) => node.contains(document.activeElement)));
+        await openFilterSection(rail, "Packet type");
         assert.equal(
             await rail
                 .getByRole("checkbox", { name: "Advert", exact: true })
                 .getAttribute("aria-checked"),
             "true",
         );
-        assert.ok(await rail.evaluate((node) => node.contains(document.activeElement)));
         await page.setViewportSize({ width: 390, height: 844 });
         await showFilters(page).waitFor();
         assert.equal(await drawer.count(), 0);
@@ -1360,9 +1398,10 @@ test("SDK agents can search, open and reopen a reception on mobile", async () =>
             await drawer.waitFor();
             assert.ok(await drawer.getByText("A41000", { exact: true }).isVisible());
             const close = drawer.getByRole("button", { name: "Close reception details" });
-            await close.click();
+            await hideDetails(drawer).click();
             await drawer.waitFor({ state: "hidden" });
             await reopen.waitFor();
+            assert.equal(await reopen.textContent(), "Show details");
             assert.equal(await reopen.getAttribute("aria-haspopup"), "dialog");
             assert.equal(await reopen.locator('svg[aria-hidden="true"]').count(), 1);
             for (const width of [390, 320]) {
@@ -1386,7 +1425,8 @@ test("SDK agents can search, open and reopen a reception on mobile", async () =>
             assert.ok(await drawer.getByText("A41000", { exact: true }).isVisible());
             await close.click();
             await drawer.waitFor({ state: "hidden" });
-            await reopen.and(page.locator(":focus")).waitFor({ timeout: 4000 });
+            assert.equal(await reopen.count(), 0);
+            await rows(page).first().and(page.locator(":focus")).waitFor({ timeout: 4000 });
         },
         true,
     );
@@ -1410,7 +1450,7 @@ test("SDK agent discovers named packets controls and changes search, filters and
                     `${label} missing from SDK snapshot`,
                 );
             }
-            assert.ok(!snapshot.some((entry) => entry.label === "Reset search and filters"));
+            assert.ok(!snapshot.some((entry) => entry.label === "Clear filters"));
             const act = async (steps) => {
                 const result = await page.evaluate(async (steps) => {
                     const { agent } = await import("/tests/app-agent.mjs");
@@ -1449,7 +1489,16 @@ test("SDK agent discovers named packets controls and changes search, filters and
                 /All times/,
             );
             assert.ok((await rows(page).count()) > 1);
-            for (const label of ["Text", "No scope", "Kaunas 1", "KUN"]) {
+            const choices = [
+                ["Packet type", "Text"],
+                ["Scope", "No scope"],
+                ["Observer", "Kaunas 1"],
+                ["Region", "KUN"],
+            ];
+            for (const [section, label] of choices) {
+                assert.ok(snapshot.some((entry) => entry.label === section));
+                assert.ok(!snapshot.some((entry) => entry.label === label));
+                await act([{ ref: section, action: "setOpen", args: [true] }]);
                 const option = await page.evaluate(async (label) => {
                     const { agent } = await import("/tests/app-agent.mjs");
                     return agent
@@ -1473,10 +1522,11 @@ test("SDK agent discovers named packets controls and changes search, filters and
             await closeFilters(page).click();
             await filters(page).waitFor({ state: "hidden" });
             await act([
-                { ref: "Reset search and filters", action: "press" },
+                { ref: "Clear filters", action: "press" },
                 { ref: "Show filters", action: "press" },
             ]);
-            for (const label of ["Text", "No scope", "Kaunas 1", "KUN"]) {
+            for (const [section, label] of choices) {
+                await act([{ ref: section, action: "setOpen", args: [true] }]);
                 assert.equal(
                     await filters(page)
                         .getByRole("checkbox", { name: label, exact: true })
@@ -1537,16 +1587,15 @@ test("the compact toolbar fits arrival filter and reception actions without orph
             const arrival = await row.locator("time").getAttribute("datetime");
             const drawer = detailDrawer(page);
             await row.tap();
-            await detailClose(drawer).tap();
+            await hideDetails(drawer).tap();
             await row.and(page.locator(":focus")).waitFor();
-            assert.equal(await reset.locator(".packets-reset-count").innerText(), "1");
+            assert.equal(await filter.locator(".packets-filter-count").innerText(), "1");
             const cdp = await page.context().newCDPSession(page);
             const { nodes } = await cdp.send("Accessibility.getFullAXTree");
             await cdp.detach();
             const description = (name) =>
                 nodes.find((node) => !node.ignored && node.name?.value === name)?.description
                     ?.value;
-            assert.equal(description("Reset search and filters"), "1 active filter");
             assert.equal(
                 description("Show filters"),
                 "1 active filter 2026-11-19 16:14:43 – 16:15",
@@ -1606,7 +1655,7 @@ test("the compact toolbar fits arrival filter and reception actions without orph
             }
             await page.keyboard.press("Enter");
             assert.equal(await drawer.locator("time").getAttribute("datetime"), arrival);
-            await detailClose(drawer).press("Enter");
+            await hideDetails(drawer).press("Enter");
             await reopen.and(page.locator(":focus")).waitFor();
             assert.equal(await rows(page).count(), 1);
             await reset.press("Enter");
@@ -1819,12 +1868,16 @@ test("the touch reception toolbar opens overview in the same drawer and restores
                 .tap();
             await view.and(page.locator(":focus")).waitFor();
             await view.tap();
-            await detailClose(drawer).tap();
+            await hideDetails(drawer).tap();
             await opener.and(page.locator(":focus")).waitFor();
             await showDetails(page).tap();
+            await drawer
+                .getByRole("button", { name: "Back to reception details", exact: true })
+                .tap();
             assert.deepEqual(await dateTimes(summary), ["2026-11-19T14:00:32.142Z"]);
             await detailClose(summary).tap();
-            await showDetails(page).and(page.locator(":focus")).waitFor();
+            await opener.and(page.locator(":focus")).waitFor();
+            assert.equal(await showDetails(page).count(), 0);
             await noDocumentOverflow(page);
         },
     );
@@ -2245,7 +2298,7 @@ test("the inline packet inspector updates in place and retains an excluded exact
         );
 
         await hideFilters(page).press("Enter");
-        assert.equal(await resetFilters(page).locator(".packets-reset-count").innerText(), "1");
+        assert.equal(await showFilters(page).locator(".packets-filter-count").innerText(), "1");
         assert.ok(await details.isVisible());
         assert.equal(
             await rows(page).first().locator("time").getAttribute("datetime"),
@@ -2368,7 +2421,13 @@ test("the mobile details drawer keeps focus while keyboard navigation skips feed
             await marker.tap();
             assert.equal(await details.count(), 0);
             assert.equal(await marker.getByRole("button").count(), 0);
-            await opener.tap();
+            await opener.press("Space");
+            await details.waitFor();
+            await page.keyboard.press("Space");
+            await details.waitFor({ state: "hidden" });
+            await opener.and(page.locator(":focus")).waitFor();
+            assert.equal(await opener.getAttribute("aria-current"), "true");
+            await opener.press("Space");
             await details.waitFor();
             assert.match(await details.ariaSnapshot(), /Up and Down arrow keys/);
             assert.ok(await previous.isDisabled());
@@ -2403,7 +2462,8 @@ test("the mobile details drawer keeps focus while keyboard navigation skips feed
             assert.deepEqual(await dateTimes(details), ["2026-11-20T13:59:06.428Z"]);
             await close.press("Enter");
             await details.waitFor({ state: "hidden" });
-            await showDetails(page).and(page.locator(":focus")).waitFor();
+            await opener.and(page.locator(":focus")).waitFor();
+            assert.equal(await showDetails(page).count(), 0);
         },
     );
 });
@@ -2668,7 +2728,9 @@ test("packet filters scroll independently of the reception list in desktop and t
                 const before = await list.evaluate((node) => node.scrollTop);
                 const section = (name) => rail.getByRole("button", { name, exact: true });
                 for (const name of ["Packet type", "Scope", "Observer", "Region"]) {
-                    assert.equal(await section(name).getAttribute("aria-expanded"), "true");
+                    assert.equal(await section(name).getAttribute("aria-expanded"), "false");
+                    if (touch) await section(name).tap();
+                    else await section(name).press("Enter");
                 }
                 assert.ok(
                     await rail.evaluate(
@@ -2900,6 +2962,7 @@ test("scope, observer, region and type compose across hidden filters without cha
         const selectedTime = await dateTimes(details);
 
         const initial = await newest();
+        await openFilterSection(filter, "Packet type");
         await search.fill("advert");
         assert.ok(
             await filter
@@ -2922,6 +2985,7 @@ test("scope, observer, region and type compose across hidden filters without cha
         assert.equal(await choice("Advert").isVisible(), false);
         assert.deepEqual(await types(), ["0x02", "0x04"]);
 
+        for (const name of ["Scope", "Observer", "Region"]) await openFilterSection(filter, name);
         await choice("#baltics").click();
         await choice("Kaunas 1").click();
         assert.equal(await newest(), "reception-94-114");
@@ -2942,7 +3006,7 @@ test("scope, observer, region and type compose across hidden filters without cha
         assert.equal(await newest(), "reception-94-114");
 
         await hideFilters(page).press("Enter");
-        assert.equal(await resetFilters(page).locator(".packets-reset-count").innerText(), "4");
+        assert.equal(await showFilters(page).locator(".packets-filter-count").innerText(), "4");
         assert.equal(await newest(), "reception-94-114");
         assert.deepEqual(await bucketStarts(), domain);
         await bins.nth(4).click();
@@ -2950,13 +3014,15 @@ test("scope, observer, region and type compose across hidden filters without cha
             .getByRole("dialog", { name: "Selected time range", exact: true })
             .getByRole("button", { name: "Zoom", exact: true })
             .click();
-        assert.equal(await resetFilters(page).locator(".packets-reset-count").innerText(), "5");
+        assert.equal(await showFilters(page).locator(".packets-filter-count").innerText(), "5");
         assert.deepEqual(
             await rows(page).evaluateAll((nodes) => nodes.map((node) => node.dataset.receptionId)),
             ["reception-4-54", "reception-4-30", "reception-4-6"],
         );
         assert.deepEqual(await bucketStarts(), domain);
         await showFilters(page).press("Enter");
+        assert.match(await section("Region").innerText(), /1 selected/);
+        await openFilterSection(filter, "Region");
         assert.equal(await choice("KUN").getAttribute("aria-checked"), "true");
         await filter.getByRole("button", { name: "Clear arrival time", exact: true }).click();
         assert.equal(await newest(), "reception-94-114");
@@ -2994,6 +3060,7 @@ test("touch packet code search trims and matches partial input across history wi
             await search.fill("41000");
             assert.deepEqual(await codes(), ["A41000", "A41000"]);
             await showFilters(page).tap();
+            await filterDrawer(page).getByRole("button", { name: "Region", exact: true }).tap();
             await filterDrawer(page)
                 .getByRole("group", { name: "Region options" })
                 .getByRole("checkbox", { name: "KUN", exact: true })

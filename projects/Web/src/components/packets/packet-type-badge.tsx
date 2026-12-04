@@ -1,11 +1,11 @@
 import { ExplainedBadge } from "../ui/explained-badge";
 import { LucideGlyph, type LucideGlyphName } from "../ui/lucide-glyph";
+import { packetTypeAppearance } from "./packet-type-palette";
 import "./packet-type-badge.css";
 
 type PacketType = {
     label: string;
     glyph: LucideGlyphName;
-    tone?: "neutral" | "green" | "amber" | "blue" | "violet";
     token: string;
     name: string;
     note?: string;
@@ -21,7 +21,6 @@ const packetTypes = {
     },
     "0x02": {
         label: "Text",
-        tone: "green",
         glyph: "message-square",
         token: "TXT_MSG",
         name: "Text message",
@@ -29,7 +28,6 @@ const packetTypes = {
     },
     "0x03": {
         label: "Ack",
-        tone: "amber",
         glyph: "check",
         token: "ACK",
         name: "Acknowledgement",
@@ -37,14 +35,12 @@ const packetTypes = {
     },
     "0x04": {
         label: "Advert",
-        tone: "blue",
         glyph: "radio",
         token: "ADVERT",
         name: "Node advertisement",
     },
     "0x05": {
         label: "Text",
-        tone: "green",
         glyph: "users",
         token: "GRP_TXT",
         name: "Group text message",
@@ -59,7 +55,6 @@ const packetTypes = {
     "0x08": { label: "Path", glyph: "route", token: "PATH", name: "Returned path" },
     "0x09": {
         label: "Trace",
-        tone: "violet",
         glyph: "waypoints",
         token: "TRACE",
         name: "Trace collecting per-hop SNR",
@@ -114,13 +109,16 @@ export function PacketTypeBadge({
     passive?: boolean;
 }) {
     const packet: PacketType | undefined = code ? packetTypes[code] : undefined;
+    const type = code && packet ? code : "unavailable";
+    const { tone, color } = packetTypeAppearance(type);
     const glyph = icons && <LucideGlyph name={packet?.glyph ?? "circle-question-mark"} />;
     if (passive)
         return (
             <span
                 className="ks-badge ks-type-badge"
                 data-packet-type={code ?? "unavailable"}
-                data-tone={packet?.tone ?? "neutral"}
+                data-tone={tone}
+                style={{ color }}
             >
                 {glyph}
                 <span>{code === "0x05" ? "Group text" : (packet?.label ?? "Unavailable")}</span>
@@ -130,7 +128,8 @@ export function PacketTypeBadge({
         <ExplainedBadge
             className="ks-type-badge"
             data-packet-type={code ?? "unavailable"}
-            data-tone={packet?.tone ?? "neutral"}
+            data-tone={tone}
+            style={{ color }}
             aria-label={packet ? undefined : "??? (unavailable)"}
             explanation={
                 packet

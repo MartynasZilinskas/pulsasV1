@@ -36,6 +36,22 @@ test("desktop filters compose with code search and details open in the workspace
         main.getByRole("figure", { name: /^All sample receptions over time/ }),
     ).toBeVisible();
 
+    const packetType = filters.getByRole("button", { name: "Packet type", exact: true });
+    for (const name of ["Packet type", "Scope", "Observer", "Region"]) {
+        await expect(filters.getByRole("button", { name, exact: true })).toHaveAttribute(
+            "aria-expanded",
+            "false",
+        );
+    }
+    await expect(filters.getByRole("checkbox")).toHaveCount(0);
+    await packetType.focus();
+    await page.keyboard.press("Tab");
+    await expect(filters.getByRole("button", { name: "Scope", exact: true })).toBeFocused();
+    await page.keyboard.press("Shift+Tab");
+    await expect(packetType).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect(packetType).toHaveAttribute("aria-expanded", "true");
+    await expect(packetType).toBeFocused();
     await main.getByRole("searchbox", { name: "Search by packet code" }).fill("a41000");
     await filters.getByRole("checkbox", { name: "Text", exact: true }).press("Space");
     await expect(main.getByText("No receptions match the current filters.")).toBeVisible();
@@ -60,6 +76,32 @@ test("desktop filters compose with code search and details open in the workspace
     await expect(page.getByRole("navigation", { name: "Main navigation" })).toHaveCount(0);
 });
 
+for (const theme of ["light", "dark"]) {
+    test(`packet histogram bars match their breakdown swatches in ${theme} mode`, async ({
+        page,
+    }) => {
+        await page.setViewportSize({ width: 1440, height: 900 });
+        await page.goto(`/iframe.html?id=packets-packets-page--workspace&globals=theme:${theme}`);
+        await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
+        const bucket = page.locator("[data-histogram-bucket]").nth(1);
+        await bucket.hover();
+        const breakdown = page.locator(".time-histogram-counts");
+        const colors = new Map();
+        for (const name of ["Text", "Group text", "Trace"]) {
+            const swatch = breakdown.getByText(name, { exact: true }).locator("span");
+            colors.set(
+                name,
+                await swatch.evaluate((element) => getComputedStyle(element).backgroundColor),
+            );
+        }
+        expect(colors.get("Text")).not.toBe(colors.get("Group text"));
+        const segments = await bucket
+            .locator("span")
+            .evaluateAll((spans) => spans.map((span) => getComputedStyle(span).backgroundColor));
+        expect(segments).toEqual(expect.arrayContaining([...colors.values()]));
+    });
+}
+
 for (const width of [320, 390]) {
     test.describe(`Packets at ${width}px`, () => {
         test.use({ viewport: { width, height: 844 }, hasTouch: true, isMobile: true });
@@ -76,6 +118,10 @@ for (const width of [320, 390]) {
             await search.fill("a41000");
             await main.getByRole("button", { name: "Show filters" }).tap();
             const filters = page.getByRole("dialog", { name: "Packet filters" });
+            const packetType = filters.getByRole("button", { name: "Packet type", exact: true });
+            await expect(packetType).toHaveAttribute("aria-expanded", "false");
+            await expect(filters.getByRole("checkbox")).toHaveCount(0);
+            await packetType.tap();
             await filters.getByRole("checkbox", { name: "Text", exact: true }).tap();
             await filters.getByRole("button", { name: "Only Advert", exact: true }).tap();
             await expect(

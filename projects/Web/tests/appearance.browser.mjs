@@ -326,6 +326,7 @@ test("SDK agents can discover and change the appearance preference", async () =>
 test("neutral and semantic packet type labels stay distinct and readable in both themes", async () => {
     await withAppearance({ viewport: { width: 1440, height: 900 } }, async (context) => {
         const page = await openPackets(context);
+        await page.getByRole("button", { name: "Packet type", exact: true }).click();
         const badges = page
             .getByRole("group", { name: "Packet type options", exact: true })
             .locator(".ks-type-badge");
@@ -499,6 +500,7 @@ test("dark action fills, inputs, and focus use readable roles alongside crisp wh
                 "chrome and working surfaces have distinct roles",
             );
             const filters = page.getByRole("region", { name: "Packet filters", exact: true });
+            await filters.getByRole("button", { name: "Packet type", exact: true }).press("Enter");
             const textFilter = filters
                 .getByRole("group", { name: "Packet type options", exact: true })
                 .getByRole("checkbox", { name: "Text", exact: true });

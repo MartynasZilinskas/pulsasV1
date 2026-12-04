@@ -12,6 +12,59 @@ test.beforeEach(async ({ context, baseURL }) => {
     });
 });
 
+for (const theme of ["light", "dark"]) {
+    test(`histogram swatches are softer than badges and legible in ${theme} mode`, async ({
+        page,
+    }) => {
+        await page.setViewportSize({ width: 320, height: 700 });
+        await page.goto(
+            `${story("packet-evidence-badges--packet-type-palette")}&globals=theme:${theme}`,
+        );
+        await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
+        const table = page.getByRole("table", { name: "Packet type colors" });
+        const rows = table.locator("tbody tr");
+        await expect(rows).toHaveCount(17);
+        const mismatches = await rows.evaluateAll((items) => {
+            const canvas = document.createElement("canvas");
+            const context = canvas.getContext("2d", { willReadFrequently: true })!;
+            const luminance = (color: string) => {
+                context.fillStyle = color;
+                context.fillRect(0, 0, 1, 1);
+                const [r, g, b] = Array.from(context.getImageData(0, 0, 1, 1).data, (v) => {
+                    const channel = v / 255;
+                    return channel <= 0.04045
+                        ? channel / 12.92
+                        : ((channel + 0.055) / 1.055) ** 2.4;
+                });
+                return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+            };
+            const contrast = (a: number, b: number) =>
+                (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+            const surface = luminance(getComputedStyle(items[0].closest("table")!).backgroundColor);
+            return items
+                .filter((row) => {
+                    const swatch = row.querySelector('th[scope="row"] .evidence-palette-swatch');
+                    const badge = row.querySelector(".ks-type-badge");
+                    if (!swatch || !badge) return true;
+                    const fill = contrast(
+                        luminance(getComputedStyle(swatch).backgroundColor),
+                        surface,
+                    );
+                    const ink = contrast(luminance(getComputedStyle(badge).color), surface);
+                    return fill < 3 || fill >= ink;
+                })
+                .map((row) => row.textContent);
+        });
+        expect(mismatches).toEqual([]);
+        const groupData = table.getByRole("rowheader", { name: "Group data", exact: true });
+        await expect(groupData).toBeVisible();
+        await expect(groupData.locator(".evidence-palette-swatch")).toHaveCSS("width", "8px");
+        expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(
+            true,
+        );
+    });
+}
+
 test("Storybook Controls apply all seven indicators to the dense paths without adding a canvas control", async ({
     page,
 }) => {

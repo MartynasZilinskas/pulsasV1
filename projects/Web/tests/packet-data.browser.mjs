@@ -5,6 +5,7 @@ import { chromium } from "playwright";
 import { createServer } from "vite";
 
 const gateway = "http://127.0.0.1:5100";
+const openFilter = (page, name) => page.getByRole("button", { name, exact: true }).click();
 async function assertEventually(check) {
     const deadline = Date.now() + 5000;
     for (;;) {
@@ -102,7 +103,15 @@ test("the Packets histogram refreshes its own rolling tail and zooms to the samp
     });
     const original = [
         bucket("14:00:00", "14:15:00"),
-        bucket("14:15:00", "14:30:00", 10),
+        {
+            from: at("14:15:00"),
+            to: at("14:30:00"),
+            packetTypes: [
+                { packetType: "ADVERT", count: 8 },
+                { packetType: "GROUP_TEXT", count: 1 },
+                { packetType: "GROUP_DATA", count: 1 },
+            ],
+        },
         bucket("14:30:00", "14:45:00", 3),
     ];
     const missed = [
@@ -131,8 +140,20 @@ test("the Packets histogram refreshes its own rolling tail and zooms to the samp
             });
         if (operationName === "PacketHistory") {
             history.push(variables);
+            const groupText = reception("group-text", 5);
+            groupText.packet.payload = { __typename: "GroupTextPayload", type: 5 };
+            const groupData = reception("group-data", 6);
+            groupData.packet.payload = { __typename: "GroupDataPayload", type: 6 };
             return route.fulfill({
-                json: { data: { meshPacketReceptions: connection([reception("histogram-row")]) } },
+                json: {
+                    data: {
+                        meshPacketReceptions: connection([
+                            reception("histogram-row"),
+                            groupText,
+                            groupData,
+                        ]),
+                    },
+                },
             });
         }
         assert.equal(operationName, "PacketReceptionHistogram");
@@ -171,10 +192,58 @@ test("the Packets histogram refreshes its own rolling tail and zooms to the samp
         await page.getByRole("button", { name: "Last 24h" }).getAttribute("aria-pressed"),
         "true",
     );
+    const toolbar = page.locator(".packets-toolbar");
+    const toolbarCenters = () =>
+        toolbar.locator("input, button:visible").evaluateAll((controls) =>
+            controls.map((control) => {
+                const { y, height } = control.getBoundingClientRect();
+                return { center: y + height / 2, height };
+            }),
+        );
+    const wideControls = await toolbarCenters();
+    for (const { center, height } of wideControls) {
+        assert.ok(Math.abs(center - wideControls[0].center) < 1);
+        assert.equal(height, wideControls[0].height);
+    }
+    const chartBounds = () =>
+        page.locator(".packets-histogram-body").evaluate((el) => {
+            const { y, height } = el.getBoundingClientRect();
+            return { y, height };
+        });
+    const resultsTop = () =>
+        page.locator(".packets-results-count").evaluate((el) => el.getBoundingClientRect().top);
+    const initialChart = await chartBounds();
+    const initialResultsTop = await resultsTop();
     assert.deepEqual(requests[0], { window: "ROLLING_DAY", filter: {}, refreshCursor: null });
     await bins.first().hover();
     await page.getByText("0 receptions", { exact: true }).waitFor();
     assert.equal(await page.getByText("Histogram could not be loaded.").count(), 0);
+    const mixedBucket = bins.nth(1);
+    await mixedBucket.hover();
+    const segments = await mixedBucket
+        .locator("span")
+        .evaluateAll((spans) => spans.map((span) => getComputedStyle(span).backgroundColor));
+    const breakdown = page.locator(".time-histogram-counts");
+    const badgeColors = [];
+    const swatchColors = [];
+    for (const [type, name] of [
+        ["0x04", "Advert"],
+        ["0x05", "Group text"],
+        ["0x06", "Group data"],
+    ]) {
+        const badge = page.locator(`.packet-reception-table [data-packet-type="${type}"]`);
+        const { color, fill } = await badge.evaluate((element) => ({
+            color: getComputedStyle(element).color,
+            fill: getComputedStyle(element.closest("td")).backgroundColor,
+        }));
+        const swatch = breakdown.getByText(name, { exact: true }).locator("span");
+        swatchColors.push(await swatch.evaluate((span) => getComputedStyle(span).backgroundColor));
+        badgeColors.push({ color, fill });
+    }
+    assert.deepEqual(segments, swatchColors);
+    assert.notEqual(swatchColors[1], swatchColors[2]);
+    assert.notEqual(badgeColors[1].color, badgeColors[2].color);
+    assert.notEqual(badgeColors[1].fill, badgeColors[2].fill);
     const showOpenCount = async (count) => {
         await bins.last().hover();
         await page.getByText(`${count} receptions`, { exact: true }).waitFor();
@@ -268,6 +337,10 @@ test("the Packets histogram refreshes its own rolling tail and zooms to the samp
     );
 
     let weekSnapshot = 0;
+    let releaseWeek;
+    const heldWeek = new Promise((resolve) => {
+        releaseWeek = resolve;
+    });
     response = async ({ refreshCursor, window }) => {
         if (refreshCursor === "same") {
             await heldTail;
@@ -280,19 +353,41 @@ test("the Packets histogram refreshes its own rolling tail and zooms to the samp
             result.data.meshPacketReceptionHistogram.isSnapshot = false;
             return result;
         }
-        if (window === "ROLLING_WEEK")
+        if (window === "ROLLING_WEEK") {
+            await heldWeek;
             return snapshot(original, ++weekSnapshot === 1 ? "expired" : "fresh", at("14:33:00"));
+        }
         return { errors: [{ message: "Could not read" }] };
     };
     await page.clock.fastForward(30_001);
     await assertEventually(() => assert.equal(requests.at(-1).refreshCursor, "same"));
-    await page.getByRole("button", { name: "Last 7d" }).click();
+    await page.setViewportSize({ width: 390, height: 844 });
+    const period = page.getByRole("combobox", { name: "Histogram period" });
+    assert.equal(await period.innerText(), "Last 24h");
+    const [search, ...actions] = await toolbarCenters();
+    assert.ok(actions.length >= 3);
+    assert.ok(actions.every(({ center }) => center > search.center + 20));
+    assert.ok(actions.every(({ center }) => Math.abs(center - actions[0].center) < 1));
+    assert.ok(actions.every(({ height }) => height === search.height));
+    await period.press("ArrowDown");
+    await page.getByRole("option", { name: "Last 7d", exact: true }).click();
+    await page.setViewportSize({ width: 1440, height: 900 });
+    assert.equal(
+        await page.getByRole("button", { name: "Last 7d" }).getAttribute("aria-pressed"),
+        "true",
+    );
+    await page.getByRole("status").filter({ hasText: "Loading histogram…" }).waitFor();
+    assert.deepEqual(await chartBounds(), initialChart);
+    assert.equal(await resultsTop(), initialResultsTop);
+    releaseWeek();
     await assertEventually(async () =>
         assert.deepEqual(
             await starts(),
             original.map(({ from }) => from),
         ),
     );
+    assert.deepEqual(await chartBounds(), initialChart);
+    assert.equal(await resultsTop(), initialResultsTop);
     releaseTail();
     await page.clock.fastForward(30_001);
     await assertEventually(() =>
@@ -335,9 +430,12 @@ test("the Packets histogram refreshes its own rolling tail and zooms to the samp
     assert.equal(requests.length, requestCount, "a bounded range that includes today never polls");
     await page.getByRole("button", { name: "Clear arrival time" }).click();
     await page.getByRole("status").filter({ hasText: "Histogram could not be loaded." }).waitFor();
+    assert.deepEqual(await chartBounds(), initialChart);
+    assert.equal(await resultsTop(), initialResultsTop);
     assert.deepEqual(requests.at(-1), { window: "ROLLING_WEEK", filter: {}, refreshCursor: null });
     assert.equal(await bins.count(), 0, "an error never displays synthetic zero buckets");
     response = () => snapshot(original, "filtered", at("14:33:00"));
+    await openFilter(page, "Packet type");
     await page.getByRole("checkbox", { name: "Advert", exact: true }).click();
     await bins.first().waitFor();
     const filtered = { packetTypes: ["ADVERT"] };
@@ -355,6 +453,33 @@ test("the Packets histogram refreshes its own rolling tail and zooms to the samp
         reception("filtered-advert", 4, at("14:33:00")),
     ]);
     await showOpenCount(4);
+    const row = page.locator(`[data-reception-id="${uuid("histogram-row")}"]`);
+    const showDetails = page.getByRole("button", { name: "Show details", exact: true });
+    const hideDetails = page.getByRole("button", { name: "Hide details", exact: true });
+    const urlSearch = () => new URL(page.url()).searchParams;
+    await row.press("Enter");
+    await hideDetails.press("Enter");
+    const selectedUrl = page.url();
+    assert.equal(urlSearch().get("reception"), uuid("histogram-row"));
+    assert.equal(await row.getAttribute("aria-current"), "true");
+    await showDetails.press("Enter");
+    assert.equal(page.url(), selectedUrl);
+    await page.getByRole("button", { name: "Close reception details" }).press("Enter");
+    await page.waitForURL((url) => !url.searchParams.has("reception"));
+    const selectedSearch = new URL(selectedUrl).searchParams;
+    selectedSearch.delete("reception");
+    assert.equal(urlSearch().toString(), selectedSearch.toString());
+    assert.equal(await showDetails.count(), 0);
+    assert.equal(await hideDetails.count(), 0);
+    assert.equal(await row.getAttribute("aria-current"), null);
+    await page.getByRole("button", { name: "Clear filters" }).click();
+    await assertEventually(() =>
+        assert.deepEqual(requests.at(-1), {
+            window: "ROLLING_WEEK",
+            filter: {},
+            refreshCursor: null,
+        }),
+    );
 });
 
 test(
@@ -670,6 +795,8 @@ test(
         await assertEventually(() =>
             assert.ok(requests.some((r) => r.operationName === "PacketFilterOptions")),
         );
+        await openFilter(page, "Observer");
+        await openFilter(page, "Region");
         assert.equal(await catalogEmpty.count(), 0, "pending catalogs are not empty");
         const failedCatalog = page.waitForResponse(
             (response) =>
@@ -689,6 +816,8 @@ test(
         catalogScenario = "empty";
         await page.reload();
         await waitForOperation(2);
+        await openFilter(page, "Observer");
+        await openFilter(page, "Region");
         await assertEventually(async () => assert.equal(await catalogEmpty.count(), 2));
 
         catalogScenario = "populated";
@@ -705,6 +834,23 @@ test(
         assert.ok(
             await page.getByRole("searchbox", { name: /Search by packet code/ }).isDisabled(),
         );
+        await openFilter(page, "Packet type");
+        const typeOptions = page.getByRole("group", { name: "Packet type options", exact: true });
+        const typeList = typeOptions.locator(".ks-searchable-multi-select-scroll");
+        const rawCustom = typeOptions.getByRole("checkbox", { name: "Raw custom", exact: true });
+        assert.ok(await typeList.evaluate((list) => list.scrollHeight > list.clientHeight));
+        await typeList.hover();
+        await page.mouse.wheel(0, 400);
+        await assertEventually(async () =>
+            assert.ok(await typeList.evaluate((list) => list.scrollTop > 0)),
+        );
+        await typeOptions
+            .getByRole("checkbox", { name: "Reserved 0x0E", exact: true })
+            .press("Tab");
+        await page.keyboard.press("Tab");
+        assert.ok(await rawCustom.evaluate((option) => option === document.activeElement));
+        await openFilter(page, "Observer");
+        await openFilter(page, "Region");
         assert.ok(
             await page.getByRole("checkbox", { name: "Unavailable", exact: true }).isDisabled(),
         );

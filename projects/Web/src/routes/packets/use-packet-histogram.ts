@@ -2,6 +2,8 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ClientError } from "graphql-request";
 import { useEffect, useMemo, useState } from "react";
 import { useStore } from "zustand";
+import type { PacketTypeCode } from "../../components/packets/packet-type-badge";
+import { packetTypeAppearance } from "../../components/packets/packet-type-palette";
 import type { HistogramSeries } from "../../components/ui/time-histogram";
 import {
     PacketReceptionHistogramDocument,
@@ -26,31 +28,17 @@ export const packetHistogramPresets = {
 } as const satisfies Partial<Record<MeshPacketReceptionHistogramWindow, string>>;
 export type PacketHistogramPreset = keyof typeof packetHistogramPresets;
 
-const colors = [
-    "#2563eb",
-    "#0e7490",
-    "#059669",
-    "#b45309",
-    "#2563eb",
-    "#7c3aed",
-    "#0f766e",
-    "#9f1239",
-    "#4d7c0f",
-    "#be185d",
-    "#a16207",
-    "#4338ca",
-    "#475569",
-    "#64748b",
-    "#78716c",
-    "#a21caf",
-];
 const series: readonly HistogramSeries[] = [
-    ...Object.values(packetTypes).map(([key, label], index) => ({
+    ...Object.entries(packetTypes).map(([code, [key, label]]) => ({
         key,
         label,
-        color: colors[index],
+        color: packetTypeAppearance(code as PacketTypeCode).histogramColor,
     })),
-    { key: "unavailable", label: "Unavailable", color: "#64748b" },
+    {
+        key: "unavailable",
+        label: "Unavailable",
+        color: packetTypeAppearance("unavailable").histogramColor,
+    },
 ];
 
 type Histogram = PacketReceptionHistogramQuery["meshPacketReceptionHistogram"];

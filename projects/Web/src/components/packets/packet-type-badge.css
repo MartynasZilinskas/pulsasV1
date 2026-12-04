@@ -2,3 +2,9 @@
     flex-wrap: nowrap;
     white-space: nowrap;
 }
+.ks-type-badge[data-tone="teal"] {
+    --ks-tone-fill: var(--ks-packet-exchange-fill);
+}
+.ks-type-badge[data-tone="magenta"] {
+    --ks-tone-fill: var(--ks-packet-type-group-data-fill);
+}

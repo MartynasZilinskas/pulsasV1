@@ -50,6 +50,10 @@ export default function PacketsPage() {
                     row,
                     unresolvedDetails,
                     historyNavigation,
+                    onClear: () =>
+                        updateSearch((current) => ({ ...current, reception: undefined }), {
+                            replace: true,
+                        }),
                     onChange: (next, replace) => {
                         lastKnownFacts.current = next;
                         const reception = next.id;

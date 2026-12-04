@@ -30,6 +30,14 @@ import {
     PopoverTrigger,
 } from "@ui-sdk/react/popover";
 import {
+    Select,
+    SelectContent,
+    SelectItem,
+    SelectLabel,
+    SelectTrigger,
+    SelectValue,
+} from "@ui-sdk/react/select";
+import {
     useCallback,
     useEffect,
     useId,
@@ -76,6 +84,9 @@ import { packetHistogramPresets, type PacketHistogramPreset } from "./use-packet
 import "./packet-traffic-workspace.css";
 
 const count = new Intl.NumberFormat();
+const histogramPeriods = (Object.keys(packetHistogramPresets) as PacketHistogramPreset[]).map(
+    (value) => ({ value, label: packetHistogramPresets[value] }),
+);
 const offsetFormatter = new Intl.DateTimeFormat("en", { timeZone, timeZoneName: "shortOffset" });
 const timestamp = createTimestampFormatter(timeZone);
 const inlineDetailsQuery = "(min-width: 64rem)";
@@ -354,7 +365,6 @@ function TrafficFilterSection({
         <Collapsible
             className="ks-traffic-filter-section"
             data-filter-group={group.key}
-            defaultOpen
             disabled={group.disabled}
         >
             <CollapsibleTrigger
@@ -582,13 +592,22 @@ function ReceptionDetails({
                 }
                 trailing={
                     drawer ? (
-                        <DrawerClose
-                            className="ks-reception-details-close"
-                            aria-label="Close reception details"
-                            data-drawer-no-drag=""
-                        >
-                            {closeIcon}
-                        </DrawerClose>
+                        <div className="packets-details-drawer-actions">
+                            <DrawerClose
+                                className="ks-traffic-filter-toggle"
+                                data-drawer-no-drag=""
+                            >
+                                Hide details
+                            </DrawerClose>
+                            <DrawerClose
+                                className="ks-reception-details-close"
+                                aria-label="Close reception details"
+                                data-drawer-no-drag=""
+                                value="clear-reception"
+                            >
+                                {closeIcon}
+                            </DrawerClose>
+                        </div>
                     ) : (
                         <Button
                             className="ks-reception-details-close"
@@ -673,6 +692,8 @@ function ReceptionDetails({
 function HistogramControls({
     visible,
     onVisibilityChange,
+    search,
+    period,
     histogram,
     showBrushHint,
     children,
@@ -680,6 +701,8 @@ function HistogramControls({
 }: {
     visible: boolean;
     onVisibilityChange: (visible: boolean) => void;
+    search: ReactNode;
+    period: ReactNode;
     histogram: ReactNode;
     showBrushHint: boolean;
     children: ReactNode;
@@ -692,13 +715,18 @@ function HistogramControls({
             onOpenChange={onVisibilityChange}
         >
             <div className="ks-traffic-context packets-toolbar">
+                {search}
                 {children}
                 <div className="packets-toolbar-views">
-                    <CollapsibleTrigger className="ks-traffic-filter-toggle">
-                        {visible ? "Hide histogram" : "Show histogram"}
+                    <CollapsibleTrigger
+                        className="ks-traffic-filter-toggle"
+                        aria-label={visible ? "Hide histogram" : "Show histogram"}
+                    >
+                        Histogram
                     </CollapsibleTrigger>
                     {detailsAction}
                 </div>
+                {visible && period}
             </div>
             <CollapsiblePanel className="packets-histogram-panel">
                 <div className="packets-histogram-body">
@@ -804,6 +832,7 @@ export function PacketTrafficWorkspace({
         row?: PacketTableRow;
         unresolvedDetails?: ReactNode;
         historyNavigation: number;
+        onClear: () => void;
         onChange: (row: PacketTableRow, replace: boolean) => void;
     };
 }) {
@@ -960,10 +989,12 @@ export function PacketTrafficWorkspace({
         () => rows.filter((row): row is PacketTableRow => !("status" in row)),
         [rows],
     );
-    const selectedIndex = selectedId ? receptions.findIndex(({ id }) => id === selectedId) : -1;
-    const selected = selectedId
-        ? (receptions[selectedIndex] ?? (selection ? selection.row : fixtureRow))
+    const receptionIndex = receptionId ? receptions.findIndex(({ id }) => id === receptionId) : -1;
+    const retainedReception = receptionId
+        ? (receptions[receptionIndex] ?? (selection ? selection.row : fixtureRow))
         : undefined;
+    const selectedIndex = selectedId ? receptionIndex : -1;
+    const selected = selectedId ? retainedReception : undefined;
     const previous = selectedIndex > 0 ? receptions[selectedIndex - 1] : undefined;
     const next = selectedIndex >= 0 ? receptions[selectedIndex + 1] : undefined;
     const outsideCurrentFilter = selected && !matchesReception(selected);
@@ -992,7 +1023,7 @@ export function PacketTrafficWorkspace({
         traffic,
         inline ? "workspace" : filterDrawerOpen ? "filters" : selectedId ? "details" : "workspace",
     );
-    const showActiveFilterCount = !filtersVisible && activeFilterCount > 0;
+    const showActiveFilterCount = activeFilterCount > 0;
     const filterToggleDescription = showActiveFilterCount
         ? range
             ? `${activeFilterStatus} ${rangeStatus}`
@@ -1150,12 +1181,11 @@ export function PacketTrafficWorkspace({
         setEditorOpen(false);
     }
 
-    function resetSearchAndFilters() {
+    function clearFilters() {
         setFilterValidationRevision((revision) => revision + 1);
         if (traffic.resetFilters) traffic.resetFilters();
         else {
             for (const group of filterGroups) setFilterValues(group.key, []);
-            setHashQuery("");
             setRange(null);
         }
         resetDraft();
@@ -1182,12 +1212,22 @@ export function PacketTrafficWorkspace({
     }
 
     function reopenDetails() {
-        detailsOpener.current = { toolbar: true, historyNavigation };
-        setPresentation((current) => ({ ...current, dismissed: false, overview: false }));
+        const opener = detailsOpener.current;
+        detailsOpener.current = {
+            id: opener?.historyNavigation === historyNavigation ? opener.id : receptionId,
+            toolbar: true,
+            historyNavigation,
+        };
+        setPresentation((current) => ({ ...current, dismissed: false }));
     }
 
-    function dismissDetails() {
-        setPresentation((current) => ({ ...current, dismissed: true, overview: false }));
+    function hideDetails() {
+        setPresentation((current) => ({ ...current, dismissed: true }));
+    }
+
+    function clearReception() {
+        if (selection) selection.onClear();
+        else setFixtureRow(undefined);
     }
 
     function openOverview() {
@@ -1224,7 +1264,11 @@ export function PacketTrafficWorkspace({
         },
     };
 
-    function closeInspector() {
+    function closeDetails(clearSelection: boolean) {
+        if (clearSelection) {
+            const opener = detailsOpener.current;
+            if (opener?.historyNavigation === historyNavigation) opener.toolbar = false;
+        }
         const owner = inspector.current?.ownerDocument;
         if (
             owner &&
@@ -1233,14 +1277,24 @@ export function PacketTrafficWorkspace({
             const target = detailsReturnTarget();
             target?.focus({ preventScroll: target.hasAttribute("data-reception-id") });
         }
-        dismissDetails();
+        if (clearSelection) clearReception();
+        else hideDetails();
     }
 
     function onDetailsKeys(event: KeyboardEvent<HTMLElement>) {
         if (!selectedId || !isPlainKey(event)) return;
+        if (
+            event.key === " " &&
+            (event.target === event.currentTarget ||
+                (event.target instanceof HTMLElement && event.target.id === title))
+        ) {
+            event.preventDefault();
+            if (!event.repeat) closeDetails(false);
+            return;
+        }
         if (inline && event.key === "Escape" && !isOpenTooltipTrigger(event.target)) {
             event.preventDefault();
-            closeInspector();
+            closeDetails(false);
             return;
         }
         if (overviewId) return;
@@ -1250,6 +1304,20 @@ export function PacketTrafficWorkspace({
             event.preventDefault();
             browseReception(row, true);
         }
+    }
+
+    function onReceptionSpace(event: KeyboardEvent<HTMLDivElement>) {
+        if (
+            !inline ||
+            !selectedId ||
+            event.key !== " " ||
+            !isPlainKey(event) ||
+            !(event.target instanceof HTMLTableRowElement) ||
+            event.target.dataset.receptionId !== selectedId
+        )
+            return;
+        event.preventDefault();
+        if (!event.repeat) hideDetails();
     }
 
     function onListKeys(event: KeyboardEvent<HTMLDivElement>) {
@@ -1267,7 +1335,7 @@ export function PacketTrafficWorkspace({
         )
             return;
         event.preventDefault();
-        dismissDetails();
+        hideDetails();
     }
 
     const filterIcon = (
@@ -1286,11 +1354,22 @@ export function PacketTrafficWorkspace({
             <path d={filtersVisible ? "m10.5 6-2 2 2 2" : "m8.5 6 2 2-2 2"} />
         </svg>
     );
+    const filterToggleLabel = (
+        <>
+            {filterIcon} Filters
+            {showActiveFilterCount && (
+                <span className="packets-filter-count" aria-hidden="true">
+                    {count.format(activeFilterCount)}
+                </span>
+            )}
+        </>
+    );
     const filterToggle = inline ? (
         <Button
             className="ks-traffic-filter-toggle"
             ref={filtersToggle}
             aria-expanded={filtersVisible}
+            aria-label={filtersVisible ? "Hide filters" : "Show filters"}
             aria-controls={filtersVisible ? filtersId : undefined}
             aria-describedby={filterToggleDescription}
             onClick={() => {
@@ -1301,17 +1380,17 @@ export function PacketTrafficWorkspace({
                 }
             }}
         >
-            {filterIcon}
-            {filtersVisible ? "Hide filters" : "Show filters"}
+            {filterToggleLabel}
         </Button>
     ) : (
         <DrawerTrigger
             controller={filterDrawer}
             className="ks-traffic-filter-toggle"
             ref={filtersToggle}
+            aria-label="Show filters"
             aria-describedby={filterToggleDescription}
         >
-            {filterIcon} Show filters
+            {filterToggleLabel}
         </DrawerTrigger>
     );
 
@@ -1481,28 +1560,56 @@ export function PacketTrafficWorkspace({
         </>
     );
 
+    const period = histogramState && !range && (
+        <div className="packets-toolbar-period">
+            <div role="group" aria-label="Histogram period" className="packets-histogram-presets">
+                {histogramPeriods.map(({ value, label }) => (
+                    <Button
+                        key={value}
+                        className="ks-traffic-filter-toggle"
+                        aria-label={label}
+                        aria-pressed={value === histogramState.preset}
+                        onClick={() => histogramState.setPreset(value)}
+                    >
+                        {label.slice(5)}
+                    </Button>
+                ))}
+            </div>
+            <div className="packets-period-select">
+                <Select<PacketHistogramPreset>
+                    items={histogramPeriods}
+                    value={histogramState.preset}
+                    onValueChange={(value) => {
+                        if (value) histogramState.setPreset(value);
+                    }}
+                >
+                    <SelectLabel className="ks-visually-hidden">Histogram period</SelectLabel>
+                    <SelectTrigger className="ks-traffic-filter-toggle">
+                        <SelectValue />
+                        <svg
+                            aria-hidden="true"
+                            viewBox="0 0 16 16"
+                            fill="none"
+                            stroke="currentColor"
+                            strokeWidth="1.5"
+                        >
+                            <path d="m4 6 4 4 4-4" />
+                        </svg>
+                    </SelectTrigger>
+                    <SelectContent className="packets-period-options" align="end" sideOffset={4}>
+                        {histogramPeriods.map(({ value, label }) => (
+                            <SelectItem key={value} value={value}>
+                                {label}
+                            </SelectItem>
+                        ))}
+                    </SelectContent>
+                </Select>
+            </div>
+        </div>
+    );
+
     const histogram = (
         <>
-            {histogramState && !range && (
-                <div
-                    role="group"
-                    aria-label="Histogram period"
-                    className="packets-histogram-presets"
-                >
-                    {(Object.keys(packetHistogramPresets) as PacketHistogramPreset[]).map(
-                        (preset) => (
-                            <Button
-                                key={preset}
-                                className="ks-traffic-filter-toggle"
-                                aria-pressed={preset === histogramState.preset}
-                                onClick={() => histogramState.setPreset(preset)}
-                            >
-                                {packetHistogramPresets[preset]}
-                            </Button>
-                        ),
-                    )}
-                </div>
-            )}
             <TimeHistogram
                 buckets={buckets}
                 series={series}
@@ -1547,16 +1654,16 @@ export function PacketTrafficWorkspace({
         </>
     );
 
-    const reopenAction = receptionId && (
+    const detailsAction = receptionId && (
         <Button
             className="ks-traffic-filter-toggle packets-details-reopen"
             ref={detailsButton}
-            hidden={Boolean(selectedId)}
             aria-haspopup={inline ? undefined : "dialog"}
-            aria-expanded={inline ? Boolean(selectedId) : undefined}
-            onClick={reopenDetails}
+            aria-expanded={Boolean(selectedId)}
+            aria-controls={selectedId ? detailsId : undefined}
+            onClick={selectedId ? hideDetails : reopenDetails}
         >
-            Show details{" "}
+            {selectedId ? "Hide details" : "Show details"}
             <svg
                 aria-hidden="true"
                 focusable="false"
@@ -1568,7 +1675,9 @@ export function PacketTrafficWorkspace({
                 strokeLinejoin="round"
             >
                 <rect x="1.5" y="2.5" width="13" height="11" rx="2" />
-                <path d="M10.5 2.5v11M7.5 6l-2 2 2 2" />
+                <path
+                    d={selectedId ? "M10.5 2.5v11M5.5 6l2 2-2 2" : "M10.5 2.5v11M7.5 6l-2 2 2 2"}
+                />
             </svg>
         </Button>
     );
@@ -1641,42 +1750,40 @@ export function PacketTrafficWorkspace({
     );
 
     const receptionList = (
-        <div className="ks-traffic-list" onKeyDown={onListKeys}>
+        <div className="ks-traffic-list" onKeyDownCapture={onReceptionSpace} onKeyDown={onListKeys}>
             <div className="ks-traffic-overview">
-                <Field
-                    name="packetCode"
-                    className="packets-search-field"
-                    disabled={searchUnavailable}
-                >
-                    <FieldLabel className="ks-visually-hidden">Search by packet code</FieldLabel>
-                    {packetSearch}
-                </Field>
                 <HistogramControls
                     visible={histogramVisible}
                     onVisibilityChange={setHistogramVisible}
+                    search={
+                        <Field
+                            name="packetCode"
+                            className="packets-search-field"
+                            disabled={searchUnavailable}
+                        >
+                            <FieldLabel className="ks-visually-hidden">
+                                Search by packet code
+                            </FieldLabel>
+                            {packetSearch}
+                        </Field>
+                    }
+                    period={period}
                     histogram={histogram}
                     showBrushHint={!histogramState}
-                    detailsAction={reopenAction}
+                    detailsAction={detailsAction}
                 >
-                    {filterToggle}
-                    {(activeFilterCount > 0 || hashQuery !== "") && (
-                        <Button
-                            className="ks-traffic-clear packets-toolbar-reset"
-                            ref={trackResetButton}
-                            aria-label="Reset search and filters"
-                            aria-describedby={
-                                showActiveFilterCount ? activeFilterStatus : undefined
-                            }
-                            onClick={resetSearchAndFilters}
-                        >
-                            Reset
-                            {showActiveFilterCount && (
-                                <span className="packets-reset-count" aria-hidden="true">
-                                    {count.format(activeFilterCount)}
-                                </span>
-                            )}
-                        </Button>
-                    )}
+                    <div className="packets-toolbar-filters">
+                        {filterToggle}
+                        {showActiveFilterCount && (
+                            <Button
+                                className="ks-traffic-clear"
+                                ref={trackResetButton}
+                                onClick={clearFilters}
+                            >
+                                Clear filters
+                            </Button>
+                        )}
+                    </div>
                     {showActiveFilterCount && (
                         <span id={activeFilterStatus} hidden>
                             {count.format(activeFilterCount)} active{" "}
@@ -1698,14 +1805,14 @@ export function PacketTrafficWorkspace({
             </p>
             <PacketTrafficReceptions
                 traffic={traffic}
-                selectedId={selectedId}
+                selectedId={receptionId}
                 onActivate={selectReception}
                 heading={cards ? resultsHeading : undefined}
                 opensDialog={!inline}
                 passiveCells
                 preserveScroll
                 onNavigate={inline && selectedId ? (row) => browseReception(row, true) : undefined}
-                selectionControls={inline ? detailsId : undefined}
+                selectionControls={inline && selectedId ? detailsId : undefined}
             />
         </div>
     );
@@ -1726,7 +1833,7 @@ export function PacketTrafficWorkspace({
             onOverview={openOverview}
             onHearing={selectOverviewHearing}
             onBack={backToReception}
-            close={closeInspector}
+            close={() => closeDetails(true)}
         />
     );
     const selectedReceptionStatus = (
@@ -1781,13 +1888,14 @@ export function PacketTrafficWorkspace({
                     closeOnOutsidePress
                     physics={packetsDrawerPhysics}
                     open={Boolean(selectedId)}
-                    onOpenChange={(open) => {
-                        if (!open) dismissDetails();
+                    onOpenChange={(open, { returnValue }) => {
+                        if (!open) closeDetails(returnValue === "clear-reception");
                     }}
                 >
                     <DrawerBackdrop className="ks-reception-drawer-backdrop" />
                     <DrawerContent
                         className="ks-reception-details ks-reception-drawer packets-drawer packets-details-drawer"
+                        id={detailsId}
                         render={<Panel />}
                         ref={receptionDrawer}
                         initialFocus="content"
