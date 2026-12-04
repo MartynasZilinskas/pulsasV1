@@ -3,6 +3,8 @@
 Set `PULSAS_SECRETS_PATH` to one JSON file or a directory's immediate `*.json`
 files. Restart to apply changes. `chat.json` is shipped in Worker build/publish
 output but is **not loaded automatically**. YAML is not supported.
+Use absolute paths where possible; relative paths resolve from the process's
+working directory. Keep secrets out of source control and command-line arguments.
 
 ```sh
 PULSAS_SECRETS_PATH="$PWD/configuration/chat.json" mise exec -- dotnet run --project projects/Worker.ApiService
@@ -67,34 +69,12 @@ Do not use environment/CLI array overrides to remove entries. Map keys follow
 Old `Chat:Channels` and `Transport:Scopes` formats fail startup with a migration
 error. Unknown fields within the owned sections are rejected.
 
-### Content-processing concurrency
+`ReportDelivery__ContentConcurrency` controls the upper bound per Worker, not
+throughput or serialization. Grouped-head claims cannot serialize work whose
+producers commit out of order. Follow [rolling Worker upgrades](../README.md#rolling-worker-upgrades)
+when changing a shared startup snapshot.
 
-`ReportDelivery:ContentConcurrency` defaults to **4** and must be positive.
-Set `ReportDelivery__ContentConcurrency=8` to run eight content-processing tasks
-per Worker process. Each instance uses one MQTT connection and one ingestion
-consumer. Each content task obtains its own DI scope and database transaction.
-PGMQ grouped-head claims reduce same-content contention, but cannot serialize
-work whose producers commit out of order. The count is a limit, not a guaranteed
-throughput increase; database connections and contention also constrain useful
-parallelism. Restart Worker to apply changes. See [rolling Worker upgrades](../README.md#rolling-worker-upgrades)
-for Production enablement and overlap settings.
-
-Worker reconciles channel identities and visibility atomically before queue consumers
-start. Configured channels are active; removed channels become inactive and
-non-public without deleting historical messages. Standard public, hashtag-derived
-and explicit keys are tried for GroupText; one successful configured channel is
-required, not merely a matching one-byte wire hash. Duplicate-key aliases are
-ambiguous and do not create a message. Keys and plaintext are never logged.
-Channel keys stay in memory, not in the database. Workers sharing the database
-must use the same authoritative startup snapshot; conflicting snapshots are not
-supported. Existing packet links are not reassigned when configuration changes;
-archived content is not replayed automatically.
-
-Border paths are retained as supplied, not opened or imported; use absolute paths
-for future import. Scope reassessment, configured geography persistence and
-operational retention policies are not wired. Region IDs have no prescribed format;
-MQTT transport requires a nonempty topic segment without `/`, `+`, `#` or NUL.
-Apply the `ReceptionIdentityAndRegionIdentifiers` migration before using the updated
-Worker; it also enables reception deduplication without rewriting historical rows.
-Aspire now applies the persistence schema and cached node-geography triggers, but does not import this
-configuration into that database; see [persistence](../projects/Persistence/README.md).
+Border paths are retained as supplied, not opened or imported. Configure
+transport scopes separately from receiving regions; an MQTT topic segment has
+stricter limits than a stored region ID. Aspire applies the persistence schema
+but does not import this configuration into the database.

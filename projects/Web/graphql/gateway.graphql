@@ -390,7 +390,6 @@ type MeshPacket {
   lastArrivedAt: Instant @cost(weight: "250")
   id: ID!
   shortHash: String!
-  displayAlias: String
   packetHash: String!
   routeType: RouteType!
   pathPrefixWidth: MeshPacketPathPrefixWidth!
@@ -398,6 +397,7 @@ type MeshPacket {
     @listSize(assumedSize: 64, requireOneSlicingArgument: false)
   payload: PacketPayload
   scopeName: String
+  displayAlias: String
   unresolvedScopeCode: String
 }
 

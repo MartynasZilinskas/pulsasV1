@@ -2,3 +2,34 @@
 aspire = "13.6.5"
 dotnet = "11.0.100"
 node = "24.22.1"
+
+[tasks.check-dotnet]
+run = [
+  "dotnet csharpier check . --include-generated",
+  "dotnet build Pulsas.slnx --no-restore",
+  "env -u PULSAS_PGMQ_TEST_PORT -u PULSAS_WORKER_MQTT_ENDPOINT -u PULSAS_LOCAL_MQTT_TESTS dotnet test Pulsas.slnx --no-build --no-restore",
+  "dotnet run --project tools/GatewaySchemaExport --no-restore -- --check projects/Web/graphql/gateway.graphql",
+]
+
+[tasks.check-web]
+dir = "projects/Web"
+run = [
+  "./node_modules/.bin/oxlint",
+  "./node_modules/.bin/oxfmt --check",
+  "./node_modules/.bin/graphql-codegen --config codegen.yml --check",
+  "./node_modules/.bin/tsc --noEmit",
+  "node --test tests/*.test.mjs",
+  "./node_modules/.bin/vite build",
+]
+
+[tasks.check-stories]
+dir = "projects/Web"
+run = [
+  "./node_modules/.bin/tsc --project tsconfig.storybook.json",
+  "./node_modules/.bin/storybook build --output-dir storybook-static",
+  "./node_modules/.bin/vitest run --config vitest.storybook.config.ts",
+  "./node_modules/.bin/playwright test --config playwright.storybook.config.ts --update-snapshots=none",
+]
+
+[tasks.check-slop]
+run = "dotnet tool run slopwatch -- analyze --fail-on warning --exclude '.tmp/**,.aspire/**,.repowise/**,.serena/**,.claude/**,.codex/**,.cursor/**,.kiro/**,**/TestResults/**'"

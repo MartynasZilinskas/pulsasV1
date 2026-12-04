@@ -7,4 +7,6 @@ Paths are relative to `projects/Web`.
 
 ## Resizable workspace panels
 
-On desktop, make new or changed in-flow workspace and split-view panels resizable unless the user explicitly opts out. Reserve space for a visible grip that supports pointer and keyboard resizing and highlights without shifting the layout. Set size bounds that keep the main work area usable, and preserve the chosen mobile layout.
+Make new or changed desktop in-flow workspace and split-view panels resizable
+unless the user opts out. Preserve the mobile layout and usable content at both
+size bounds; exercise the visible, stable grip by pointer and keyboard.

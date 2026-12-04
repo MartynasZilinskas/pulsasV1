@@ -1,3 +1,17 @@
 {
-  "ignorePatterns": [".opencode/", "dist/", "storybook-static/", "src/generated/"]
+  "ignorePatterns": [".opencode/", "dist/", "storybook-static/", "src/generated/"],
+  "rules": {
+    "no-restricted-imports": [
+      "error",
+      {
+        "paths": [{ "name": "@ui-sdk/react", "message": "Import the component's public entry." }],
+        "patterns": [
+          {
+            "group": ["@ui-sdk/core/internal", "@ui-sdk/core/internal/**"],
+            "message": "Use public UI SDK exports."
+          }
+        ]
+      }
+    ]
+  }
 }

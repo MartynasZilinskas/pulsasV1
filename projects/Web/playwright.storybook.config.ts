@@ -30,7 +30,7 @@ export default defineConfig({
     },
     webServer: {
         command:
-            "vite preview --config .storybook/vite.config.ts --outDir storybook-static --host 127.0.0.1 --port 46006 --strictPort",
+            "./node_modules/.bin/vite preview --config .storybook/vite.config.ts --outDir storybook-static --host 127.0.0.1 --port 46006 --strictPort",
         url,
         reuseExistingServer: false,
     },

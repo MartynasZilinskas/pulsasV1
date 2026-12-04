@@ -77,7 +77,7 @@ test("actual Vite proxy blocks invalid requests before forwarding and rewrites o
     process.env.PULSAS_GATEWAY_URL = target;
     vite = await createServer({
         cacheDir: "../../.tmp/vite-proxy-tests",
-        server: { port: 5181, hmr: false },
+        server: { host: "127.0.0.1", port: 5181, strictPort: true, hmr: false, ws: false },
         logLevel: "silent",
     });
     await vite.listen();

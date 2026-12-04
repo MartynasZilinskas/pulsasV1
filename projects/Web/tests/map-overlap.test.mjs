@@ -5,7 +5,7 @@ import { createServer } from "vite";
 test("screen overlaps deduplicate stable nodes, include near neighbours and leave distant nodes alone", async () => {
     const vite = await createServer({
         configFile: false,
-        server: { middlewareMode: true, hmr: false },
+        server: { middlewareMode: true, hmr: false, ws: false, watch: null },
         optimizeDeps: { noDiscovery: true },
     });
     try {

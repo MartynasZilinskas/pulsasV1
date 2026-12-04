@@ -72,3 +72,8 @@ dotnet_diagnostic.IDE0011.severity = error
 # src/ is a source-layout directory, not part of the namespace.
 dotnet_diagnostic.IDE0130.severity = none
 resharper_check_namespace_highlighting = none
+
+[projects/PacketProcessing/{Contracts,Core}/**.cs]
+# Business operation tokens come last and must reach cancellable collaborators.
+dotnet_diagnostic.CA1068.severity = error
+dotnet_diagnostic.CA2016.severity = error

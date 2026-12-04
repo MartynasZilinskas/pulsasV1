@@ -23,6 +23,46 @@ const test = base.extend<{ isolated: void }>({
     ],
 });
 
+test("the filter divider highlights without shifting layout and resizes within the desktop workspace", async ({
+    page,
+}) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto("/iframe.html?id=packets-packets-page--workspace&viewMode=story");
+    const filters = page.getByRole("region", { name: "Packet filters" });
+    const table = page.getByRole("table", { name: "Packet receptions" });
+    const divider = page.getByRole("separator", { name: "Resize packet filters" });
+    await expect(divider).toBeVisible();
+    const frame = async () =>
+        Promise.all([filters, divider, table].map((element) => element.boundingBox()));
+    const before = await frame();
+    const background = await divider.evaluate(
+        (element) => getComputedStyle(element).backgroundColor,
+    );
+    await divider.hover();
+    await expect(divider).not.toHaveCSS("background-color", background);
+    expect(await frame()).toEqual(before);
+
+    const grip = before[1]!;
+    const x = grip.x + grip.width / 2;
+    const y = grip.y + grip.height / 2;
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    expect(await frame()).toEqual(before);
+    await page.mouse.move(x + 24, y, { steps: 4 });
+    await page.mouse.up();
+    const width = async () => (await filters.boundingBox())!.width;
+    await expect.poll(width).toBeGreaterThan(before[0]!.width);
+    await divider.press("Home");
+    await expect.poll(width).toBeLessThan(before[0]!.width);
+    expect(await width()).toBeGreaterThan(0);
+    await expect(divider).toBeFocused();
+
+    await divider.press("End");
+    await expect.poll(width).toBeGreaterThan(before[0]!.width);
+    await expect(table).toBeInViewport();
+    expect((await table.boundingBox())!.width).toBeGreaterThan(1440 / 3);
+});
+
 test("desktop filters compose with code search and details open in the workspace", async ({
     page,
 }) => {
@@ -118,6 +158,9 @@ for (const width of [320, 390]) {
             await search.fill("a41000");
             await main.getByRole("button", { name: "Show filters" }).tap();
             const filters = page.getByRole("dialog", { name: "Packet filters" });
+            await expect(
+                page.getByRole("separator", { name: "Resize packet filters" }),
+            ).toHaveCount(0);
             const packetType = filters.getByRole("button", { name: "Packet type", exact: true });
             await expect(packetType).toHaveAttribute("aria-expanded", "false");
             await expect(filters.getByRole("checkbox")).toHaveCount(0);

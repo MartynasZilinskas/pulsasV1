@@ -1,0 +1,18 @@
+<Project>
+  <Target
+    Name="CheckPacketProcessingReferences"
+    BeforeTargets="CoreCompile"
+    Condition="'$(MSBuildProjectName)' == 'Pulsas.PacketProcessing.Contracts' Or '$(MSBuildProjectName)' == 'Pulsas.PacketProcessing.GraphQL'"
+  >
+    <ItemGroup>
+      <_ImplementationReference
+        Include="@(ReferencePath)"
+        Condition="'%(ReferencePath.Filename)' == 'Pulsas.PacketProcessing.Core' Or '%(ReferencePath.Filename)' == 'Pulsas.Persistence' Or '%(ReferencePath.Filename)' == 'Microsoft.EntityFrameworkCore'"
+      />
+    </ItemGroup>
+    <Error
+      Condition="'@(_ImplementationReference)' != ''"
+      Text="$(MSBuildProjectName) must not reference storage or packet-processing implementations: @(_ImplementationReference->'%(Filename)', ', '). Put the read/write operation in Core and its interface in Contracts."
+    />
+  </Target>
+</Project>
