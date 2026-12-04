@@ -68,6 +68,7 @@ test("the Packets histogram refreshes its own rolling tail and zooms to the samp
     t.after(() => browser.close());
     const page = await browser.newPage({
         viewport: { width: 1440, height: 900 },
+        reducedMotion: "reduce",
         serviceWorkers: "block",
     });
     page.setDefaultTimeout(5000);
@@ -131,7 +132,7 @@ test("the Packets histogram refreshes its own rolling tail and zooms to the samp
         const url = new URL(route.request().url());
         if (url.origin !== origin) return route.abort();
         if (url.pathname !== "/graphql") return route.continue();
-        const { operationName, variables } = route.request().postDataJSON();
+        const { operationName, variables, query } = route.request().postDataJSON();
         if (operationName === "NodeRegistry")
             return route.fulfill({ json: { data: { meshNodes: connection([]) } } });
         if (operationName === "PacketFilterOptions")
@@ -140,9 +141,18 @@ test("the Packets histogram refreshes its own rolling tail and zooms to the samp
             });
         if (operationName === "PacketHistory") {
             history.push(variables);
+            assert.match(query, /routeType\s+scopeName\s+unresolvedScopeCode/);
             const groupText = reception("group-text", 5);
+            Object.assign(groupText.packet, {
+                routeType: "TRANSPORT_FLOOD",
+                scopeName: "#baltics",
+            });
             groupText.packet.payload = { __typename: "GroupTextPayload", type: 5 };
             const groupData = reception("group-data", 6);
+            Object.assign(groupData.packet, {
+                routeType: "TRANSPORT_FLOOD",
+                unresolvedScopeCode: "BEEF",
+            });
             groupData.packet.payload = { __typename: "GroupDataPayload", type: 6 };
             return route.fulfill({
                 json: {
@@ -215,6 +225,17 @@ test("the Packets histogram refreshes its own rolling tail and zooms to the samp
         page.locator(".packets-results-count").evaluate((el) => el.getBoundingClientRect().top);
     const initialChart = await chartBounds();
     const initialResultsTop = await resultsTop();
+    const plot = page.locator("[data-histogram-plot]");
+    const readPlot = () =>
+        plot.evaluate((element) => {
+            const { y, height } = element.getBoundingClientRect();
+            const { backgroundImage, borderBottomColor } = getComputedStyle(element);
+            return { y, height, backgroundImage, borderBottomColor };
+        });
+    const initialPlot = await readPlot();
+    const originalPlot = await plot.elementHandle();
+    const axisLabels = page.locator(".time-histogram-axis > span");
+    assert.ok((await axisLabels.count()) > 0);
     assert.deepEqual(requests[0], { window: "ROLLING_DAY", filter: {}, refreshCursor: null });
     await bins.first().hover();
     await page.getByText("0 receptions", { exact: true }).waitFor();
@@ -245,6 +266,19 @@ test("the Packets histogram refreshes its own rolling tail and zooms to the samp
     assert.notEqual(swatchColors[1], swatchColors[2]);
     assert.notEqual(badgeColors[1].color, badgeColors[2].color);
     assert.notEqual(badgeColors[1].fill, badgeColors[2].fill);
+    const routeBadge = (id) => page.locator(`[data-reception-id="${uuid(id)}"] .ks-route-badge`);
+    for (const [id, label, tone] of [
+        ["group-text", "#baltics", "green"],
+        ["group-data", "BEEF", "amber"],
+    ]) {
+        const route = routeBadge(id);
+        const scope = route.locator("code");
+        assert.match(await route.textContent(), /T·Flood/);
+        assert.equal(await scope.getAttribute("data-tone"), tone);
+        assert.ok((await scope.textContent()).endsWith(label));
+        await scope.waitFor();
+    }
+    assert.equal(await routeBadge("histogram-row").locator("code").count(), 0);
     const showOpenCount = async (count) => {
         await bins.last().hover();
         await page.getByText(`${count} receptions`, { exact: true }).waitFor();
@@ -363,6 +397,7 @@ test("the Packets histogram refreshes its own rolling tail and zooms to the samp
     await page.clock.fastForward(30_001);
     await assertEventually(() => assert.equal(requests.at(-1).refreshCursor, "same"));
     await page.setViewportSize({ width: 390, height: 844 });
+    await routeBadge("group-text").getByText("#baltics", { exact: true }).waitFor();
     const period = page.getByRole("combobox", { name: "Histogram period" });
     assert.equal(await period.innerText(), "Last 24h");
     const [search, ...actions] = await toolbarCenters();
@@ -380,6 +415,12 @@ test("the Packets histogram refreshes its own rolling tail and zooms to the samp
     await page.getByRole("status").filter({ hasText: "Loading histogram…" }).waitFor();
     assert.deepEqual(await chartBounds(), initialChart);
     assert.equal(await resultsTop(), initialResultsTop);
+    assert.ok(await plot.isVisible());
+    assert.deepEqual(await readPlot(), initialPlot);
+    assert.ok(await plot.evaluate((element, original) => element === original, originalPlot));
+    assert.equal(await plot.getAttribute("inert"), "");
+    assert.equal(await bins.count(), 0);
+    assert.equal(await axisLabels.count(), 0);
     releaseWeek();
     await assertEventually(async () =>
         assert.deepEqual(
@@ -389,6 +430,9 @@ test("the Packets histogram refreshes its own rolling tail and zooms to the samp
     );
     assert.deepEqual(await chartBounds(), initialChart);
     assert.equal(await resultsTop(), initialResultsTop);
+    assert.deepEqual(await readPlot(), initialPlot);
+    assert.equal(await plot.getAttribute("inert"), null);
+    assert.ok((await axisLabels.count()) > 0);
     releaseTail();
     await page.clock.fastForward(30_001);
     await assertEventually(() =>
@@ -456,7 +500,7 @@ test("the Packets histogram refreshes its own rolling tail and zooms to the samp
     await showOpenCount(4);
     const row = page.locator(`[data-reception-id="${uuid("histogram-row")}"]`);
     const showDetails = page.getByRole("button", { name: "Show details", exact: true });
-    const hideDetails = page.getByRole("button", { name: "Hide details", exact: true });
+    const hideDetails = toolbar.getByRole("button", { name: "Hide details", exact: true });
     const urlSearch = () => new URL(page.url()).searchParams;
     await row.press("Enter");
     await hideDetails.press("Enter");

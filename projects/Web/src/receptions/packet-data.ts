@@ -100,7 +100,9 @@ export function receptionRow(node: LiveReceptionFragment): PacketReception {
         code: packet?.shortHash ?? "—",
         route: packet ? routes[packet.routeType] : "unavailable",
         packetType,
-        scopeUnavailable: true,
+        scope: packet?.scopeName ?? undefined,
+        unresolvedScopeCode: packet?.unresolvedScopeCode ?? undefined,
+        scopeUnavailable: !packet,
         summary,
     };
 }

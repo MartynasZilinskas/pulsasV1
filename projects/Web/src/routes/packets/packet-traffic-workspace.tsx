@@ -141,6 +141,19 @@ const closeIcon = (
         <path d="m6 6 12 12M6 18 18 6" />
     </svg>
 );
+const minimizeIcon = (
+    <svg
+        aria-hidden="true"
+        focusable="false"
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="2"
+        strokeLinecap="round"
+    >
+        <path d="M6 12h12" />
+    </svg>
+);
 const browseArrow = (
     <svg
         aria-hidden="true"
@@ -495,6 +508,11 @@ function ReceptionFacts({ row }: { row: PacketTableRow }) {
                 <dd>
                     {row.scope ? (
                         <code data-tone="green">{row.scope}</code>
+                    ) : row.unresolvedScopeCode ? (
+                        <code data-tone="amber">
+                            <span className="ks-visually-hidden">Unresolved MeshCore scope: </span>
+                            {row.unresolvedScopeCode}
+                        </code>
                     ) : (
                         <span className="ks-reception-no-scope">
                             {row.scopeUnavailable ? "Unavailable" : "No scope"}
@@ -533,6 +551,7 @@ function ReceptionDetails({
     onOverview,
     onHearing,
     onBack,
+    hide,
     close,
 }: {
     drawer: boolean;
@@ -549,10 +568,12 @@ function ReceptionDetails({
     onOverview: () => void;
     onHearing: (row: PacketTableRow) => void;
     onBack: () => void;
+    hide: () => void;
     close: () => void;
 }) {
     const Title = drawer ? DrawerTitle : "h3";
     const Hint = drawer ? DrawerDescription : "p";
+    const HeaderAction = drawer ? DrawerClose : Button;
     const previousOverview = useRef(overviewId);
     const heading = useRef<HTMLHeadingElement>(null);
     const viewOverview = useRef<HTMLButtonElement>(null);
@@ -591,32 +612,24 @@ function ReceptionDetails({
                     </Title>
                 }
                 trailing={
-                    drawer ? (
-                        <div className="packets-details-drawer-actions">
-                            <DrawerClose
-                                className="ks-traffic-filter-toggle"
-                                data-drawer-no-drag=""
-                            >
-                                Hide details
-                            </DrawerClose>
-                            <DrawerClose
-                                className="ks-reception-details-close"
-                                aria-label="Close reception details"
-                                data-drawer-no-drag=""
-                                value="clear-reception"
-                            >
-                                {closeIcon}
-                            </DrawerClose>
-                        </div>
-                    ) : (
-                        <Button
-                            className="ks-reception-details-close"
+                    <div className="packets-details-header-actions" data-drawer-no-drag="">
+                        <HeaderAction
+                            className="ks-reception-header-action"
+                            aria-label="Hide details"
+                            title="Hide details"
+                            onClick={drawer ? undefined : hide}
+                        >
+                            {minimizeIcon}
+                        </HeaderAction>
+                        <HeaderAction
+                            className="ks-reception-header-action"
                             aria-label="Close reception details"
-                            onClick={close}
+                            onClick={drawer ? undefined : close}
+                            value={drawer ? "clear-reception" : undefined}
                         >
                             {closeIcon}
-                        </Button>
-                    )
+                        </HeaderAction>
+                    </div>
                 }
             />
             <Hint id={hint} className="ks-visually-hidden">
@@ -1621,14 +1634,8 @@ export function PacketTrafficWorkspace({
                 timeZoneLabel={timeZoneLabel}
                 floatingInspection
                 sampledAt={histogramState?.sampledAt}
-                emptyContent={
-                    histogramState &&
-                    (histogramState.loading
-                        ? "Loading histogram…"
-                        : histogramState.failed
-                          ? null
-                          : undefined)
-                }
+                loading={histogramState?.loading}
+                emptyContent={histogramState?.failed ? null : undefined}
                 draftRange={
                     editorOpen && (edits.from !== undefined || edits.to !== undefined)
                         ? validation.range
@@ -1729,7 +1736,7 @@ export function PacketTrafficWorkspace({
                     title={<DrawerTitle>Packet filters</DrawerTitle>}
                     trailing={
                         <DrawerClose
-                            className="ks-reception-details-close"
+                            className="ks-reception-header-action"
                             aria-label="Close filters"
                             data-drawer-no-drag=""
                         >
@@ -1833,6 +1840,7 @@ export function PacketTrafficWorkspace({
             onOverview={openOverview}
             onHearing={selectOverviewHearing}
             onBack={backToReception}
+            hide={() => closeDetails(false)}
             close={() => closeDetails(true)}
         />
     );

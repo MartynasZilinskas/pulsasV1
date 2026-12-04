@@ -45,13 +45,16 @@ export type RouteKind = keyof typeof routes;
 export function RouteBadge({
     route,
     scope,
+    unresolvedScopeCode,
     passive = false,
 }: {
     route: RouteKind;
     scope?: string;
+    unresolvedScopeCode?: string;
     passive?: boolean;
 }) {
     const { label, icon, explanation } = routes[route];
+    const scopeLabel = scope ?? unresolvedScopeCode;
     const content = (
         <>
             <span className="ks-route-label">
@@ -70,10 +73,18 @@ export function RouteBadge({
                 </svg>
                 {passive && route === "unavailable" ? "Unavailable" : label}
             </span>
-            {scope && (
+            {scopeLabel && (
                 <>
                     {" "}
-                    <code data-tone="green">{scope}</code>
+                    <code
+                        data-tone={scope ? "green" : "amber"}
+                        title={scope ? scopeLabel : `Unresolved MeshCore scope: ${scopeLabel}`}
+                    >
+                        {!scope && (
+                            <span className="ks-visually-hidden">Unresolved MeshCore scope: </span>
+                        )}
+                        {scopeLabel}
+                    </code>
                 </>
             )}
         </>
@@ -90,7 +101,13 @@ export function RouteBadge({
         <ExplainedBadge
             className="ks-route-badge"
             aria-label={route === "unavailable" ? "??? (unavailable)" : undefined}
-            explanation={scope ? `${explanation} Scope: ${scope}` : explanation}
+            explanation={
+                scope
+                    ? `${explanation} Scope: ${scope}`
+                    : unresolvedScopeCode
+                      ? `${explanation} Unresolved MeshCore scope: ${unresolvedScopeCode}`
+                      : explanation
+            }
         >
             {content}
         </ExplainedBadge>

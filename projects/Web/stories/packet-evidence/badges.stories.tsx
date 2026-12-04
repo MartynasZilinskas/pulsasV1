@@ -228,7 +228,7 @@ export const CompactLabels: Story = {
             const passive = within(main.getByRole("region", { name: "Passive labels" }));
             await expect(passive.queryAllByRole("button")).toHaveLength(0);
             await expect(passive.getAllByRole("listitem").map((item) => item.textContent)).toEqual([
-                "Group text",
+                "Text",
                 "Unavailable",
                 "T·Flood #baltics",
                 "Unavailable",

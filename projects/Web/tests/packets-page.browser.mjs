@@ -893,7 +893,19 @@ test("desktop side panels coexist and reserve space to either side of the table"
             assert.ok(await inspector(page).isVisible());
             await showFilters(page).click();
             assert.deepEqual(await scroller(page).boundingBox(), center);
-            await hideDetails(page).press("Enter");
+            const minimize = hideDetails(inspector(page));
+            assert.equal(await minimize.textContent(), "");
+            assert.equal(await minimize.locator('svg[aria-hidden="true"]').count(), 1);
+            assert.ok(
+                await minimize.evaluate((button) => {
+                    const style = getComputedStyle(button);
+                    return (
+                        style.backgroundColor === "rgba(0, 0, 0, 0)" &&
+                        style.borderTopWidth === "0px"
+                    );
+                }),
+            );
+            await minimize.press("Enter");
             assert.deepEqual(await scroller(page).boundingBox(), listWithRail);
             assert.equal(await showDetails(page).getAttribute("aria-expanded"), "false");
             await showDetails(page).click();
@@ -1154,9 +1166,13 @@ test("medium desktop keeps packet type labels and the table readable with classi
                 ),
                 "The packet type list scrolls vertically without clipping horizontally",
             );
-            for (const label of ["Group text", "Unavailable"]) {
+            for (const [type, label] of [
+                ["0x05", "Text"],
+                ["unavailable", "Unavailable"],
+            ]) {
+                const badge = types.locator(`[data-packet-type="${type}"]`);
                 assert.ok(
-                    await textFitsOnOneLine(types.getByText(label, { exact: true })),
+                    await textFitsOnOneLine(badge.getByText(label, { exact: true })),
                     `${label} fits without breaking`,
                 );
             }
@@ -1398,7 +1414,11 @@ test("SDK agents can search, open and reopen a reception on mobile", async () =>
             await drawer.waitFor();
             assert.ok(await drawer.getByText("A41000", { exact: true }).isVisible());
             const close = drawer.getByRole("button", { name: "Close reception details" });
-            await hideDetails(drawer).click();
+            const minimize = hideDetails(drawer);
+            const target = await minimize.boundingBox();
+            assert.ok(target.width >= 44 && target.height >= 44);
+            assert.equal(await minimize.locator('svg[aria-hidden="true"]').count(), 1);
+            await minimize.click();
             await drawer.waitFor({ state: "hidden" });
             await reopen.waitFor();
             assert.equal(await reopen.textContent(), "Show details");

@@ -12,6 +12,8 @@ fragment LiveReception on MeshPacketReception {
         ... on MeshPacket {
             shortHash
             routeType
+            scopeName
+            unresolvedScopeCode
             payload {
                 type
                 ... on AdvertPayload {

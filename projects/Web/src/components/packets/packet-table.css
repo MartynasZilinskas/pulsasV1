@@ -200,7 +200,7 @@
 .packet-reception-table td:has([data-tone="violet"]) {
     background: var(--ks-violet-fill);
 }
-.packet-reception-table td:has([data-tone="amber"]) {
+.packet-reception-table td:has(.ks-type-badge[data-tone="amber"]) {
     background: var(--ks-amber-fill);
 }
 .packet-feed-status td:first-child {

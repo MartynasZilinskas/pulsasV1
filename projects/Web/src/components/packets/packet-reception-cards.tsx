@@ -291,7 +291,12 @@ function ReceptionCard({
             <span className="packet-reception-card-metadata">
                 <span id={transport}>
                     <span className="ks-visually-hidden">Transport: </span>
-                    <RouteBadge route={row.route} scope={row.scope} passive />
+                    <RouteBadge
+                        route={row.route}
+                        scope={row.scope}
+                        unresolvedScopeCode={row.unresolvedScopeCode}
+                        passive
+                    />
                 </span>
                 <span aria-hidden="true">{row.region}</span>
             </span>

@@ -40,6 +40,7 @@ export function TimeHistogram({
     rangeFocusFallback,
     floatingInspection = false,
     sampledAt,
+    loading = false,
     emptyContent = "No activity buckets for this period.",
 }: {
     buckets: readonly HistogramBucket[];
@@ -55,6 +56,7 @@ export function TimeHistogram({
     rangeFocusFallback: () => HTMLElement | null;
     floatingInspection?: boolean;
     sampledAt?: string;
+    loading?: boolean;
     emptyContent?: ReactNode;
 }) {
     const heading = useId();
@@ -157,6 +159,7 @@ export function TimeHistogram({
     const range = preview ?? appliedRange;
     const left = range ? bucketPosition(buckets, Date.parse(range.from)) : 0;
     const right = range ? bucketPosition(buckets, Date.parse(range.to)) : 0;
+    const showLoadingGrid = loading && buckets.length === 0;
 
     return (
         <figure className="time-histogram" aria-labelledby={heading}>
@@ -166,12 +169,16 @@ export function TimeHistogram({
                     · {unit} · {timeZoneLabel}
                 </span>
             </figcaption>
-            <div className="time-histogram-chart" hidden={buckets.length === 0}>
+            <div role="status" className="ks-visually-hidden">
+                {showLoadingGrid && "Loading histogram…"}
+            </div>
+            <div className="time-histogram-chart" hidden={!showLoadingGrid && buckets.length === 0}>
                 <div
                     className="time-histogram-plot"
                     ref={plotRef}
                     data-histogram-plot
                     aria-hidden="true"
+                    inert={showLoadingGrid}
                     onPointerDown={beginBrush}
                     onPointerMove={(event) => {
                         if (
@@ -242,7 +249,7 @@ export function TimeHistogram({
                     </div>
                 )}
             </div>
-            {buckets.length === 0 && emptyContent && (
+            {!showLoadingGrid && buckets.length === 0 && emptyContent && (
                 <p className="time-histogram-empty" role="status">
                     {emptyContent}
                 </p>

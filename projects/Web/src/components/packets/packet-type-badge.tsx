@@ -121,7 +121,7 @@ export function PacketTypeBadge({
                 style={{ color }}
             >
                 {glyph}
-                <span>{code === "0x05" ? "Group text" : (packet?.label ?? "Unavailable")}</span>
+                <span>{packet?.label ?? "Unavailable"}</span>
             </span>
         );
     return (

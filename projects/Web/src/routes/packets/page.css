@@ -218,13 +218,10 @@
     max-inline-size: 100%;
     white-space: nowrap;
 }
-.packets-details-drawer-actions {
+.packets-details-header-actions {
     display: flex;
     align-items: center;
-    gap: 0.375rem;
-}
-.packets-details-drawer-actions .ks-traffic-filter-toggle {
-    min-inline-size: 0;
+    gap: 0.125rem;
 }
 .packets-period-select {
     display: none;

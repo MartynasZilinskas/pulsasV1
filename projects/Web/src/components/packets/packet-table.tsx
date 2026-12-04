@@ -26,6 +26,7 @@ export type PacketTableRow = {
     packetType?: PacketTypeCode;
     route: RouteKind;
     scope?: string;
+    unresolvedScopeCode?: string;
     scopeUnavailable?: boolean;
     summary: string;
     region: string;
@@ -844,7 +845,12 @@ function PacketTableEntry({
                 </td>
                 {!compact && (
                     <td>
-                        <RouteBadge route={row.route} scope={row.scope} passive={passiveCells} />
+                        <RouteBadge
+                            route={row.route}
+                            scope={row.scope}
+                            unresolvedScopeCode={row.unresolvedScopeCode}
+                            passive={passiveCells}
+                        />
                     </td>
                 )}
                 <td>

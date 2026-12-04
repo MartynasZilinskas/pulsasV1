@@ -280,6 +280,7 @@ export function ReceptionPacketOverview({
                                 <dt>Scope</dt>
                                 <dd>
                                     {row.scope ??
+                                        row.unresolvedScopeCode ??
                                         (row.scopeUnavailable ? "Unavailable" : "No scope")}
                                 </dd>
                             </div>
