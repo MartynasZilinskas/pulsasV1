@@ -383,6 +383,7 @@ export function PacketTable({
             if (focus.left < frame.left) root.scrollLeft += focus.left - frame.left - 4;
             if (focus.right > frame.right) root.scrollLeft += focus.right - frame.right + 4;
         }
+        onNavigate?.(row);
     }
 
     function onTableKeys(event: KeyboardEvent<HTMLDivElement>) {
@@ -419,8 +420,6 @@ export function PacketTable({
             if (next >= 0) {
                 event.preventDefault();
                 focusRow(next, "first");
-                const nextRow = rows[next];
-                if (nextRow && !isStatusRow(nextRow)) onNavigate?.(nextRow);
             }
         }
     }

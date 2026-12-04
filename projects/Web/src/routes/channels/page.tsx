@@ -10,11 +10,14 @@ import {
 } from "@ui-sdk/react/drawer";
 import {
     Fragment,
+    useImperativeHandle,
     useLayoutEffect,
     useRef,
     useState,
     useSyncExternalStore,
+    type KeyboardEvent,
     type ReactElement,
+    type Ref,
 } from "react";
 import { ChannelDirectoryItem } from "../../components/channels/channel-directory-item";
 import { ChannelKindIcon } from "../../components/channels/channel-kind-icon";
@@ -188,11 +191,19 @@ function EvidenceHeader({ title, close }: { title: ReactElement; close: ReactEle
     );
 }
 
-function InlineEvidence({ children, onClose }: { children: ReactElement; onClose: () => void }) {
+function InlineEvidence({
+    children,
+    focusHeading,
+    onClose,
+}: {
+    children: ReactElement;
+    focusHeading: boolean;
+    onClose: () => void;
+}) {
     const heading = useRef<HTMLHeadingElement>(null);
     useLayoutEffect(() => {
-        heading.current?.focus({ preventScroll: true });
-    }, []);
+        if (focusHeading) heading.current?.focus({ preventScroll: true });
+    }, [focusHeading]);
 
     return (
         <Panel id={evidenceId} className="channels-evidence" aria-labelledby={evidenceTitleId}>
@@ -379,7 +390,10 @@ function MessageEvidence({
 
 type ReadingAnchor = { id: string; offset: number };
 
+type ChannelThreadHandle = { preloadOlder: () => boolean };
+
 function ChannelThread({
+    ref,
     channel,
     channelId,
     query,
@@ -390,6 +404,7 @@ function ChannelThread({
     onInspect,
     onBack,
 }: {
+    ref: Ref<ChannelThreadHandle>;
     channel: ChannelSummary | null | undefined;
     channelId: string | null;
     query: ReturnType<typeof useChannelMessages>;
@@ -397,7 +412,7 @@ function ChannelThread({
     opensDialog: boolean;
     previewScopeNames?: ReadonlyMap<string, string>;
     recommendedScopes?: readonly string[];
-    onInspect: (message: Message, trigger: HTMLElement) => void;
+    onInspect: (message: Message, trigger: HTMLElement, focusHeading: boolean) => void;
     onBack: () => void;
 }) {
     const [atBottom, setAtBottom] = useState(true);
@@ -420,22 +435,22 @@ function ChannelThread({
     const scopes = channel ? recommendedScopes : undefined;
     const hasScopes = Boolean(scopes?.length);
 
-    function requestOlder(retry = false) {
+    function requestOlder(source: "scroll" | "keyboard" | "retry" = "scroll") {
         const element = scroll.current;
         if (
-            (!historyIntent.current && !retry) ||
+            (source === "scroll" && !historyIntent.current) ||
             !historyReady.current ||
             !initialized.current ||
             !element?.clientHeight ||
-            evidence ||
+            (evidence && source === "scroll") ||
             !hasOlder ||
             query.isFetchingNextPage ||
-            (!retry &&
+            (source !== "retry" &&
                 (query.isError ||
                     element.scrollTop > 120 ||
                     lastRequestedCursor.current === cursor))
         )
-            return;
+            return false;
         historyIntent.current = false;
         lastRequestedCursor.current = cursor;
         rememberPosition();
@@ -443,6 +458,8 @@ function ChannelThread({
         void query.fetchNextPage();
         return true;
     }
+
+    useImperativeHandle(ref, () => ({ preloadOlder: () => requestOlder("keyboard") }));
 
     function rememberPosition() {
         const element = scroll.current;
@@ -640,7 +657,7 @@ function ChannelThread({
                                             <Button
                                                 className="channels-control"
                                                 onClick={(event) => {
-                                                    if (hasOlder) requestOlder(true);
+                                                    if (hasOlder) requestOlder("retry");
                                                     else {
                                                         if (event.currentTarget.matches(":focus"))
                                                             scroll.current?.focus({
@@ -670,7 +687,25 @@ function ChannelThread({
                                     aria-label={`${channel?.name ?? "Channel"} messages`}
                                 >
                                     {messages.map((message) => (
-                                        <li key={message.id} data-message-id={message.id}>
+                                        <li
+                                            key={message.id}
+                                            data-message-id={message.id}
+                                            onFocus={(event) => {
+                                                const trigger = event.target;
+                                                if (
+                                                    !opensDialog &&
+                                                    evidence &&
+                                                    evidence.id !== message.id &&
+                                                    trigger.matches(
+                                                        ".channel-message-row:focus-visible",
+                                                    )
+                                                ) {
+                                                    rememberPosition();
+                                                    following.current = false;
+                                                    onInspect(message, trigger, false);
+                                                }
+                                            }}
+                                        >
                                             <ChannelMessageRow
                                                 sender={message.sender}
                                                 text={message.text}
@@ -690,7 +725,7 @@ function ChannelThread({
                                                 onSelect={(trigger) => {
                                                     rememberPosition();
                                                     following.current = false;
-                                                    onInspect(message, trigger);
+                                                    onInspect(message, trigger, true);
                                                 }}
                                             />
                                         </li>
@@ -739,10 +774,15 @@ export default function ChannelsPage({
     const channels = uniqueItems(directory.data?.pages.flatMap((page) => page.items) ?? []);
     const messages = useChannelMessages(channelId);
     const channel = messages.data?.pages[0]?.channel;
-    const [selection, setSelection] = useState<{ channel: string; message: Message } | null>(null);
+    const [selection, setSelection] = useState<{
+        channel: string;
+        message: Message;
+        focusHeading: boolean;
+    } | null>(null);
     const evidence = selection?.channel === channelId ? selection.message : null;
     const receptions = useMessageReceptions(evidence?.id ?? null, channelId);
     const evidenceTrigger = useRef<HTMLElement | null>(null);
+    const thread = useRef<ChannelThreadHandle>(null);
     const channelTriggers = useRef(new Map<string, HTMLButtonElement>());
     const previousChannel = useRef(channelId);
 
@@ -764,6 +804,41 @@ export default function ChannelsPage({
     function closeInlineEvidence() {
         setSelection(null);
         evidenceTrigger.current?.focus({ preventScroll: true });
+    }
+
+    function browseEvidence(event: KeyboardEvent<HTMLElement>) {
+        if (
+            !evidence ||
+            event.defaultPrevented ||
+            event.altKey ||
+            event.ctrlKey ||
+            event.metaKey ||
+            event.shiftKey ||
+            (event.key !== "ArrowUp" && event.key !== "ArrowDown") ||
+            !(event.target instanceof HTMLElement)
+        )
+            return;
+
+        const target = event.target;
+        const inspector = target.closest<HTMLElement>(`#${evidenceId}`);
+        if (!inspector && !target.matches(".channels-message-scroll, .channel-message-row")) return;
+
+        const activeRow = evidenceTrigger.current?.closest("[data-message-id]");
+        const adjacent =
+            event.key === "ArrowUp"
+                ? activeRow?.previousElementSibling
+                : activeRow?.nextElementSibling;
+        const button = adjacent?.querySelector<HTMLButtonElement>(".channel-message-row");
+        if (!button) {
+            if (event.key === "ArrowUp" && thread.current?.preloadOlder()) event.preventDefault();
+            return;
+        }
+
+        event.preventDefault();
+        if (!inline) inspector?.focus({ preventScroll: true });
+        button.scrollIntoView({ block: "nearest" });
+        if (event.key === "ArrowUp") thread.current?.preloadOlder();
+        button.click();
     }
 
     const channelDirectory = (
@@ -857,7 +932,11 @@ export default function ChannelsPage({
         <MessageEvidence key={evidence.id} message={evidence} query={receptions} />
     ) : null;
     const inspector = inline && evidenceBody && (
-        <InlineEvidence key={evidence?.id} onClose={closeInlineEvidence}>
+        <InlineEvidence
+            key={evidence?.id}
+            focusHeading={selection?.focusHeading === true}
+            onClose={closeInlineEvidence}
+        >
             {evidenceBody}
         </InlineEvidence>
     );
@@ -869,6 +948,7 @@ export default function ChannelsPage({
                 data-selected={Boolean(channelId)}
                 aria-label="Channels workspace"
                 onKeyDown={(event) => {
+                    browseEvidence(event);
                     if (event.key !== "Escape" || event.defaultPrevented) return;
                     if (inline && evidence) {
                         event.preventDefault();
@@ -887,6 +967,7 @@ export default function ChannelsPage({
                 >
                     <ChannelThread
                         key={channelId ?? "none"}
+                        ref={thread}
                         channel={channel}
                         channelId={channelId}
                         query={messages}
@@ -894,9 +975,9 @@ export default function ChannelsPage({
                         opensDialog={!inline}
                         previewScopeNames={previewScopeNames}
                         recommendedScopes={recommendedScopes}
-                        onInspect={(message, trigger) => {
+                        onInspect={(message, trigger, focusHeading) => {
                             evidenceTrigger.current = trigger;
-                            setSelection({ channel: channelId!, message });
+                            setSelection({ channel: channelId!, message, focusHeading });
                         }}
                         onBack={() => onSelectChannel(null)}
                     />
@@ -920,6 +1001,7 @@ export default function ChannelsPage({
                         render={<Panel />}
                         initialFocus="content"
                         finalFocus={() => evidenceTrigger.current}
+                        onKeyDown={browseEvidence}
                     >
                         <EvidenceHeader
                             title={<DrawerTitle render={<h2 />}>Packet evidence</DrawerTitle>}

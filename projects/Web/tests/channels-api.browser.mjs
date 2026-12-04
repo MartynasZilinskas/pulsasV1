@@ -764,6 +764,131 @@ test("channel and evidence headings show focus outlines only for keyboard naviga
     });
 });
 
+for (const viewport of [
+    { width: 1440, height: 900 },
+    { width: 900, height: 900 },
+]) {
+    test(`arrow keys browse the active message at ${viewport.width}px`, async () => {
+        await withChannels({ viewport }, async (page, calls) => {
+            await browseChannel(page, "Public").click();
+            await waitRows(page, 20);
+            const newest = rows(page).last().getByRole("button");
+            const previous = rows(page).nth(18).getByRole("button");
+            const panel = evidence(page);
+            const expectActive = async (button) => {
+                await button.and(page.locator('[aria-expanded="true"]')).waitFor();
+                const id = await button.evaluate((node) => node.closest("li").dataset.messageId);
+                await eventually(() => {
+                    const inspections = calls.filter(({ query }) =>
+                        query.includes("query MessageReceptions"),
+                    );
+                    assert.equal(inspections.at(-1)?.variables.id, id);
+                });
+            };
+
+            await newest.press("ArrowUp");
+            assert.equal(await panel.count(), 0, "Arrows do not open evidence by themselves");
+            await newest.press("Enter");
+            await panel.waitFor();
+            await expectActive(newest);
+            await page.keyboard.press("ArrowDown");
+            await expectActive(newest);
+            await page.keyboard.press("ArrowUp");
+            await expectActive(previous);
+            await page.keyboard.press("ArrowDown");
+            await newest.and(page.locator('[aria-expanded="true"]')).waitFor();
+            await page.keyboard.press("ArrowUp");
+            await previous.and(page.locator('[aria-expanded="true"]')).waitFor();
+            await page.keyboard.press("Escape");
+            await panel.waitFor({ state: "hidden" });
+            await page.waitForFunction(() =>
+                document.activeElement?.closest("[data-message-id='message-46']"),
+            );
+        });
+    });
+
+    test(`ArrowUp preloads older messages with evidence open at ${viewport.width}px`, async () => {
+        const older = Promise.withResolvers();
+        try {
+            await withChannels(
+                { viewport },
+                async (page, calls) => {
+                    await waitRows(page, 20);
+                    await rows(page).last().getByRole("button").click();
+                    const panel = evidence(page);
+                    await panel.waitFor();
+                    const active = (id) =>
+                        messageRow(page, `message-${id}`).getByRole("button", { expanded: true });
+                    const historyRequests = () =>
+                        calls.filter(({ variables }) => variables.after === "history-1").length;
+                    assert.equal(historyRequests(), 0, "Opening evidence does not load history");
+
+                    for (let id = 46; id >= 29; id--) {
+                        await page.keyboard.press("ArrowUp");
+                        await active(id).waitFor({ timeout: 5000 });
+                    }
+                    await eventually(() => assert.equal(historyRequests(), 1));
+                    await page.keyboard.press("ArrowUp");
+                    await active(28).waitFor({ timeout: 5000 });
+                    const before = await timelinePosition(page);
+                    await page.keyboard.press("ArrowUp");
+                    assert.equal(await active(28).count(), 1);
+                    assert.equal(historyRequests(), 1, "A pending cursor is not requested twice");
+
+                    older.resolve();
+                    await waitRows(page, 40);
+                    await settled(page);
+                    assert.deepEqual(await timelinePosition(page), before);
+                    assert.equal(await active(28).count(), 1);
+                    assert.ok(!calls.some(({ variables }) => variables.after === "history-2"));
+                    await page.keyboard.press("ArrowUp");
+                    await active(27).waitFor({ timeout: 5000 });
+                    await panel.waitFor();
+                },
+                "?channel=public",
+                { beforeHistory: (_, after) => (after === "history-1" ? older.promise : false) },
+            );
+        } finally {
+            older.resolve();
+        }
+    });
+}
+
+test("Tab follows the focused message while inline evidence is open", async () => {
+    await withChannels(
+        {},
+        async (page, calls) => {
+            await waitRows(page, 2);
+            const first = messageRow(page, "message-46").getByRole("button");
+            const second = messageRow(page, "message-47").getByRole("button");
+            const panel = evidence(page);
+            await timeline(page).focus();
+            await page.keyboard.press("Tab");
+            await first.and(page.locator(":focus")).waitFor();
+            assert.equal(await panel.count(), 0, "Tab alone does not open evidence");
+            await page.keyboard.press("Enter");
+            await panel.waitFor();
+
+            await first.press("Tab");
+            await second.and(page.locator(":focus")).waitFor();
+            assert.equal(await second.getAttribute("aria-expanded"), "true");
+            await eventually(() => {
+                const inspections = calls.filter(({ query }) =>
+                    query.includes("query MessageReceptions"),
+                );
+                assert.equal(inspections.at(-1)?.variables.id, "message-47");
+            });
+            await page.keyboard.press("Shift+Tab");
+            await first.and(page.locator(":focus")).waitFor();
+            assert.equal(await first.getAttribute("aria-expanded"), "true");
+            await page.keyboard.press("Escape");
+            await panel.waitFor({ state: "hidden" });
+            assert.equal(await first.and(page.locator(":focus")).count(), 1);
+        },
+        "?channel=field-test",
+    );
+});
+
 test("asynchronous history preserves anchor and keyboard focus without initial drain", async () => {
     await withChannels(
         {},

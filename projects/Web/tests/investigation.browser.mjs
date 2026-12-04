@@ -604,7 +604,15 @@ test(
         await page.waitForURL(
             (url) => url.searchParams.get("reception") === first && !url.searchParams.has("node"),
         );
-        await row(first).press("ArrowDown");
+        await row(first).press("Tab");
+        await row(second).and(page.locator(":focus")).waitFor();
+        await page.waitForURL((url) => url.searchParams.get("reception") === second, {
+            timeout: 5000,
+        });
+        await page.keyboard.press("Shift+Tab");
+        await row(first).and(page.locator(":focus")).waitFor();
+        await page.waitForURL((url) => url.searchParams.get("reception") === first);
+        await page.keyboard.press("ArrowDown");
         await page.waitForURL((url) => url.searchParams.get("reception") === second);
         await page.goBack();
         await page.waitForURL(
