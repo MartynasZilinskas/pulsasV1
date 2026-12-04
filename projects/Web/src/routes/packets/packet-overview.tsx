@@ -364,7 +364,7 @@ export function PacketOverview({
         packet: packet
             ? {
                   id: packet.id,
-                  code: packet.shortHash,
+                  code: packet.displayAlias ?? packet.shortHash,
                   facts: payloadFacts(packet.payload),
                   path: packetPath(
                       packet,

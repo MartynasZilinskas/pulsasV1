@@ -6,6 +6,7 @@ import {
     PacketFilterOptionsDocument,
     PacketHistoryDocument,
     type MeshPacketReceptionFilterInput,
+    type MeshPacketSearchInput,
     type MeshPacketType,
     type PacketFilterOptionsQuery,
     type LiveReceptionFragment,
@@ -97,7 +98,7 @@ export function receptionRow(node: LiveReceptionFragment): PacketReception {
         observerId: node.observer?.id ?? null,
         regionCode: node.region?.code ?? null,
         region: node.region?.code ?? "Unavailable",
-        code: packet?.shortHash ?? "—",
+        code: packet?.displayAlias ?? packet?.shortHash ?? "—",
         route: packet ? routes[packet.routeType] : "unavailable",
         packetType,
         scope: packet?.scopeName ?? undefined,
@@ -124,18 +125,20 @@ export async function readPacketHistory(
     filter: MeshPacketReceptionFilterInput,
     after: string | null,
     signal: AbortSignal,
+    search?: MeshPacketSearchInput,
 ) {
-    return readReceptionPage(filter, { after }, signal);
+    return readReceptionPage(filter, { after }, signal, search);
 }
 
 export async function readReceptionPage(
     filter: MeshPacketReceptionFilterInput,
     page: { after?: string | null; before?: string; aroundReceptionId?: string },
     signal: AbortSignal,
+    search?: MeshPacketSearchInput,
 ) {
     const { meshPacketReceptions } = await packetGraphQL().request({
         document: PacketHistoryDocument,
-        variables: { ...page, filter, ...(page.before ? { first: null, last: 32 } : {}) },
+        variables: { ...page, filter, search, ...(page.before ? { first: null, last: 32 } : {}) },
         signal,
     });
     const { hasPreviousPage, startCursor } = meshPacketReceptions.pageInfo;

@@ -7,8 +7,10 @@ public static class PostgresWriteErrors
 {
     public static (string Table, string Constraint)? PublicUniqueViolation(
         DbUpdateException exception
-    ) =>
-        exception.InnerException
+    ) => PublicUniqueViolation(exception.InnerException);
+
+    public static (string Table, string Constraint)? PublicUniqueViolation(Exception? exception) =>
+        exception
             is PostgresException
             {
                 SqlState: PostgresErrorCodes.UniqueViolation,

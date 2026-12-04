@@ -232,11 +232,118 @@ function url(path, search = {}) {
     return `${origin}/${path}?${params}`;
 }
 
+test("plain packet search keeps its scope across Packets and Map", async (t) => {
+    const alias = "ABCDE12345";
+    const matching = reception(selectedId);
+    matching.packet.displayAlias = alias;
+    const longer = reception(otherHearing);
+    longer.packet.displayAlias = `${alias}6`;
+    const prefix = alias.slice(0, -1);
+    const { page, history, navigate } = await open(t, ({ search }) =>
+        connection(search?.term === prefix ? [matching, longer] : search ? [matching] : [longer]),
+    );
+    await page.goto(url("packets"));
+    await page.locator(`[data-reception-id="${otherHearing}"]`).waitFor();
+    const input = page.getByRole("searchbox", { name: /^Search packets/ });
+    await input.fill(alias.toLowerCase());
+    await input.press("Enter");
+    await page.locator(`[data-reception-id="${selectedId}"]`).waitFor();
+    assert.equal(await page.locator(`[data-reception-id="${otherHearing}"]`).count(), 0);
+    assert.deepEqual(history().at(-1).search, { term: alias.toLowerCase() });
+    assert.equal(new URL(page.url()).searchParams.get("packetSearch"), alias.toLowerCase());
+    await navigate("Map");
+    assert.equal(new URL(page.url()).searchParams.get("packetSearch"), alias.toLowerCase());
+    await navigate("Packets");
+    await input.fill(prefix);
+    const request = page.waitForResponse(
+        (response) =>
+            response.url().endsWith("/graphql") &&
+            response.request().postDataJSON().variables?.search?.term === prefix,
+    );
+    await input.press("Enter");
+    await request;
+    await page.locator(`[data-reception-id="${otherHearing}"]`).waitFor();
+    assert.deepEqual(history().at(-1).search, { term: prefix });
+});
+
 async function nextPage(page) {
     await page.locator("[data-packet-table-scroll]").evaluate((scroller) => {
         scroller.scrollTop = scroller.scrollHeight;
     });
 }
+
+for (const clearFirst of [false, true]) {
+    test(`packet search resubmission replaces revoked results${clearFirst ? " after clearing" : " at the same URL"}`, async (t) => {
+        const term = "synthetic chat";
+        const stale = Array.from({ length: 32 }, (_, index) => reception(uuid(2000 + index)));
+        const fresh = Array.from({ length: 32 }, (_, index) => reception(uuid(3000 + index)));
+        let revoked = false;
+        let release;
+        const held = new Promise((resolve) => (release = resolve));
+        t.after(release);
+        const { page, history, navigate } = await open(t, async ({ search, after }) => {
+            if (!search) return connection([]);
+            if (!revoked) return connection(stale, "old-lookahead");
+            if (!after) {
+                await held;
+                return connection(fresh, "fresh-lookahead");
+            }
+            assert.equal(after, "fresh-lookahead");
+            return connection([reception(otherHearing)]);
+        });
+        await page.goto(url("packets", { packetSearch: term, ...range }));
+        const staleRow = page.locator(`[data-reception-id="${stale[0].id}"]`);
+        await staleRow.waitFor();
+        const input = page.getByRole("searchbox", { name: /^Search packets/ });
+        const first = history().find(({ search }) => search?.term === term);
+        revoked = true;
+        if (clearFirst) {
+            await page.getByRole("button", { name: "Clear packet search" }).click();
+            await page.waitForURL((value) => !value.searchParams.has("packetSearch"));
+            await input.fill(term);
+        }
+        const nextRequest = page.waitForRequest((request) => {
+            const body = request.postDataJSON();
+            return body?.operationName === "PacketHistory" && body.variables.search?.term === term;
+        });
+        await input.press("Enter");
+        await staleRow.waitFor({ state: "detached", timeout: 2000 });
+        const { variables } = (await nextRequest).postDataJSON();
+        assert.equal(variables.after, null);
+        assert.deepEqual(variables.filter, first.filter);
+        assert.equal(await page.locator("[data-reception-id]").count(), 0);
+        release();
+        await page.locator(`[data-reception-id="${fresh[0].id}"]`).waitFor();
+        const continuation = waitForNext(page, "fresh-lookahead");
+        await nextPage(page);
+        await continuation;
+        await page.locator(`[data-reception-id="${otherHearing}"]`).waitFor();
+        assert.ok(!history().some(({ after }) => after === "old-lookahead"));
+        const reads = history().length;
+        await navigate("Map");
+        await navigate("Packets");
+        await count(page, 33);
+        assert.equal(history().length, reads);
+    });
+}
+
+test("numeric key prefixes keep their spelling through submission and URL reload", async (t) => {
+    const { page, history } = await open(t, ({ search }) =>
+        connection(search ? [reception(selectedId)] : []),
+    );
+    await page.goto(url("packets"));
+    const input = page.getByRole("searchbox", { name: /^Search packets/ });
+    for (const term of ["00", "0012", "123456", "12"]) {
+        await input.fill(term);
+        await input.press("Enter");
+        await page.waitForURL((value) => !!value.searchParams.get("packetSearch")?.includes(term));
+        await page.locator(`[data-reception-id="${selectedId}"]`).waitFor();
+        assert.equal(history().at(-1).search.term, term);
+    }
+    await page.goto(url("packets", { packetSearch: "123456" }));
+    await page.locator(`[data-reception-id="${selectedId}"]`).waitFor();
+    assert.equal(history().at(-1).search.term, "123456");
+});
 
 function count(page, value) {
     return page

@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 import type { PacketTypeCode } from "../../components/packets/packet-type-badge";
 import type { HistogramRange } from "../../components/ui/time-histogram";
 import {
@@ -7,6 +7,7 @@ import {
     validateInvestigationSearch,
 } from "../../receptions/investigation-search";
 import { packetTypes, readPacketFilterOptions } from "../../receptions/packet-data";
+import { parsePacketSearch } from "../../receptions/packet-search";
 import { receptionHistoryFilter } from "../../receptions/reception-history";
 import { useReceptionTraffic } from "../../receptions/use-reception-traffic";
 import { usePacketHistogram } from "./use-packet-histogram";
@@ -28,7 +29,10 @@ const typeOptions = [
 export function usePacketTraffic() {
     const traffic = useReceptionTraffic();
     const { search, updateSearch } = useInvestigationSearch();
-    const { from, to, observerIds, regionCodes, packetTypes: types } = search;
+    const { from, to, observerIds, regionCodes, packetTypes: types, packetSearch } = search;
+    const [draft, setDraft] = useState({ committed: packetSearch, value: packetSearch ?? "" });
+    if (draft.committed !== packetSearch)
+        setDraft({ committed: packetSearch, value: packetSearch ?? "" });
     const histogramFilter = useMemo(
         () => receptionHistoryFilter({ from, to, observerIds, regionCodes, packetTypes: types }),
         [from, to, observerIds, regionCodes, types],
@@ -85,7 +89,11 @@ export function usePacketTraffic() {
             updateSearch((current) => ({ ...current, from: next?.from, to: next?.to }));
         },
         resetFilters() {
-            updateSearch(({ reception, node }) => ({ reception, node }));
+            updateSearch(({ reception, node, packetSearch }) => ({
+                reception,
+                node,
+                packetSearch,
+            }));
         },
         filterValues,
         filterGroups,
@@ -111,8 +119,20 @@ export function usePacketTraffic() {
         activeFilterCount:
             Number(traffic.range !== null) +
             Object.values(filterValues).filter((values) => values.length > 0).length,
-        searchUnavailable: true,
-        hashQuery: "",
-        setHashQuery: () => {},
+        searchActive: packetSearch !== undefined,
+        hashQuery: draft.value,
+        setHashQuery(value: string) {
+            setDraft({ committed: packetSearch, value });
+            if (!value && packetSearch !== undefined)
+                updateSearch((current) => ({ ...current, packetSearch: undefined }));
+        },
+        commitHashQuery(value: string) {
+            const term = value.trim();
+            if (term) parsePacketSearch(term);
+            updateSearch((current) => ({ ...current, packetSearch: term || undefined }), {
+                replace: term === packetSearch,
+                submitPacketSearch: Boolean(term),
+            });
+        },
     };
 }

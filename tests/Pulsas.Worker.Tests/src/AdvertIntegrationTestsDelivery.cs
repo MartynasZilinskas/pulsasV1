@@ -350,6 +350,10 @@ public partial class AdvertIntegrationTestsDelivery(GeographyDatabase geographyD
         Assert.Equal(duplicate ? 1 : 2, rows.Count);
         Assert.Single(rows.Select(row => row.PacketId).Distinct());
         Assert.Single(rows.Select(row => row.Packet!.ContentId).Distinct());
+        Assert.Matches(
+            "^[0-9A-HJKMNP-TV-Z]{10}$",
+            Assert.Single(rows.Select(row => row.Packet!.DisplayAlias).Distinct())!
+        );
         Assert.True(await Process(ReportQueues.Content));
         if (!duplicate)
         {

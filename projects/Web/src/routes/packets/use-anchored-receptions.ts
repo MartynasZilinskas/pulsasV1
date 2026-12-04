@@ -2,6 +2,7 @@ import { useInfiniteQuery } from "@tanstack/react-query";
 import { useCallback, useEffect, useId, useMemo, useState } from "react";
 import { isInvalidHistoryCursor, receptionHistoryFilter } from "../../receptions/reception-history";
 import { readReceptionPage } from "../../receptions/packet-data";
+import { parsePacketSearch } from "../../receptions/packet-search";
 import type { InvestigationSearch } from "../../receptions/investigation-search";
 import { useReceptionDetail } from "./packet-overview";
 import type { usePacketTraffic } from "./use-packet-traffic";
@@ -57,6 +58,7 @@ export function useAnchoredReceptions(
                       ? { before: pageParam.cursor }
                       : { after: pageParam.cursor },
                 signal,
+                search.packetSearch ? parsePacketSearch(search.packetSearch) : undefined,
             );
             return { ...page, arrivedTo };
         },

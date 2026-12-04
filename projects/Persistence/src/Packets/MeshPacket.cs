@@ -11,6 +11,7 @@ public class MeshPacket
     public Guid? LastPathStepId { get; set; }
     public required byte[] PacketHash { get; set; }
     public required string ShortHash { get; set; }
+    public string? DisplayAlias { get; set; }
     public required byte[] PayloadHash { get; set; }
     public PacketType Type { get; set; }
     public RouteType RouteType { get; set; }

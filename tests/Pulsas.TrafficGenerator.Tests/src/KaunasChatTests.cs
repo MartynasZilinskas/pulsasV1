@@ -111,6 +111,8 @@ public class KaunasChatTests
             .ToArray();
         Assert.All(gaps, gap => Assert.InRange(gap, 1, 2));
         Assert.True(gaps.Distinct().Count() > 1);
+        var clientNames = new[] { "Ąžuolas", "Rūta", "Živilė", "Šarūnas", "Eglė" };
+        var bodies = new HashSet<string>();
 
         for (var index = 0; index < messages.Length; index++)
         {
@@ -145,19 +147,26 @@ public class KaunasChatTests
                     left: error => throw new InvalidOperationException(error.ToString()),
                     right: message => message
                 );
-            Assert.Equal(
-                $"Kaunas client {client + 1}: Synthetic message {index + 1} (2a)",
-                decoded.Text
-            );
+            Assert.StartsWith($"{clientNames[client]}: ", decoded.Text);
+            Assert.EndsWith(" (2a)", decoded.Text);
+            bodies.Add(decoded.Text[(clientNames[client].Length + 2)..^5]);
         }
+        Assert.Contains("Good Morning, Kaunas!", bodies);
+        Assert.InRange(bodies.Count, 5, 8);
 
-        // Independent AES/HMAC wire vector from the MeshCore companion's public transport algorithm.
-        var example = messages[0][0].Packet;
-        Assert.Equal(
-            "D93AAD88FC8AD97A0DCB8B5932272D320CA3228A5C99E19953FF8BE8305A0F83018E3C755868801E28F4517C519E4584AA2C4D",
-            Convert.ToHexString(example.Payload.AsSpan())
+        // Keep the independent wire vector separate from the development corpus.
+        var wire = Convert.FromHexString(
+            "D93AAD88FC8AD97A0DCB8B5932272D320CA3228A5C99E19953FF8BE8305A0F83018E3C755868801E28F4517C519E4584AA2C4D"
         );
-        Assert.Equal("E1CE0000", Convert.ToHexString(example.TransportCodes.AsSpan()));
+        Assert.Equal(
+            "Kaunas client 1: Synthetic message 1 (2a)",
+            GroupTextCodec
+                .Decode(wire, key)
+                .Match(
+                    left: error => throw new InvalidOperationException(error.ToString()),
+                    right: message => message.Text
+                )
+        );
     }
 
     [Fact]

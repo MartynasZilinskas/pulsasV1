@@ -4,6 +4,6 @@
   </PropertyGroup>
   <ItemGroup>
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
-    <ProjectReference Include="../Persistence/Pulsas.Persistence.csproj" />
+    <ProjectReference Include="../PacketProcessing/Core/Pulsas.PacketProcessing.Core.csproj" />
   </ItemGroup>
 </Project>

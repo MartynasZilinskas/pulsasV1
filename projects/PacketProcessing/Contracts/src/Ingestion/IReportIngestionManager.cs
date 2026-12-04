@@ -21,6 +21,7 @@ public interface IReportIngestionManager
         public record Captured(Guid ReceptionId, Option<PacketContentIdentity> Content)
         {
             public Option<LinkedPublicMessage> PublicMessage { get; init; }
+            public Guid? PacketNeedingAlias { get; init; }
         }
     }
 

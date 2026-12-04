@@ -68,7 +68,7 @@ public class PacketPayloadManager(IClock clock) : IPacketPayloadManager
         }
 
         var claims = advert.AppData.RightOrNone().Flatten().ToNullable();
-        return new(
+        var facts = new PacketPayloadFactsDto(
             PublicKey: Convert.ToHexStringLower(advert.Payload.PublicKey.AsSpan()),
             Advert: new(
                 advert.Payload.Timestamp,
@@ -78,5 +78,14 @@ public class PacketPayloadManager(IClock clock) : IPacketPayloadManager
                 claims?.LongitudeMicrodegrees
             )
         );
+        var (key, name) = AdvertSearchFacts.Read(
+            content.Type,
+            content.PayloadVersion,
+            content.SignatureVerification.Status,
+            facts
+        );
+        content.VerifiedAdvertKey = key;
+        content.VerifiedAdvertName = name;
+        return facts;
     }
 }

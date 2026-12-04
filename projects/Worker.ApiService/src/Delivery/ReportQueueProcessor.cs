@@ -10,6 +10,7 @@ using Pulsas.PacketProcessing.Contracts.Ingestion;
 using Pulsas.PacketProcessing.Contracts.Nodes;
 using Pulsas.PacketProcessing.Contracts.Paths;
 using Pulsas.PacketProcessing.Contracts.Reports;
+using Pulsas.PacketProcessing.Core.Ingestion;
 using Pulsas.PacketProcessing.Core.Interpretation;
 using Pulsas.Persistence;
 using static Pulsas.PacketProcessing.Contracts.Chat.IGroupTextManager;
@@ -166,6 +167,20 @@ public class ReportQueueProcessor(
         switch (issue)
         {
             case IngestReportResult.Captured capture:
+                if (
+                    capture.PacketNeedingAlias is { } packetId
+                    && !await PacketAliasDelivery.TryIssueAsync(
+                        database,
+                        packetId,
+                        cancellationToken
+                    )
+                )
+                {
+                    logger.LogWarning(
+                        "Packet {PacketId} was captured without a display alias",
+                        packetId
+                    );
+                }
                 await capture.Content.Match(
                     none: () => PublishReceptionAsync(capture.ReceptionId, cancellationToken),
                     some: _ => Task.CompletedTask

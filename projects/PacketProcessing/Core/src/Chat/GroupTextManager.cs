@@ -8,6 +8,7 @@ using NodaTime;
 using Pulsas.MeshCore.Packets;
 using Pulsas.MeshCore.Payloads.GroupText;
 using Pulsas.PacketProcessing.Contracts.Chat;
+using Pulsas.PacketProcessing.Contracts.Paths;
 using Pulsas.Persistence;
 using Pulsas.Persistence.Chat;
 using static Pulsas.PacketProcessing.Contracts.Chat.IGroupTextManager;
@@ -111,10 +112,13 @@ public class GroupTextManager(
             );
         }
 
+        var sender = channelRow.Public ? GroupTextSenderClaim.Read(text.Text) : null;
         var message = new ChatMessage
         {
             Id = GuidV7.Create(clock),
             Channel = channelRow,
+            ClaimedSenderName = sender,
+            ClaimedSenderSearchName = sender is null ? null : PacketSearchValues.FoldName(sender),
             Text = text.Text,
             SentAt = Instant.FromUnixTimeSeconds(text.Timestamp),
         };

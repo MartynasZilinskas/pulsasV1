@@ -17,6 +17,7 @@ import { AppShell } from "./components/layout/app-shell";
 import { LoadingState, PageFailure } from "./components/ui/generic-states";
 import { NodeRegistrySync } from "./nodes/node-registry-sync";
 import {
+    parseInvestigationUrl,
     presentedInvestigation,
     validateInvestigationSearch,
 } from "./receptions/investigation-search";
@@ -134,6 +135,7 @@ const analytics = createRoute({
     component: () => <SectionPage section="Analytics" />,
 });
 const router = createRouter({
+    parseSearch: parseInvestigationUrl,
     routeTree: rootRoute.addChildren([
         appRoute.addChildren([index, packets, channels, map, nodes, observers, analytics]),
     ]),

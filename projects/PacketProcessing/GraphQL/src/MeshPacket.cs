@@ -25,6 +25,7 @@ public record MeshPacket(
 ) : IPacketResult, IMeshPacketByIdResult
 {
     public string? ScopeName { get; init; }
+    public string? DisplayAlias { get; init; }
     public string? UnresolvedScopeCode { get; init; }
 
     internal static IPacketResult From(PacketRow? row)
@@ -47,6 +48,7 @@ public record MeshPacket(
             row.Stats
         )
         {
+            DisplayAlias = row.DisplayAlias,
             ScopeName = row.ResolvedScopeName is { } name && name.StartsWith('#') ? name : null,
             UnresolvedScopeCode =
                 row.ResolvedScopeName?.StartsWith('#') != true

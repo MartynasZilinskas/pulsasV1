@@ -115,8 +115,10 @@ export type PacketTrafficWorkspaceData = TrafficList & {
     activeFilterCount: number;
     matchesReception: (row: PacketTableRow) => boolean;
     searchUnavailable?: boolean;
+    searchActive?: boolean;
     hashQuery: string;
     setHashQuery: (query: string) => void;
+    commitHashQuery?: (query: string) => void;
     resetFilters?: () => void;
 };
 
@@ -937,8 +939,10 @@ export function PacketTrafficWorkspace({
         activeFilterCount,
         matchesReception,
         searchUnavailable,
+        searchActive,
         hashQuery,
         setHashQuery,
+        commitHashQuery,
         resetKey,
         historyReady = true,
     } = traffic;
@@ -1424,14 +1428,38 @@ export function PacketTrafficWorkspace({
             </svg>
             <Input
                 type="search"
-                placeholder="Search packet by code…"
+                placeholder={
+                    commitHashQuery
+                        ? "Search code, key, name, or message…"
+                        : "Search packet by code…"
+                }
                 value={hashQuery}
                 onValueChange={setHashQuery}
+                onInput={(event) => event.currentTarget.setCustomValidity("")}
+                onKeyDown={(event) => {
+                    if (!commitHashQuery || event.key !== "Enter" || event.nativeEvent.isComposing)
+                        return;
+                    event.preventDefault();
+                    event.stopPropagation();
+                    const input = event.currentTarget;
+                    input.setCustomValidity("");
+                    try {
+                        commitHashQuery(input.value);
+                    } catch (error) {
+                        input.setCustomValidity(
+                            error instanceof Error ? error.message : "Invalid search.",
+                        );
+                        input.reportValidity();
+                    }
+                }}
                 autoComplete="off"
                 autoCapitalize="none"
                 spellCheck={false}
             />
-            <InputClear className="ks-traffic-search-clear" aria-label="Clear packet code search">
+            <InputClear
+                className="ks-traffic-search-clear"
+                aria-label={commitHashQuery ? "Clear packet search" : "Clear packet code search"}
+            >
                 {closeIcon}
             </InputClear>
         </InputGroup>
@@ -1624,6 +1652,9 @@ export function PacketTrafficWorkspace({
 
     const histogram = (
         <>
+            {searchActive && (
+                <p className="ks-traffic-brush-hint">Histogram is not filtered by packet search.</p>
+            )}
             <TimeHistogram
                 buckets={buckets}
                 series={series}
@@ -1770,7 +1801,9 @@ export function PacketTrafficWorkspace({
                             disabled={searchUnavailable}
                         >
                             <FieldLabel className="ks-visually-hidden">
-                                Search by packet code
+                                {commitHashQuery
+                                    ? "Search packets by code, public key, name, or message. Press Enter to search."
+                                    : "Search by packet code"}
                             </FieldLabel>
                             {packetSearch}
                         </Field>

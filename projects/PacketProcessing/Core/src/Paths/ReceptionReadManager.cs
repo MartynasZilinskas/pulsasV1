@@ -1,4 +1,5 @@
 using System.Collections.Immutable;
+using System.Data;
 using System.Linq.Expressions;
 using System.Text.Json;
 using Funcky.Monads;
@@ -73,7 +74,8 @@ public class ReceptionReadManager(IDbContextFactory<TrackingDbContext> dbFactory
                             row.Packet.ContentId,
                             null,
                             row.Packet.TransportCodes,
-                            row.Packet.Scope != null ? row.Packet.Scope.Name : null
+                            row.Packet.Scope != null ? row.Packet.Scope.Name : null,
+                            row.Packet.DisplayAlias
                         )
                 )
             );
@@ -119,7 +121,21 @@ public class ReceptionReadManager(IDbContextFactory<TrackingDbContext> dbFactory
     )
     {
         await using var db = await dbFactory.CreateDbContextAsync(cancellationToken);
-        var query = ApplyFilter(db.MeshPacketReceptions.AsNoTracking(), filter);
+        var receptions = db.MeshPacketReceptions.AsNoTracking();
+        var query = ApplyFilter(receptions, filter);
+        if (filter.Search is { } search)
+        {
+            query = ApplySearch(db, query, search);
+        }
+        // Multi-statement search pages must agree on eligibility and visibility.
+        await using var snapshot =
+            filter.Search is not null
+            && (aroundReceptionId.HasValue || (backward && boundary is not null))
+                ? await db.Database.BeginTransactionAsync(
+                    IsolationLevel.RepeatableRead,
+                    cancellationToken
+                )
+                : null;
         if (aroundReceptionId is { } anchor)
         {
             boundary = await query
@@ -128,7 +144,11 @@ public class ReceptionReadManager(IDbContextFactory<TrackingDbContext> dbFactory
                 .SingleOrDefaultAsync(cancellationToken);
         }
         var page = SeekReceptions(query, boundary, backward, aroundReceptionId.HasValue);
-        var rows = await page.Take(limit).Select(Reception).ToArrayAsync(cancellationToken);
+        var rows = await (
+            filter.Search is null
+                ? page.Take(limit).Select(Reception)
+                : HydrateSearchPage(receptions, page, limit, backward)
+        ).ToArrayAsync(cancellationToken);
         // first/after is also used by existing forward-only clients. Do not probe its opposite side.
         var opposite =
             rows.Length != 0
@@ -136,7 +156,23 @@ public class ReceptionReadManager(IDbContextFactory<TrackingDbContext> dbFactory
             && boundary is { } position
             && await SeekReceptions(query, position, !backward, !aroundReceptionId.HasValue)
                 .AnyAsync(cancellationToken);
+        if (snapshot is not null)
+        {
+            await snapshot.CommitAsync(cancellationToken);
+        }
         return new([.. rows], opposite);
+    }
+
+    internal static IQueryable<ReadReceptionResult> HydrateSearchPage(
+        IQueryable<MeshPacketReception> receptions,
+        IOrderedQueryable<MeshPacketReception> page,
+        int limit,
+        bool backward
+    )
+    {
+        var keys = page.Take(limit).Select(row => row.Id);
+        var selected = keys.Join(receptions, id => id, row => row.Id, (_, row) => row);
+        return SeekReceptions(selected, null, backward, inclusive: false).Select(Reception);
     }
 
     // Fetch nearest newer rows first; the connection reverses the trimmed result for display.
@@ -209,6 +245,148 @@ public class ReceptionReadManager(IDbContextFactory<TrackingDbContext> dbFactory
             filter.ArrivedFrom,
             filter.ArrivedTo
         );
+
+    internal static IQueryable<MeshPacketReception> ApplySearch(
+        TrackingDbContext db,
+        IQueryable<MeshPacketReception> rows,
+        PacketSearch search
+    )
+    {
+        var term = search.Term;
+        var alias =
+            term.Length <= PacketSearchValues.EncodedDigestLength
+            && term.All(c =>
+                char.IsAsciiLetterOrDigit(c)
+                && PacketSearchValues.AliasAlphabet.Contains(char.ToUpperInvariant(c))
+            )
+                ? term.ToUpperInvariant()
+                : null;
+        var legacy =
+            term.Length is >= 8 and <= 43
+            && term.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_')
+                ? term
+                : null;
+        var hex =
+            term.Length is 2 or 4 or 6 or 64 && term.All(char.IsAsciiHexDigit)
+                ? term.ToLowerInvariant()
+                : null;
+        var key = hex is { Length: 64 } ? hex : null;
+        var exactAlias = alias is { Length: >= PacketSearchValues.MinimumAliasLength }
+            ? alias
+            : null;
+        var literal = HearingsOf(rows, LiteralPacketIds(db, term, alias, key is null ? hex : null));
+        if (exactAlias is null && legacy is null && key is null)
+        {
+            return literal;
+        }
+
+        var exactIds = key is not null
+            ? ExactHexPacketIds(db, key)
+            : db
+                .MeshPackets.Where(packet =>
+                    (exactAlias != null && packet.DisplayAlias == exactAlias)
+                    || (legacy != null && packet.ShortHash == legacy)
+                )
+                .Select(packet => packet.Id);
+        var exact = HearingsOf(rows, exactIds);
+        // Check the whole filtered scope, not the current page or anchor.
+        return exact.Concat(literal.Where(_ => !exact.Any()));
+    }
+
+    private static IQueryable<Guid> ExactHexPacketIds(TrackingDbContext db, string key)
+    {
+        var digest = Convert.FromHexString(key);
+        var frames = db
+            .MeshPackets.Where(packet => packet.PacketHash == digest)
+            .Select(packet => packet.Id);
+        return frames.Union(
+            PacketIdsForContent(
+                db,
+                VerifiedAdverts(db).Where(content => content.VerifiedAdvertKey == key)
+            )
+        );
+    }
+
+    private static IQueryable<StoredPacketContent> VerifiedAdverts(TrackingDbContext db) =>
+        db.PacketContents.Where(content =>
+            content.Type == PacketType.Advert
+            && content.SignatureVerification.Status == AdvertSignatureStatus.Verified
+        );
+
+    private static IQueryable<Guid> LiteralPacketIds(
+        TrackingDbContext db,
+        string term,
+        string? alias,
+        string? keyPrefix
+    )
+    {
+        var foldedName = PacketSearchValues.FoldName(term);
+        var adverts = PacketIdsForContent(
+            db,
+            VerifiedAdverts(db)
+                .Where(content =>
+                    (foldedName != "" && content.VerifiedAdvertName!.Contains(foldedName))
+                    || (keyPrefix != null && content.VerifiedAdvertKey!.StartsWith(keyPrefix))
+                )
+        );
+        var bodyPattern = ContainsPattern(term);
+        var messages = db.ChatMessages.Where(message =>
+            message.Channel.Public
+            && message.Channel.Active
+            && (
+                (foldedName != "" && message.ClaimedSenderSearchName!.Contains(foldedName))
+                || EF.Functions.ILike(
+                    EF.Functions.Collate(
+                        message.ClaimedSenderName != null
+                        && message.Text.StartsWith(message.ClaimedSenderName + ": ")
+                            ? message.Text.Substring(message.ClaimedSenderName.Length + 2)
+                            : message.Text,
+                        "pg_c_utf8"
+                    ),
+                    bodyPattern,
+                    "\\"
+                )
+            )
+        );
+        var chatContents = messages.Join(
+            db.PacketContents,
+            message => (Guid?)message.Id,
+            content => content.ChatMessageId,
+            (_, content) => content
+        );
+        var chat = chatContents.Join(
+            db.MeshPackets.Where(packet => packet.Type == PacketType.GroupText),
+            content => content.Id,
+            packet => packet.ContentId,
+            (_, packet) => packet.Id
+        );
+        var matches = adverts.Union(chat);
+        return alias is null
+            ? matches
+            : matches.Union(
+                db.MeshPackets.Where(packet => packet.DisplayAlias!.StartsWith(alias))
+                    .Select(packet => packet.Id)
+            );
+    }
+
+    private static IQueryable<Guid> PacketIdsForContent(
+        TrackingDbContext db,
+        IQueryable<StoredPacketContent> contents
+    ) =>
+        contents.Join(
+            db.MeshPackets,
+            content => content.Id,
+            packet => packet.ContentId,
+            (_, packet) => packet.Id
+        );
+
+    private static IQueryable<MeshPacketReception> HearingsOf(
+        IQueryable<MeshPacketReception> receptions,
+        IQueryable<Guid> packetIds
+    ) => packetIds.Join(receptions, id => (Guid?)id, row => row.PacketId, (_, row) => row);
+
+    private static string ContainsPattern(string value) =>
+        $"%{value.Replace("\\", "\\\\").Replace("%", "\\%").Replace("_", "\\_")}%";
 
     public async Task<ImmutableArray<ObserverRow>> ReadObserversAsync(
         string? name,

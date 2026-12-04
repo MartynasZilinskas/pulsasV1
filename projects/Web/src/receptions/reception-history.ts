@@ -1,6 +1,9 @@
 import { infiniteQueryOptions, queryOptions } from "@tanstack/react-query";
 import { ClientError } from "graphql-request";
-import type { MeshPacketReceptionFilterInput } from "../generated/graphql.ts";
+import type {
+    MeshPacketReceptionFilterInput,
+    MeshPacketSearchInput,
+} from "../generated/graphql.ts";
 import type { InvestigationSearch } from "./investigation-search.ts";
 import { readPacketHistory } from "./packet-data.ts";
 
@@ -25,15 +28,29 @@ export function receptionHistoryFilter(
     };
 }
 
-export function receptionHistoryOptions(filter: MeshPacketReceptionFilterInput) {
+export function receptionHistoryOptions(
+    filter: MeshPacketReceptionFilterInput,
+    search?: MeshPacketSearchInput,
+    submission?: string,
+) {
     return infiniteQueryOptions({
-        queryKey: ["packet-reception-history", filter],
+        queryKey: ["packet-reception-history", filter, search, search ? submission : undefined],
         queryFn: async ({ client, pageParam, signal }) => {
-            const arrivedTo = filter.arrivedTo ?? (await client.ensureQueryData(cutoff));
-            return readPacketHistory({ ...filter, arrivedTo }, pageParam, signal);
+            const arrivedTo =
+                pageParam?.arrivedTo ??
+                filter.arrivedTo ??
+                (search ? new Date().toISOString() : await client.ensureQueryData(cutoff));
+            const page = await readPacketHistory(
+                { ...filter, arrivedTo },
+                pageParam?.cursor ?? null,
+                signal,
+                search,
+            );
+            return { ...page, arrivedTo };
         },
-        initialPageParam: null as string | null,
-        getNextPageParam: (lastPage) => lastPage.next,
+        initialPageParam: null as { cursor: string; arrivedTo: string } | null,
+        getNextPageParam: (page) =>
+            page.next ? { cursor: page.next, arrivedTo: page.arrivedTo } : null,
         staleTime: "static",
         retry: false,
         retryOnMount: false,

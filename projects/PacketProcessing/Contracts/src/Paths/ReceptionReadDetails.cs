@@ -38,7 +38,8 @@ public record PacketRow(
     Guid? ContentId = null,
     PacketReceptionStats? Stats = null,
     byte[]? TransportCodes = null,
-    string? ResolvedScopeName = null
+    string? ResolvedScopeName = null,
+    string? DisplayAlias = null
 );
 
 public record PacketReceptionStats(long Count, Instant? FirstArrivedAt, Instant? LastArrivedAt);

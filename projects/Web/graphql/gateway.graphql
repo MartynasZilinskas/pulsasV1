@@ -33,6 +33,7 @@ type Query {
     before: Cursor
     aroundReceptionId: ID
     filter: MeshPacketReceptionFilterInput
+    search: MeshPacketSearchInput
   ): MeshPacketReceptionConnection!
     @listSize(
       assumedSize: 100
@@ -389,6 +390,7 @@ type MeshPacket {
   lastArrivedAt: Instant @cost(weight: "250")
   id: ID!
   shortHash: String!
+  displayAlias: String
   packetHash: String!
   routeType: RouteType!
   pathPrefixWidth: MeshPacketPathPrefixWidth!
@@ -776,6 +778,10 @@ input MeshPacketReceptionFilterInput {
   packetTypes: [MeshPacketType!]
   arrivedFrom: Instant
   arrivedTo: Instant
+}
+
+input MeshPacketSearchInput {
+  term: String!
 }
 
 input MeshTrafficFilterInput {

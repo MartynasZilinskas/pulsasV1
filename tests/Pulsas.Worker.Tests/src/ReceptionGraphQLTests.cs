@@ -1357,6 +1357,54 @@ public class ReceptionGraphQLTests
         Assert.Equal(JsonValueKind.Null, payloads[5].ValueKind);
     }
 
+    [Fact]
+    public async Task Packet_search_trims_the_plain_term_and_scopes_cursor_to_it()
+    {
+        var browser = new HistogramReads { Receptions = [ControlReception(null)] };
+        await using var app = Build(Environments.Development, true, browser: browser);
+        var executor = await GetExecutorAsync(app, CancellationToken.None);
+        const string query = """
+            query ($search: MeshPacketSearchInput!, $after: Cursor) {
+              meshPacketReceptions(first: 1, search: $search, after: $after) {
+                edges { cursor node { packet { ... on MeshPacket { displayAlias } } } }
+              }
+            }
+            """;
+        using var first = await ExecuteAsync(
+            executor,
+            query,
+            null,
+            CancellationToken.None,
+            """{"search":{"term":"  abcde12345  "}}"""
+        );
+        Assert.False(
+            first.RootElement.TryGetProperty("errors", out _),
+            first.RootElement.ToString()
+        );
+        Assert.Equal(new PacketSearch("abcde12345"), browser.ReceptionFilter?.Search);
+        var cursor = first
+            .RootElement.GetProperty("data")
+            .GetProperty("meshPacketReceptions")
+            .GetProperty("edges")[0]
+            .GetProperty("cursor")
+            .GetString();
+        using var wrong = await ExecuteAsync(
+            executor,
+            query,
+            null,
+            CancellationToken.None,
+            JsonSerializer.Serialize(new { search = new { term = "abcde12" }, after = cursor })
+        );
+        Assert.Equal(
+            "INVALID_CURSOR",
+            wrong
+                .RootElement.GetProperty("errors")[0]
+                .GetProperty("extensions")
+                .GetProperty("code")
+                .GetString()
+        );
+    }
+
     private static ReadReceptionResult ControlReception(
         ControlPayloadFacts? facts,
         short payloadVersion = 0,

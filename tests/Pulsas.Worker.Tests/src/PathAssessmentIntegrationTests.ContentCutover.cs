@@ -16,6 +16,7 @@ using Pulsas.MeshCore.Payloads.Adverts;
 using Pulsas.MeshCore.Payloads.GroupText;
 using Pulsas.PacketProcessing.Contracts.Chat;
 using Pulsas.PacketProcessing.Core.Chat;
+using Pulsas.PacketProcessing.Core.Ingestion;
 using Pulsas.PacketProcessing.Core.Interpretation;
 using Pulsas.PacketProcessing.Core.Paths;
 using Pulsas.Persistence;
@@ -24,6 +25,7 @@ using Pulsas.Worker.ApiService;
 using Pulsas.Worker.ApiService.Delivery;
 using Xunit;
 using static Pulsas.PacketProcessing.Contracts.Chat.IMeshChannelReadManager;
+using static Pulsas.PacketProcessing.Contracts.Paths.IReceptionBrowserManager;
 using AdvertSignatureStatus = Pulsas.Persistence.Packets.AdvertSignatureStatus;
 
 namespace Pulsas.Worker.Tests;
@@ -734,7 +736,120 @@ public partial class PathAssessmentIntegrationTests
         Assert.Single(exactPackets, row => row.PublicChatMessageId == changedMessage);
         Assert.Single(exactPackets, row => row.PublicChatMessageId == retryMessage);
         await AssertReceptionLinkAsync(changedMessage);
+        var textSearch = new ReceptionFilter([], [], [], null, null)
+        {
+            Search = new("good morning, kaunas!"),
+        };
+        var senderSearch = textSearch with { Search = new("živilė") };
+        var packetReads = new ReceptionReadManager(database);
+        Assert.NotEmpty(
+            (await packetReads.ReadReceptionsAsync(textSearch, 2, null, false, null, token)).Rows
+        );
+        Assert.NotEmpty(
+            (await packetReads.ReadReceptionsAsync(senderSearch, 2, null, false, null, token)).Rows
+        );
+        Assert.Single(
+            (
+                await packetReads.ReadReceptionsAsync(
+                    textSearch with
+                    {
+                        Search = new("prie šilo"),
+                    },
+                    1,
+                    null,
+                    false,
+                    null,
+                    token
+                )
+            ).Rows
+        );
+        Assert.Empty(
+            (
+                await packetReads.ReadReceptionsAsync(
+                    textSearch with
+                    {
+                        Search = new("prie silo"),
+                    },
+                    1,
+                    null,
+                    false,
+                    null,
+                    token
+                )
+            ).Rows
+        );
+        Assert.All(await verified.ChatMessages.AsNoTracking().ToArrayAsync(token), message =>
+        {
+            var display = message.Id == retryMessage ? "Zivile" : "Z\u030Civile\u0307";
+            Assert.Equal(display, message.ClaimedSenderName);
+            Assert.Equal("zivile", message.ClaimedSenderSearchName);
+            Assert.Equal($"{display}: Good Morning, Kaunas! Prie Šilo.", message.Text);
+        });
+        foreach (var term in new[] { "živilė", "zivile", "Z\u030Civile\u0307" })
+        {
+            var matches = await packetReads.ReadReceptionsAsync(
+                senderSearch with
+                {
+                    Search = new(term),
+                },
+                10,
+                null,
+                false,
+                null,
+                token
+            );
+            Assert.Equal(
+                new[] { old, repeatedOld, missed, repeatMiss, nowMatched, retried }.Order(),
+                matches.Rows.Select(row => row.Id).Order()
+            );
+        }
+        var originalRow = verified.ChatMessages.Where(message => message.Id == originalMessage);
+        await originalRow.ExecuteUpdateAsync(
+            setters =>
+                setters.SetProperty(message => message.ClaimedSenderSearchName, (string?)null),
+            token
+        );
+        Assert.Equal(
+            originalMessage,
+            (await PacketSearchBackfill.FillSenderClaimsAsync(verified, null, 2, token)).Next
+        );
+        Assert.Equal(
+            "zivile",
+            await originalRow.Select(message => message.ClaimedSenderSearchName).SingleAsync(token)
+        );
+        Assert.Null(
+            (await PacketSearchBackfill.FillSenderClaimsAsync(verified, null, 2, token)).Next
+        );
+        await using var gateway = BuildTrafficGateway(database, new TrafficReadInterceptor());
+        gateway.Urls.Add("http://127.0.0.1:0");
+        await gateway.StartAsync(token);
+        using var client = new HttpClient(new HttpClientHandler { UseProxy = false })
+        {
+            BaseAddress = new Uri(gateway.Urls.Single()),
+        };
+        var publicPage = await FindSenderAsync();
+        Assert.Single(publicPage.GetProperty("edges").EnumerateArray());
+        Assert.True(publicPage.GetProperty("pageInfo").GetProperty("hasNextPage").GetBoolean());
+        var publicCursor = publicPage.GetProperty("pageInfo").GetProperty("endCursor").GetString();
         await ReconcileAsync(Configuration(2, publication: false));
+        AssertRevokedPage(await FindSenderAsync());
+        AssertRevokedPage(await FindSenderAsync(publicCursor));
+        await originalRow.ExecuteUpdateAsync(
+            setters =>
+                setters
+                    .SetProperty(message => message.ClaimedSenderName, (string?)null)
+                    .SetProperty(message => message.ClaimedSenderSearchName, (string?)null),
+            token
+        );
+        Assert.Null(
+            (await PacketSearchBackfill.FillSenderClaimsAsync(verified, null, 2, token)).Next
+        );
+        Assert.Empty(
+            (await packetReads.ReadReceptionsAsync(textSearch, 2, null, false, null, token)).Rows
+        );
+        Assert.Empty(
+            (await packetReads.ReadReceptionsAsync(senderSearch, 2, null, false, null, token)).Rows
+        );
         Assert.Empty(await reader.ReadPublicMessagesByIdAsync([originalMessage.Value], token));
         await AssertReceptionLinkAsync(null);
         await using (var removed = database.CreateDbContext())
@@ -752,6 +867,26 @@ public partial class PathAssessmentIntegrationTests
         Assert.Null(await LinkAsync(verified, afterRemoval));
         Assert.Equal(1, await verified.Channels.CountAsync(token));
         Assert.Equal(3, await verified.ChatMessages.CountAsync(token));
+
+        async Task<JsonElement> FindSenderAsync(string? after = null)
+        {
+            const string query = """
+                query ($after: Cursor) {
+                  meshPacketReceptions(first: 1, after: $after, search: { term: "živilė" }) {
+                    edges { node { id } } pageInfo { endCursor hasNextPage }
+                  }
+                }
+                """;
+            var result = await PostGraphqlQueryAsync(client, query, new { after }, token);
+            Assert.False(result.TryGetProperty("errors", out _), result.ToString());
+            return result.GetProperty("data").GetProperty("meshPacketReceptions");
+        }
+
+        static void AssertRevokedPage(JsonElement page)
+        {
+            Assert.Empty(page.GetProperty("edges").EnumerateArray());
+            Assert.False(page.GetProperty("pageInfo").GetProperty("hasNextPage").GetBoolean());
+        }
 
         async Task AssertReceptionLinkAsync(Guid? expected)
         {
@@ -778,7 +913,14 @@ public partial class PathAssessmentIntegrationTests
         {
             using var key = configuration.CreateKey();
             return GroupTextCodec
-                .Encode(new(123, "retained history", attempt), key)
+                .Encode(
+                    new(
+                        123,
+                        $"{(attempt == 1 ? "Zivile" : "Z\u030Civile\u0307")}: Good Morning, Kaunas! Prie Šilo.",
+                        attempt
+                    ),
+                    key
+                )
                 .Match(
                     left: error => throw new InvalidOperationException(error.ToString()),
                     right: bytes => bytes

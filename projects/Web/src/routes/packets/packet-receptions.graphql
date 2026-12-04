@@ -5,6 +5,7 @@ query PacketHistory(
     $before: Cursor
     $aroundReceptionId: ID
     $filter: MeshPacketReceptionFilterInput!
+    $search: MeshPacketSearchInput
 ) {
     meshPacketReceptions(
         first: $first
@@ -13,6 +14,7 @@ query PacketHistory(
         before: $before
         aroundReceptionId: $aroundReceptionId
         filter: $filter
+        search: $search
     ) {
         edges {
             node {

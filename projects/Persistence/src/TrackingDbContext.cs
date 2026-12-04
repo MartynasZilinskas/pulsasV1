@@ -88,6 +88,10 @@ public class TrackingDbContext(DbContextOptions<TrackingDbContext> options) : Db
                 "\"ShortHash\" ~ '^[A-Za-z0-9_-]{8,43}$'"
             );
             table.HasCheckConstraint(
+                "ck_packet_display_alias",
+                "\"DisplayAlias\" ~ '^[0-9A-HJKMNP-TV-Z]{10,52}$'"
+            );
+            table.HasCheckConstraint(
                 "ck_packet_scope_selection",
                 "(\"ScopeResolutionStatus\" = 'matched') = (\"ScopeId\" IS NOT NULL)"
             );
@@ -108,6 +112,12 @@ public class TrackingDbContext(DbContextOptions<TrackingDbContext> options) : Db
         packet.HasIndex(x => x.PacketHash).IsUnique().HasDatabaseName("ux_packets_hash");
         packet.Property(x => x.ShortHash).HasMaxLength(43).UseCollation("C");
         packet.HasIndex(x => x.ShortHash).IsUnique().HasDatabaseName("ux_packets_short_hash");
+        packet.Property(x => x.DisplayAlias).HasMaxLength(52).UseCollation("C");
+        packet
+            .HasIndex(x => x.DisplayAlias)
+            .IsUnique()
+            .HasFilter("\"DisplayAlias\" IS NOT NULL")
+            .HasDatabaseName("ux_packets_display_alias");
         packet.Property(x => x.Type).HasConversion<short>().HasColumnType("smallint");
         packet.Property(x => x.RouteType).HasConversion<short>().HasColumnType("smallint");
         var content = model.Entity<StoredPacketContent>();
@@ -150,6 +160,10 @@ public class TrackingDbContext(DbContextOptions<TrackingDbContext> options) : Db
         content.Property<uint>("Version").IsRowVersion();
         content.Property(x => x.Id).ValueGeneratedNever();
         content.Property(x => x.Type).HasConversion<short>().HasColumnType("smallint");
+        content.Property(x => x.VerifiedAdvertKey).HasMaxLength(64).UseCollation("C");
+        content.Property(x => x.VerifiedAdvertName).UseCollation("C");
+        content.HasIndex(x => x.VerifiedAdvertKey).HasFilter("\"VerifiedAdvertKey\" IS NOT NULL");
+        content.HasIndex(x => x.VerifiedAdvertName).HasFilter("\"VerifiedAdvertName\" IS NOT NULL");
         content
             .Property(x => x.PayloadFacts)
             .HasConversion(
@@ -256,6 +270,7 @@ public class TrackingDbContext(DbContextOptions<TrackingDbContext> options) : Db
         message.ToTable("chat_messages");
         message.HasKey(x => x.Id);
         message.Property(x => x.Id).ValueGeneratedNever();
+        message.Property(x => x.ClaimedSenderSearchName).UseCollation("C");
         message
             .HasOne(x => x.Channel)
             .WithMany()

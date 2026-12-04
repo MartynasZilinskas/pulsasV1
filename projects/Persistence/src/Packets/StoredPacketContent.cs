@@ -14,6 +14,8 @@ public class StoredPacketContent
     public required byte[] PayloadHash { get; set; }
     public required byte[] Payload { get; set; }
     public PacketPayloadFactsDto? PayloadFacts { get; set; }
+    public string? VerifiedAdvertKey { get; set; }
+    public string? VerifiedAdvertName { get; set; }
     public AdvertSignatureVerification SignatureVerification { get; set; } = new();
     public string? AdvertRejection { get; set; }
     public string? GroupTextNoMatchRevision { get; set; }

@@ -1,6 +1,27 @@
-import { useMatches, useNavigate, type AnyRouteMatch } from "@tanstack/react-router";
+import {
+    defaultParseSearch,
+    useMatches,
+    useNavigate,
+    type AnyRouteMatch,
+} from "@tanstack/react-router";
 import type { MeshPacketType } from "../generated/graphql.ts";
 import { packetTypes } from "./packet-data.ts";
+import { parsePacketSearch } from "./packet-search.ts";
+
+declare module "@tanstack/react-router" {
+    interface HistoryState {
+        packetSearchSubmission?: string;
+    }
+}
+
+export function parseInvestigationUrl(search: string) {
+    const parsed: Record<string, unknown> = defaultParseSearch(search);
+    const terms = new URLSearchParams(search).getAll("packetSearch");
+    // The router also interprets unquoted numeric query parameters as numbers.
+    if (terms.length === 1 && typeof parsed.packetSearch !== "string")
+        parsed.packetSearch = terms[0];
+    return parsed;
+}
 
 export type InvestigationSearch = {
     observerIds?: string[];
@@ -10,6 +31,7 @@ export type InvestigationSearch = {
     to?: string;
     reception?: string;
     node?: string;
+    packetSearch?: string;
 };
 
 export const investigationRoutes = { map: "/app/map", packets: "/app/packets" } as const;
@@ -38,8 +60,9 @@ export function investigationSearchParams({
     to,
     reception,
     node,
+    packetSearch,
 }: InvestigationSearch) {
-    return { observerIds, regionCodes, packetTypes, from, to, reception, node };
+    return { observerIds, regionCodes, packetTypes, from, to, reception, node, packetSearch };
 }
 
 const uuid = /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i;
@@ -98,6 +121,12 @@ export function validateInvestigationSearch(input: Record<string, unknown>): Inv
         input.reception === undefined ? undefined : parseUuid(input.reception, "reception");
     const node = input.node === undefined ? undefined : parseUuid(input.node, "node");
     if (reception && node) throw new Error("Select either a reception or a node, not both.");
+    const packetSearch = input.packetSearch;
+    if (packetSearch !== undefined) {
+        if (typeof packetSearch !== "string" || packetSearch.length > 220)
+            throw new Error("Invalid packet search.");
+        parsePacketSearch(packetSearch);
+    }
 
     return {
         observerIds: parseList(input.observerIds, "observer", (item) =>
@@ -113,6 +142,7 @@ export function validateInvestigationSearch(input: Record<string, unknown>): Inv
         to,
         reception,
         node,
+        packetSearch,
     };
 }
 
@@ -124,12 +154,22 @@ export function useInvestigationSearch() {
         search,
         updateSearch(
             update: (current: InvestigationSearch) => InvestigationSearch,
-            { replace = false } = {},
+            { replace = false, submitPacketSearch = false } = {},
         ) {
             if (!route) return;
+            const next = update(search);
+            // Keep the result chain out of the shareable URL and carry it across perspectives.
+            const submission = submitPacketSearch
+                ? crypto.getRandomValues(new Uint32Array(4)).join("-")
+                : undefined;
             void navigate({
                 to: route.routeId === investigationRoutes.map ? "/map" : "/packets",
-                search: { ...search, ...investigationSearchParams(update(search)) },
+                search: { ...search, ...investigationSearchParams(next) },
+                state: (previous) => ({
+                    packetSearchSubmission: next.packetSearch
+                        ? (submission ?? previous.packetSearchSubmission)
+                        : undefined,
+                }),
                 replace,
                 resetScroll: false,
                 hash: true,

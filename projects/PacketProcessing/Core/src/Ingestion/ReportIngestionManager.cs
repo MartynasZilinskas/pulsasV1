@@ -275,6 +275,7 @@ public class ReportIngestionManager(
                 new IngestReportResult.Captured(reception.Id, contentIdentity)
                 {
                     PublicMessage = publicMessage,
+                    PacketNeedingAlias = packet is { DisplayAlias: null } ? packet.Id : null,
                 }
             );
         }

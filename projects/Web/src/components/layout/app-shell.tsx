@@ -91,7 +91,13 @@ export function AppShell() {
                 <Button
                     className="app-brand"
                     aria-label="Pulsas home"
-                    render={<Link to="/packets" search={search} />}
+                    render={
+                        <Link
+                            to="/packets"
+                            search={search}
+                            state={investigation ? true : undefined}
+                        />
+                    }
                 >
                     <MeshBrandMark size={24} />
                     <span>PULSAS</span>
@@ -108,6 +114,11 @@ export function AppShell() {
                                     <SectionLink
                                         to={to}
                                         search={"investigation" in destination ? search : undefined}
+                                        state={
+                                            "investigation" in destination && investigation
+                                                ? true
+                                                : undefined
+                                        }
                                         current={currentSection === to}
                                         activeProps={{}}
                                     />

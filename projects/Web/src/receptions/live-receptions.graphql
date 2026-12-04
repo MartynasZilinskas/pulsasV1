@@ -11,6 +11,7 @@ fragment LiveReception on MeshPacketReception {
         __typename
         ... on MeshPacket {
             shortHash
+            displayAlias
             routeType
             scopeName
             unresolvedScopeCode

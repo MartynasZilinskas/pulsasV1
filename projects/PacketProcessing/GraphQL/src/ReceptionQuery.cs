@@ -24,6 +24,7 @@ public partial class ReceptionQuery
         [GraphQLType(typeof(CursorType))] string? before,
         [GraphQLType(typeof(IdType))] string? aroundReceptionId,
         MeshPacketReceptionFilterInput? filter,
+        MeshPacketSearchInput? search,
         [Service] IReceptionBrowserManager reads,
         [Service] ReceptionBrowserCursor cursors,
         CancellationToken cancellationToken
@@ -47,9 +48,16 @@ public partial class ReceptionQuery
         var backward = last.HasValue;
         var page = new ForwardPage(last ?? first, backward);
         var normalized = ReceptionBrowserFilter.FromInput(filter);
-        var scope = Fingerprint(normalized.EncodeScope());
+        var term = search?.Normalize();
+        var baseScope = normalized.EncodeScope();
+        var scope = Fingerprint(
+            term is null ? baseScope : $"{baseScope}:{JsonSerializer.Serialize(term)}"
+        );
         var result = await reads.ReadReceptionsAsync(
-            normalized.ToFilter(),
+            normalized.ToFilter() with
+            {
+                Search = term,
+            },
             page.LookaheadLimit,
             PositionOf(before ?? after, collection, scope, cursors),
             backward,

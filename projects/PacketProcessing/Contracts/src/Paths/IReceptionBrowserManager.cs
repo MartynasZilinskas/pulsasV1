@@ -50,7 +50,12 @@ public interface IReceptionBrowserManager
         ImmutableArray<PacketType> PacketTypes,
         Instant? ArrivedFrom,
         Instant? ArrivedTo
-    );
+    )
+    {
+        public PacketSearch? Search { get; init; }
+    }
+
+    public record PacketSearch(string Term);
 
     public record HistogramCount(Instant Bucket, short? Type, long Count);
 }

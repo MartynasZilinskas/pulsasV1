@@ -41,6 +41,24 @@ public class KaunasFixture : IDisposable
         ),
     ];
     private static readonly ImmutableArray<int> Leaves = [0, 2, 3, 4];
+    private static readonly ImmutableArray<string> ClientNames =
+    [
+        "Ąžuolas",
+        "Rūta",
+        "Živilė",
+        "Šarūnas",
+        "Eglė",
+    ];
+    private static readonly ImmutableArray<string> ChatBodies =
+    [
+        "Good Morning, Kaunas!",
+        "Signal check from the river path.",
+        "Labas vakaras! Can anyone hear me?",
+        "Clear skies at the lookout today.",
+        "Thanks for the relay, see you Saturday!",
+        "Anyone heading toward the old town?",
+        "Picking up a strong signal near the bridge.",
+    ];
     private readonly ImmutableArray<AdvertSigningKey> keys;
 
     public KaunasFixture()
@@ -126,7 +144,7 @@ public class KaunasFixture : IDisposable
                     var observer = (int)(messageIndex % options.ObserverCount);
                     var message = new GroupTextMessage(
                         checked((uint)now().ToUnixTimeSeconds()),
-                        $"Kaunas client {attachment + 1}: Synthetic message {messageIndex + 1} ({runTag:x})"
+                        $"{ClientNames[attachment]}: {ChatBodies[(int)(messageIndex % ChatBodies.Length)]} ({runTag:x})"
                     );
                     var (first, second) = CreateChatHearings(chat, attachment, message);
                     secondHearing = second;

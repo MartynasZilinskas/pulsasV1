@@ -253,6 +253,10 @@ namespace Pulsas.Persistence.Migrations
 
                 b.Property<string>("ClaimedSenderName").HasColumnType("text");
 
+                b.Property<string>("ClaimedSenderSearchName")
+                    .HasColumnType("text")
+                    .UseCollation("C");
+
                 b.Property<Instant>("SentAt").HasColumnType("timestamp with time zone");
 
                 b.Property<string>("Text").IsRequired().HasColumnType("text");
@@ -374,6 +378,11 @@ namespace Pulsas.Persistence.Migrations
 
                 b.Property<Guid>("ContentId").HasColumnType("uuid");
 
+                b.Property<string>("DisplayAlias")
+                    .HasMaxLength(52)
+                    .HasColumnType("character varying(52)")
+                    .UseCollation("C");
+
                 b.Property<Guid?>("LastPathStepId").HasColumnType("uuid");
 
                 b.Property<byte[]>("PacketHash").IsRequired().HasColumnType("bytea");
@@ -407,6 +416,11 @@ namespace Pulsas.Persistence.Migrations
 
                 b.HasIndex("ContentId");
 
+                b.HasIndex("DisplayAlias")
+                    .IsUnique()
+                    .HasDatabaseName("ux_packets_display_alias")
+                    .HasFilter("\"DisplayAlias\" IS NOT NULL");
+
                 b.HasIndex("PacketHash").IsUnique().HasDatabaseName("ux_packets_hash");
 
                 b.HasIndex("ScopeId");
@@ -419,6 +433,11 @@ namespace Pulsas.Persistence.Migrations
 
                 b.ToTable("packets", null, t =>
                 {
+                    t.HasCheckConstraint(
+                        "ck_packet_display_alias",
+                        "\"DisplayAlias\" ~ '^[0-9A-HJKMNP-TV-Z]{10,52}$'"
+                    );
+
                     t.HasCheckConstraint(
                         "ck_packet_hash_lengths",
                         "octet_length(\"PacketHash\") = 32 AND octet_length(\"PayloadHash\") = 32"
@@ -489,6 +508,13 @@ namespace Pulsas.Persistence.Migrations
 
                 b.Property<short>("Type").HasColumnType("smallint");
 
+                b.Property<string>("VerifiedAdvertKey")
+                    .HasMaxLength(64)
+                    .HasColumnType("character varying(64)")
+                    .UseCollation("C");
+
+                b.Property<string>("VerifiedAdvertName").HasColumnType("text").UseCollation("C");
+
                 b.Property<uint>("Version")
                     .IsConcurrencyToken()
                     .ValueGeneratedOnAddOrUpdate()
@@ -520,6 +546,10 @@ namespace Pulsas.Persistence.Migrations
                 b.HasKey("Id");
 
                 b.HasIndex("ChatMessageId").IsUnique();
+
+                b.HasIndex("VerifiedAdvertKey").HasFilter("\"VerifiedAdvertKey\" IS NOT NULL");
+
+                b.HasIndex("VerifiedAdvertName").HasFilter("\"VerifiedAdvertName\" IS NOT NULL");
 
                 b.HasIndex("Type", "PayloadVersion", "PayloadHash").IsUnique();
 
