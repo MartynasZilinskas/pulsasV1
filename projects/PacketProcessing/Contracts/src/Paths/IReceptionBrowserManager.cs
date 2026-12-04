@@ -7,10 +7,12 @@ namespace Pulsas.PacketProcessing.Contracts.Paths;
 
 public interface IReceptionBrowserManager
 {
-    Task<ImmutableArray<ReadReceptionResult>> ReadReceptionsAsync(
+    Task<ReceptionHistoryPage> ReadReceptionsAsync(
         ReceptionFilter filter,
         int limit,
-        Position? after,
+        Position? boundary,
+        bool backward,
+        Guid? aroundReceptionId,
         CancellationToken cancellationToken
     );
     Task<ImmutableArray<ObserverRow>> ReadObserversAsync(
@@ -36,6 +38,11 @@ public interface IReceptionBrowserManager
     );
 
     public record Position(Instant Time, Guid Id);
+
+    public record ReceptionHistoryPage(
+        ImmutableArray<ReadReceptionResult> Rows,
+        bool HasOppositePage
+    );
 
     public record ReceptionFilter(
         ImmutableArray<Guid> ObserverIds,

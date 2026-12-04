@@ -1,11 +1,27 @@
-query PacketHistory($after: Cursor, $filter: MeshPacketReceptionFilterInput!) {
-    meshPacketReceptions(first: 32, after: $after, filter: $filter) {
+query PacketHistory(
+    $first: Int = 32
+    $after: Cursor
+    $last: Int
+    $before: Cursor
+    $aroundReceptionId: ID
+    $filter: MeshPacketReceptionFilterInput!
+) {
+    meshPacketReceptions(
+        first: $first
+        after: $after
+        last: $last
+        before: $before
+        aroundReceptionId: $aroundReceptionId
+        filter: $filter
+    ) {
         edges {
             node {
                 ...LiveReception
             }
         }
         pageInfo {
+            hasPreviousPage
+            startCursor
             hasNextPage
             endCursor
         }

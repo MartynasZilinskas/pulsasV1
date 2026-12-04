@@ -1176,7 +1176,11 @@ test(
             .waitFor();
         await page.getByRole("button", { name: /Inspect prefix 1: ab, Unknown/i }).waitFor();
         await page.getByRole("button", { name: "Back to reception details" }).click();
-        await page.getByRole("region", { name: "Reception details", exact: true }).waitFor();
+        await page
+            .getByRole("region", { name: "Reception details", exact: true })
+            .getByRole("button", { name: "Close reception details" })
+            .click();
+        await page.waitForURL((url) => !url.searchParams.has("reception"));
 
         await page.locator("[data-packet-table-scroll]").evaluate((scroller) => {
             scroller.scrollTop = 0;

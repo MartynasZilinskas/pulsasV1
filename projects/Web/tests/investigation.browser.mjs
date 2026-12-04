@@ -19,9 +19,14 @@ const node = {
     sourceType: "ObservedAdvert",
     location: { longitude: 24, latitude: 55 },
 };
-const connection = (nodes, endCursor = null) => ({
+const connection = (nodes, endCursor = null, startCursor = null) => ({
     edges: nodes.map((node) => ({ node })),
-    pageInfo: { hasNextPage: endCursor !== null, endCursor },
+    pageInfo: {
+        hasNextPage: endCursor !== null,
+        endCursor,
+        hasPreviousPage: startCursor !== null,
+        startCursor,
+    },
 });
 
 function reception(id) {
@@ -125,6 +130,21 @@ async function open(t, mockHistory = () => connection([]), catalog = {}) {
             case "InitialMapCenter":
                 data = { initialMapCenter: null };
                 break;
+            case "PacketReceptionHistogram": {
+                const from = variables.filter.arrivedFrom ?? range.from;
+                const to = variables.filter.arrivedTo ?? range.to;
+                data = {
+                    meshPacketReceptionHistogram: {
+                        from,
+                        to,
+                        sampledAt: null,
+                        isSnapshot: true,
+                        nextRefreshCursor: null,
+                        buckets: [{ from, to, packetTypes: [] }],
+                    },
+                };
+                break;
+            }
             case "PacketFilterOptions":
                 data = {
                     ...(variables.readObservers && {
@@ -145,7 +165,11 @@ async function open(t, mockHistory = () => connection([]), catalog = {}) {
                 break;
             }
             case "PacketReceptionOverview":
-                data = { meshPacketReceptionById: reception(variables.id) };
+                data = {
+                    meshPacketReceptionById: catalog.detail
+                        ? catalog.detail(variables.id)
+                        : reception(variables.id),
+                };
                 break;
             case "PacketHearingPayload":
                 data = {
@@ -235,6 +259,384 @@ function deferred() {
     return { promise, resolve };
 }
 
+test("the Packets Age column fits yesterday with both side panels open", async (t) => {
+    const older = { ...reception(otherHearing), arrivedAt: "2023-01-01T14:00:00Z" };
+    const { page } = await open(t, () => connection([reception(selectedId), older]));
+    await page.setViewportSize({ width: 1080, height: 900 });
+    await page.clock.setFixedTime(new Date("2026-11-21T14:00:00Z"));
+    await page.goto(url("packets", { reception: selectedId }));
+    await page.getByRole("separator", { name: "Resize packet filters" }).waitFor();
+    await page.getByRole("separator", { name: "Resize reception details" }).waitFor();
+    const list = page.locator("[data-packet-table-scroll]");
+    const age = list.locator(`[data-reception-id="${selectedId}"] time`);
+    await age.waitFor();
+    await page.evaluate(() => document.fonts.ready.then(() => true));
+    const measured = await age.evaluate((element) => {
+        const cell = element.closest("td");
+        const text = document.createRange();
+        text.selectNode(element.firstChild);
+        return {
+            label: element.firstChild.textContent,
+            fits:
+                text.getBoundingClientRect().right <=
+                cell.getBoundingClientRect().right -
+                    parseFloat(getComputedStyle(cell).paddingRight) +
+                    1,
+        };
+    });
+    assert.deepEqual(measured, { label: "yesterday", fits: true });
+    assert.equal(await list.evaluate((element) => element.scrollWidth - element.clientWidth), 0);
+    assert.ok(await list.locator(`[data-reception-id="${older.id}"] time`).getAttribute("title"));
+});
+
+for (const mobile of [false, true]) {
+    test(`anchored ${mobile ? "cards" : "table"} preload one newer page and retain the visible row and focus`, async (t) => {
+        const ids = (start, length) => Array.from({ length }, (_, index) => uuid(start - index));
+        const afterAnchor = ids(4999, 31);
+        const anchorId = uuid(5000);
+        const newer = ids(5005, 5);
+        const newest = ids(5008, 3);
+        const oldest = ids(4968, 2);
+        const documentTime = "2026-11-20T14:00:00.000Z";
+        const entryTime = "2026-11-20T14:02:00.000Z";
+        const arrival = mobile ? "2099-01-01T00:00:00.123456Z" : "2026-11-20T13:59:00Z";
+        const detail = (id) => ({
+            ...reception(id),
+            arrivedAt: !mobile && id > anchorId ? "2026-11-20T14:01:00Z" : arrival,
+        });
+        const normal = deferred();
+        const preload = deferred();
+        const nextPageAbove = deferred();
+        const { page, history, packetOperations } = await open(
+            t,
+            async ({ filter, aroundReceptionId, before, after }) => {
+                if (aroundReceptionId) {
+                    assert.equal(aroundReceptionId, anchorId);
+                    return connection([anchorId, ...afterAnchor].map(detail), "older", "newer");
+                }
+                if (before === "newer") {
+                    await preload.promise;
+                    return connection(
+                        newer
+                            .map(detail)
+                            .filter(
+                                (row) => Date.parse(row.arrivedAt) < Date.parse(filter.arrivedTo),
+                            ),
+                        null,
+                        "more-newer",
+                    );
+                }
+                if (before === "more-newer") {
+                    await nextPageAbove.promise;
+                    return connection(newest.map(detail));
+                }
+                if (after) return connection(oldest.map(detail));
+                if (!mobile) await normal.promise;
+                return connection([reception(uuid(10))]);
+            },
+            { detail },
+        );
+        if (mobile) await page.setViewportSize({ width: 390, height: 844 });
+        await page.clock.setFixedTime(new Date(documentTime));
+        const normalRequest = waitForNext(page, null);
+        await page.goto(url("packets", { reception: anchorId }));
+        await normalRequest;
+        await page.clock.setFixedTime(new Date(entryTime));
+        normal.resolve();
+        const list = page.locator(
+            mobile ? "[data-packet-cards-scroll]" : "[data-packet-table-scroll]",
+        );
+        const listRows = list.locator("[data-reception-id]");
+        const anchor = list.locator(`[data-reception-id="${anchorId}"]`);
+        await anchor.waitFor();
+        const loadingNewer = page.getByText("Loading newer receptions…", { exact: true });
+        await loadingNewer.waitFor({ state: "attached" });
+        if (mobile) {
+            const drawer = page.getByRole("dialog", { name: /Reception details/i });
+            await drawer.getByRole("button", { name: "Hide details" }).click();
+            await drawer.waitFor({ state: "hidden" });
+        }
+        assert.equal(await listRows.first().getAttribute("data-reception-id"), anchorId);
+        assert.equal(await list.evaluate((root) => root.scrollTop), 0);
+        assert.deepEqual(
+            history()
+                .filter(({ before }) => before)
+                .map(({ before }) => before),
+            ["newer"],
+        );
+        assert.equal(
+            await anchor.getAttribute(mobile ? "aria-current" : "data-selected"),
+            mobile ? "true" : "",
+        );
+        const operation = packetOperations()[0];
+        const first = history().find(({ aroundReceptionId }) => aroundReceptionId);
+        assert.equal(history()[0].filter.arrivedTo, documentTime);
+        if (mobile) assert.ok(first.filter.arrivedTo > arrival);
+        else assert.equal(first.filter.arrivedTo, entryTime);
+        assert.equal(new URL(page.url()).searchParams.has("to"), false);
+        await page.clock.setFixedTime(new Date("2026-11-20T14:03:00.000Z"));
+
+        await anchor.focus();
+        const top = await anchor.evaluate((row) => row.getBoundingClientRect().top);
+        const swipeUpTowardNewer = async () => {
+            await list.evaluate((root) => {
+                for (const [type, clientY] of [
+                    ["touchstart", 100],
+                    ["touchmove", 135],
+                ]) {
+                    root.dispatchEvent(
+                        new TouchEvent(type, {
+                            bubbles: true,
+                            touches: [new Touch({ identifier: 1, target: root, clientY })],
+                        }),
+                    );
+                }
+            });
+        };
+        if (mobile) await swipeUpTowardNewer();
+        else await anchor.press("ArrowUp");
+        preload.resolve();
+        await count(page, 37);
+        assert.equal(await anchor.evaluate((row) => row === document.activeElement), true);
+        assert.ok(
+            Math.abs((await anchor.evaluate((row) => row.getBoundingClientRect().top)) - top) < 1,
+        );
+        assert.equal(new URL(page.url()).searchParams.get("reception"), anchorId);
+        assert.equal(
+            await anchor.getAttribute(mobile ? "aria-current" : "data-selected"),
+            mobile ? "true" : "",
+        );
+        assert.ok(await list.evaluate((root) => root.scrollTop > 0));
+        assert.equal(history().filter(({ before }) => before).length, 1);
+        const previous = history().find(({ before }) => before);
+        assert.deepEqual(
+            {
+                first: previous.first,
+                last: previous.last,
+                before: previous.before,
+                anchor: previous.aroundReceptionId,
+            },
+            { first: null, last: 32, before: "newer", anchor: undefined },
+        );
+        assert.deepEqual(previous.filter, first.filter);
+
+        await list.evaluate((root) => {
+            root.scrollTop += 1;
+            return new Promise((resolve) =>
+                requestAnimationFrame(() => requestAnimationFrame(resolve)),
+            );
+        });
+        assert.equal(history().filter(({ before }) => before).length, 1);
+        const nextNewerRequest = page.waitForRequest(
+            (request) => request.postDataJSON()?.variables?.before === "more-newer",
+        );
+        await list.evaluate((root) => {
+            root.scrollTop = 120;
+        });
+        await nextNewerRequest;
+        assert.equal(await list.evaluate((root) => root.scrollTop), 120);
+        nextPageAbove.resolve();
+        await count(page, 40);
+        const nextNewer = history().filter(({ before }) => before)[1];
+        assert.equal(nextNewer.before, "more-newer");
+        assert.equal(nextNewer.last, 32);
+        assert.deepEqual(nextNewer.filter, first.filter);
+
+        await list.evaluate((root) => {
+            root.scrollTop = root.scrollHeight;
+        });
+        await count(page, 42);
+        const older = history().find(({ after }) => after);
+        assert.equal(older.after, "older");
+        assert.equal(older.aroundReceptionId, undefined);
+        assert.deepEqual(older.filter, first.filter);
+        if (mobile) {
+            assert.deepEqual(
+                await listRows.evaluateAll((rows) => rows.map((row) => row.dataset.receptionId)),
+                [...newest, ...newer, anchorId, ...afterAnchor, ...oldest],
+            );
+        }
+        assert.deepEqual(packetOperations(), [operation]);
+        assert.equal(operation.completed, undefined);
+        const live = reception(uuid(7000));
+        operation.socket.send(
+            JSON.stringify({
+                type: "next",
+                id: operation.id,
+                payload: { data: { meshPacketReceptionProcessed: live } },
+            }),
+        );
+        await page.waitForFunction(async (id) => {
+            const { liveReceptions } = await import("/src/receptions/live-receptions.ts");
+            return liveReceptions.getState().receptions.some((row) => row.id === id);
+        }, live.id);
+        await list.evaluate((root) => {
+            root.scrollTop = 0;
+        });
+        await list.locator(`[data-reception-id="${newest[0]}"]`).waitFor();
+        assert.equal(await listRows.first().getAttribute("data-reception-id"), newest[0]);
+        if (!mobile) {
+            await page.getByRole("button", { name: "Previous", exact: true }).click();
+            await page.waitForURL((value) => value.searchParams.get("reception") === newer.at(-1));
+            assert.equal(history().filter(({ aroundReceptionId }) => aroundReceptionId).length, 1);
+        }
+    });
+}
+
+test("scoped anchor misses retain details, unavailable stays unavailable, and a failure can be retried", async (t) => {
+    let attempts = 0;
+    const { page } = await open(
+        t,
+        ({ aroundReceptionId }) => {
+            if (aroundReceptionId === selectedId && ++attempts === 1)
+                return { errors: [{ message: "Temporary failure" }] };
+            return connection([reception(uuid(30))]);
+        },
+        { detail: (id) => (id === selectedId ? reception(id) : null) },
+    );
+    await page.goto(url("packets", { ...range, reception: selectedId, regionCodes: ["VNO"] }));
+    await page.getByText("Reception history could not be loaded.").waitFor();
+    assert.equal(await page.getByText("Not in the loaded receptions", { exact: true }).count(), 0);
+    await page.getByRole("button", { name: "Retry", exact: true }).click();
+    const inspector = page.getByRole("region", { name: "Reception details", exact: true });
+    await inspector.getByText("Not in the loaded receptions", { exact: true }).waitFor();
+    assert.equal(new URL(page.url()).searchParams.get("reception"), selectedId);
+    await page.goto(url("packets", { reception: otherHearing }));
+    await inspector.getByText("Reception unavailable", { exact: true }).waitFor();
+    assert.equal(
+        await inspector.getByText("Not in the loaded receptions", { exact: true }).count(),
+        0,
+    );
+});
+
+test("a scoped miss keeps the ordinary list, its live feed, and its continuation", async (t) => {
+    const stored = Array.from({ length: 32 }, (_, index) => reception(uuid(20 + index)));
+    const more = reception(uuid(60));
+    const eligible = reception(uuid(70));
+    const excluded = { ...reception(uuid(71)), region: { code: "VNO" } };
+    const privateFallback = reception(uuid(80));
+    const miss = deferred();
+    const { page, history, packetOperations } = await open(
+        t,
+        async ({ aroundReceptionId, after }) => {
+            if (aroundReceptionId) {
+                await miss.promise;
+                return connection([privateFallback]);
+            }
+            return after === "ordinary" ? connection([more]) : connection(stored, "ordinary");
+        },
+        { detail: (id) => ({ ...reception(id), region: { code: "VNO" } }) },
+    );
+    const anchorRequest = page.waitForRequest(
+        (request) => request.postDataJSON()?.variables?.aroundReceptionId === selectedId,
+    );
+    await page.goto(url("packets", { reception: selectedId, regionCodes: ["KUN"] }));
+    await anchorRequest;
+    const list = page.locator("[data-packet-table-scroll]");
+    const row = list.locator(`[data-reception-id="${stored[8].id}"]`);
+    await row.waitFor();
+    const operation = packetOperations()[0];
+    for (const node of [eligible, excluded]) {
+        operation.socket.send(
+            JSON.stringify({
+                type: "next",
+                id: operation.id,
+                payload: { data: { meshPacketReceptionProcessed: node } },
+            }),
+        );
+    }
+    await count(page, 33);
+    await list.locator('[data-feed-status="live"]').waitFor();
+    await list.evaluate((root) => {
+        root.scrollTop = 160;
+    });
+    await row.focus();
+    const offset = await row.evaluate((element) => element.getBoundingClientRect().top);
+    miss.resolve();
+    const inspector = page.getByRole("region", { name: "Reception details", exact: true });
+    await inspector.getByText("Not in the loaded receptions", { exact: true }).waitFor();
+    assert.equal(await row.evaluate((element) => element === document.activeElement), true);
+    assert.equal(await row.evaluate((element) => element.getBoundingClientRect().top), offset);
+    assert.equal(await list.locator(`[data-reception-id="${privateFallback.id}"]`).count(), 0);
+    await nextPage(page);
+    await count(page, 34);
+    assert.deepEqual(
+        history().map(({ after }) => after),
+        [null, undefined, "ordinary"],
+    );
+    assert.deepEqual(history()[2].filter, history()[0].filter);
+    assert.deepEqual(packetOperations(), [operation]);
+    assert.equal(operation.completed, undefined);
+    assert.ok(history().every(({ before }) => !before));
+});
+
+test("empty anchored continuations exhaust both ends without asking for Retry", async (t) => {
+    const stored = [selectedId, ...Array.from({ length: 31 }, (_, index) => uuid(100 + index))];
+    const exhausted = deferred();
+    const { page, history } = await open(t, async ({ aroundReceptionId, before }) => {
+        if (aroundReceptionId) return connection(stored.map(reception), "older", "newer");
+        if (before) await exhausted.promise;
+        return connection([]);
+    });
+    await page.goto(url("packets", { ...range, reception: selectedId }));
+    const anchor = page.locator(`[data-reception-id="${selectedId}"][data-selected]`);
+    await anchor.waitFor();
+    const anchors = history().filter(({ aroundReceptionId }) => aroundReceptionId);
+    assert.deepEqual(
+        anchors.map(({ aroundReceptionId }) => aroundReceptionId),
+        [selectedId],
+    );
+    assert.ok(history().every(({ after }) => !after));
+    const lastOrdinary = history().findLast(({ aroundReceptionId }) => !aroundReceptionId);
+    assert.deepEqual(anchors[0].filter, lastOrdinary.filter);
+    const loadingNewer = page.getByText("Loading newer receptions…", { exact: true });
+    await loadingNewer.waitFor({ state: "attached" });
+    await anchor.press("ArrowUp");
+    exhausted.resolve();
+    await loadingNewer.waitFor({ state: "detached" });
+    await anchor.press("ArrowUp");
+    await nextPage(page);
+    await page.getByText("End of available history.", { exact: true }).waitFor();
+    await count(page, 32);
+    assert.equal(await page.getByRole("button", { name: "Retry", exact: true }).count(), 0);
+    assert.equal(history().filter(({ before }) => before).length, 1);
+    assert.equal(history().filter(({ after }) => after).length, 1);
+});
+
+test("a failed preload keeps the anchor usable and Retry repeats only the failed page", async (t) => {
+    const fail = deferred();
+    const { page, history } = await open(t, async ({ aroundReceptionId, before }) => {
+        if (before === "newer") {
+            if (history().filter(({ before }) => before).length === 1) {
+                await fail.promise;
+                return { errors: [{ message: "Temporary newer page failure" }] };
+            }
+            return connection([reception(otherHearing)], null, "more-newer");
+        }
+        if (aroundReceptionId) return connection([reception(selectedId)], null, "newer");
+        return connection([]);
+    });
+    await page.goto(url("packets", { ...range, reception: selectedId }));
+    const anchor = page.locator(`[data-reception-id="${selectedId}"][data-selected]`);
+    await anchor.waitFor();
+    await page
+        .getByText("Loading newer receptions…", { exact: true })
+        .waitFor({ state: "attached" });
+    await anchor.focus();
+    fail.resolve();
+    await page.getByText("Reception history could not be loaded.").waitFor();
+    assert.equal(await anchor.evaluate((row) => row === document.activeElement), true);
+    assert.equal(await page.getByText("Not in the loaded receptions", { exact: true }).count(), 0);
+    assert.equal(history().filter(({ before }) => before).length, 1);
+    await page.getByRole("button", { name: "Retry", exact: true }).click();
+    await count(page, 2);
+    assert.equal(await anchor.count(), 1);
+    assert.equal(history().filter(({ aroundReceptionId }) => aroundReceptionId).length, 1);
+    const requests = history().filter(({ before }) => before);
+    assert.equal(requests.length, 2);
+    assert.deepEqual(requests[0], requests[1]);
+});
+
 test(
     "Map continues Packets history, receives live rows, and returns an off-list selection without restarting",
     { timeout: 35_000 },
@@ -243,12 +645,14 @@ test(
             Array.from({ length: 32 }, (_, i) => reception(uuid(10 + page * 32 + i))),
         );
         const { page, navigate, history, details, requestNames, packetOperations, nodeOperations } =
-            await open(t, ({ after }) =>
-                after === "second"
-                    ? connection(pages[2])
-                    : after === "first"
-                      ? connection(pages[1], "second")
-                      : connection(pages[0], "first"),
+            await open(t, ({ after, aroundReceptionId }) =>
+                aroundReceptionId === otherHearing
+                    ? connection([reception(otherHearing)])
+                    : after === "second"
+                      ? connection(pages[2])
+                      : after === "first"
+                        ? connection(pages[1], "second")
+                        : connection(pages[0], "first"),
             );
         await page.goto(
             url("packets", {
@@ -343,17 +747,25 @@ test(
         await page.goForward();
         await panel.locator(`[data-overview-reception="${otherHearing}"]`).waitFor();
         await navigate("Packets");
-        await count(page, 97);
+        await dock.locator(`[data-reception-id="${otherHearing}"][data-selected]`).waitFor();
+        assert.equal(
+            await dock.locator("[data-reception-id]").first().getAttribute("data-reception-id"),
+            otherHearing,
+        );
         assert.deepEqual(new URL(page.url()).searchParams, selectedSearch);
         await page
             .getByRole("region", { name: "Reception details", exact: true })
             .getByText("DEEP002", { exact: true })
             .waitFor();
         assert.deepEqual(
-            history().map(({ after }) => after),
+            history()
+                .filter(({ aroundReceptionId }) => !aroundReceptionId)
+                .map(({ after }) => after),
             [null, "first", "second"],
         );
-        const [initial, ...continuation] = history();
+        const [initial, ...continuation] = history().filter(
+            ({ aroundReceptionId }) => !aroundReceptionId,
+        );
         for (const request of continuation) assert.deepEqual(request.filter, initial.filter);
         assert.equal(packetOperations().length, 1);
         assert.equal(packetOperations()[0], operation);
@@ -361,10 +773,11 @@ test(
         assert.equal(nodeOperations().length, 1);
         assert.equal(nodeOperations()[0].completed, undefined);
         await page.reload();
-        await count(page, 32);
-        assert.equal(history().at(-1).after, null);
+        await dock.locator(`[data-reception-id="${otherHearing}"][data-selected]`).waitFor();
+        assert.equal(history().at(-1).aroundReceptionId, otherHearing);
         assert.ok(history().at(-1).filter.arrivedTo > initial.filter.arrivedTo);
         assert.deepEqual(new URL(page.url()).searchParams, selectedSearch);
+        assert.ok(history().every(({ before }) => !before));
         await navigate("Nodes");
         assert.equal(new URL(page.url()).search, "");
         const registry = nodeOperations().at(-1);
@@ -382,6 +795,56 @@ test(
         }, nodeId);
     },
 );
+
+test("rapid browser history ignores an old anchor response", async (t) => {
+    const pending = deferred();
+    const { page } = await open(t, async ({ aroundReceptionId }) => {
+        if (aroundReceptionId === otherHearing) {
+            await pending.promise;
+            return connection([reception(otherHearing)]);
+        }
+        return connection([reception(selectedId)]);
+    });
+    await page.goto(url("packets", { ...range, reception: selectedId }));
+    const list = page.locator("[data-packet-table-scroll]");
+    const first = list.locator(`[data-reception-id="${selectedId}"][data-selected]`);
+    await first.waitFor();
+    await page.getByRole("button", { name: "Full overview" }).click();
+    await page.getByRole("button", { name: "Browse 1 hearings" }).click();
+    const request = page.waitForRequest(
+        (request) => request.postDataJSON()?.variables?.aroundReceptionId === otherHearing,
+    );
+    await page.getByRole("button", { name: /Open hearing at/ }).click();
+    await request;
+    await page.goBack();
+    await first.waitFor();
+    pending.resolve();
+    await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(resolve)));
+    assert.equal(new URL(page.url()).searchParams.get("reception"), selectedId);
+    assert.equal(await first.count(), 1);
+    assert.equal(await list.locator(`[data-reception-id="${otherHearing}"]`).count(), 0);
+});
+
+test("preloading at a short history edge does not move the anchor", async (t) => {
+    const preload = deferred();
+    const { page, history } = await open(t, async ({ aroundReceptionId, before }) => {
+        if (before) {
+            await preload.promise;
+            return connection([reception(otherHearing)]);
+        }
+        return aroundReceptionId
+            ? connection([reception(selectedId)], null, "newer")
+            : connection([]);
+    });
+    await page.goto(url("packets", { ...range, reception: selectedId }));
+    const anchor = page.locator(`[data-reception-id="${selectedId}"][data-selected]`);
+    await anchor.waitFor();
+    const position = await anchor.evaluate((row) => row.getBoundingClientRect().top);
+    preload.resolve();
+    await count(page, 2);
+    assert.equal(await anchor.evaluate((row) => row.getBoundingClientRect().top), position);
+    assert.equal(history().filter(({ before }) => before).length, 1);
+});
 
 test(
     "malformed investigation URLs do not issue history or enable live reception",
@@ -536,12 +999,17 @@ test(
     "direct links resolve independent selections and Back and Forward restore hearings",
     { timeout: 35_000 },
     async (t) => {
-        const { page, navigate, details, history, packetOperations } = await open(t);
+        const { page, navigate, details, history, packetOperations } = await open(
+            t,
+            ({ aroundReceptionId }) =>
+                connection(aroundReceptionId ? [reception(aroundReceptionId)] : []),
+        );
         await page.goto(
             url("packets", { ...range, reception: selectedId.toUpperCase(), regionCodes: ["KUN"] }),
         );
         const inspector = page.getByRole("region", { name: "Reception details", exact: true });
         await inspector.getByText("DEEP001", { exact: true }).waitFor();
+        await page.locator(`[data-reception-id="${selectedId}"][data-selected]`).waitFor();
         assert.deepEqual([...new Set(details())], [selectedId]);
         const search = () => new URL(page.url()).searchParams;
         assert.equal(search().get("reception"), selectedId);
@@ -553,9 +1021,11 @@ test(
         await page.getByRole("button", { name: "Browse 1 hearings" }).click();
         await page.getByRole("button", { name: /Open hearing at/ }).click();
         await page.locator(`[data-overview-reception="${otherHearing}"]`).waitFor();
+        await page.locator(`[data-reception-id="${otherHearing}"][data-selected]`).waitFor();
         assert.equal(search().get("reception"), otherHearing);
         await page.goBack();
         await page.waitForURL((url) => url.searchParams.get("reception") === selectedId);
+        await page.locator(`[data-reception-id="${selectedId}"][data-selected]`).waitFor();
         await page.goForward();
         await page.waitForURL((url) => url.searchParams.get("reception") === otherHearing);
         await navigate("Map");
@@ -570,14 +1040,14 @@ test(
         await page.setViewportSize({ width: 390, height: 844 });
         const drawer = page.getByRole("dialog", { name: /Reception details/i });
         await drawer.waitFor();
-        await drawer.getByRole("button", { name: /Close|Dismiss/ }).click();
+        await drawer.getByRole("button", { name: "Hide details" }).click();
         await drawer.waitFor({ state: "hidden" });
         assert.equal(search().get("reception"), otherHearing);
         await page.getByRole("button", { name: /Show details/ }).click();
         await drawer.getByText("DEEP002", { exact: true }).waitFor();
         assert.equal(packetOperations().length, 0);
         await page.setViewportSize({ width: 1440, height: 900 });
-        await page.getByRole("button", { name: "Reset search and filters" }).click();
+        await page.getByRole("button", { name: "Clear filters", exact: true }).click();
         await page.waitForURL((url) => [...url.searchParams.keys()].join() === "reception");
         assert.equal(search().get("reception"), otherHearing);
         await page.goBack();
@@ -659,6 +1129,7 @@ test("a superseded departure keeps the presented investigation and reception ope
     const target = new URL(await link.getAttribute("href"), origin);
     assert.equal(target.searchParams.get("reception"), selectedId);
     assert.equal(packetOperations()[0].completed, undefined);
+    await page.getByRole("button", { name: "Region", exact: true }).click();
     await page.getByRole("checkbox", { name: "KUN", exact: true }).click();
     await page.waitForURL(
         (url) => url.pathname === "/packets" && !url.searchParams.has("regionCodes"),
@@ -678,7 +1149,7 @@ test("dismissed desktop deep-link details reopen without changing browser histor
     await inspector.getByText("DEEP001", { exact: true }).waitFor();
     const href = page.url();
     const length = await page.evaluate(() => history.length);
-    await inspector.getByRole("button", { name: "Close reception details" }).click();
+    await inspector.getByRole("button", { name: "Hide details" }).click();
     await inspector.waitFor({ state: "hidden" });
     await page.getByRole("button", { name: "Show details" }).click();
     await inspector.getByText("DEEP001", { exact: true }).waitFor();
@@ -686,7 +1157,7 @@ test("dismissed desktop deep-link details reopen without changing browser histor
     assert.equal(await page.evaluate(() => history.length), length);
 });
 
-test("Map row selection, local dismissal, and empty map clicks preserve the shared reception", async (t) => {
+test("Map row selection survives local dismissal and Back restores it after an empty map click", async (t) => {
     const { page, navigate } = await open(t, () => connection([reception(otherHearing)]));
     await page.goto(url("map", { reception: selectedId }));
     const selected = page.locator(`[data-overview-reception="${selectedId}"]`);
@@ -695,20 +1166,16 @@ test("Map row selection, local dismissal, and empty map clicks preserve the shar
         .getByRole("table", { name: "Packet receptions" })
         .locator("tr[data-reception-id]")
         .first();
-    await first.locator("td").first().click();
+    await first.press("Enter");
     const overview = page.locator(`[data-overview-reception="${otherHearing}"]`);
     await overview.waitFor();
     assert.equal(new URL(page.url()).searchParams.get("reception"), otherHearing);
     const href = page.url();
-    await page.locator(".maplibregl-canvas").click({ position: { x: 500, y: 120 } });
-    await overview.waitFor();
-    assert.equal(page.url(), href);
     await page.getByRole("button", { name: "Hide nodes", exact: true }).click();
     assert.equal(page.url(), href);
     await page.getByRole("button", { name: "Show nodes", exact: true }).click();
     await overview.waitFor();
-    const panel = page.getByRole("region", { name: "What's active", exact: true });
-    await panel.getByRole("button", { name: "Clear selection", exact: true }).click();
+    await page.locator(".maplibregl-canvas").click({ position: { x: 500, y: 120 } });
     await page.waitForURL((url) => !url.searchParams.has("reception"));
     await page.goBack();
     await overview.waitFor();
@@ -824,6 +1291,8 @@ test("over-budget observer and region edits preserve the valid investigation", a
         ["observer", "Extra observer"],
         ["region", "Another region code"],
     ]) {
+        const label = group === "observer" ? "Observer" : "Region";
+        await page.getByRole("button", { name: label, exact: true }).click();
         const choice = page.getByRole("checkbox", { name, exact: true });
         await choice.click();
         await page

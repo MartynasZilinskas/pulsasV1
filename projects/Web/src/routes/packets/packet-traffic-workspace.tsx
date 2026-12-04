@@ -1011,11 +1011,12 @@ export function PacketTrafficWorkspace({
     const previous = selectedIndex > 0 ? receptions[selectedIndex - 1] : undefined;
     const next = selectedIndex >= 0 ? receptions[selectedIndex + 1] : undefined;
     const outsideCurrentFilter = selected && !matchesReception(selected);
-    const filterNote = outsideCurrentFilter
-        ? "Outside the current filter"
-        : selected && historyReady && selectedIndex < 0
-          ? "Not in the loaded receptions"
-          : undefined;
+    const filterNote =
+        outsideCurrentFilter && !traffic.anchorState
+            ? "Outside the current filter"
+            : selected && historyReady && selectedIndex < 0 && traffic.anchorState !== "probing"
+              ? "Not in the loaded receptions"
+              : undefined;
     // Keep the announced position fixed as live rows arrive or history is appended.
     const [announcedSelection, setAnnouncedSelection] = useState<{
         id: string;

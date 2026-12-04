@@ -226,6 +226,104 @@ public class ReceptionGraphQLTests
     }
 
     [Fact]
+    public async Task Packet_history_seeks_exact_reception_and_continues_in_connection_order()
+    {
+        var rows = Enumerable
+            .Range(1, 7)
+            .Reverse()
+            .Select(index =>
+                ControlReception(null, pending: true) with
+                {
+                    Id = new Guid(index, 0, 0, new byte[8]),
+                }
+            )
+            .ToImmutableArray();
+        var browser = new HistogramReads { Receptions = rows };
+        await using var app = Build(Environments.Development, true, browser: browser);
+        var executor = await GetExecutorAsync(app, CancellationToken.None);
+        const string fields =
+            "edges { cursor node { id } } pageInfo { startCursor endCursor hasNextPage hasPreviousPage }";
+
+        async Task<(string? Start, string? End)> Check(
+            string arguments,
+            bool previous,
+            bool next,
+            params int[] indexes
+        )
+        {
+            using var result = await ExecuteAsync(
+                executor,
+                $"{{ meshPacketReceptions({arguments}) {{ {fields} }} }}",
+                null,
+                CancellationToken.None
+            );
+            Assert.False(
+                result.RootElement.TryGetProperty("errors", out _),
+                result.RootElement.ToString()
+            );
+            var connection = result
+                .RootElement.GetProperty("data")
+                .GetProperty("meshPacketReceptions");
+            var edges = connection.GetProperty("edges").EnumerateArray().ToArray();
+            Assert.Equal(
+                indexes.Select(i => rows[i].Id),
+                edges.Select(edge => edge.GetProperty("node").GetProperty("id").GetGuid())
+            );
+            var info = connection.GetProperty("pageInfo");
+            Assert.Equal(previous, info.GetProperty("hasPreviousPage").GetBoolean());
+            Assert.Equal(next, info.GetProperty("hasNextPage").GetBoolean());
+            var start = info.GetProperty("startCursor").GetString();
+            var end = info.GetProperty("endCursor").GetString();
+            Assert.Equal(
+                edges.Length == 0 ? null : edges[0].GetProperty("cursor").GetString(),
+                start
+            );
+            Assert.Equal(
+                edges.Length == 0 ? null : edges[^1].GetProperty("cursor").GetString(),
+                end
+            );
+            return (start, end);
+        }
+
+        var anchor = $"aroundReceptionId: \"{rows[3].Id}\"";
+        var (start, end) = await Check($"first: 2, {anchor}", true, true, 3, 4);
+        var (newer, _) = await Check($"last: 2, before: \"{start}\"", true, true, 1, 2);
+        var (newest, _) = await Check($"last: 2, before: \"{newer}\"", false, true, 0);
+        var (_, oldest) = await Check($"first: 4, after: \"{end}\"", false, false, 5, 6);
+        await Check($"first: 2, after: \"{oldest}\"", false, false);
+        await Check($"last: 2, before: \"{newest}\"", false, false);
+        await Check($"first: 2, aroundReceptionId: \"{Guid.Empty}\"", false, true, 0, 1);
+        var (_, latestEnd) = await Check("first: 2", false, true, 0, 1);
+        await Check($"first: 2, after: \"{latestEnd}\"", false, true, 2, 3);
+
+        foreach (
+            var invalid in new[]
+            {
+                anchor,
+                $"first: 2, {anchor}, after: \"{end}\"",
+                $"last: 2, {anchor}",
+                $"first: 2, {anchor}, before: \"{start}\"",
+            }
+        )
+        {
+            using var rejected = await ExecuteAsync(
+                executor,
+                $"{{ meshPacketReceptions({invalid}) {{ {fields} }} }}",
+                null,
+                CancellationToken.None
+            );
+            Assert.Equal("INVALID_INPUT", ErrorCode(rejected));
+        }
+        using var wrongFilter = await ExecuteAsync(
+            executor,
+            $"{{ meshPacketReceptions(last: 2, before: \"{start}\", filter: {{ packetTypes: [CONTROL] }}) {{ {fields} }} }}",
+            null,
+            CancellationToken.None
+        );
+        Assert.Equal("INVALID_CURSOR", ErrorCode(wrongFilter));
+    }
+
+    [Fact]
     public async Task Packet_page_subscription_yields_the_gateway_reception_projection()
     {
         var row = ControlReception(null);
@@ -1560,15 +1658,51 @@ public class ReceptionGraphQLTests
             return Task.FromResult(ImmutableArray<HistogramCount>.Empty);
         }
 
-        public Task<ImmutableArray<ReadReceptionResult>> ReadReceptionsAsync(
+        public Task<ReceptionHistoryPage> ReadReceptionsAsync(
             ReceptionFilter filter,
             int limit,
-            Position? after,
+            Position? boundary,
+            bool backward,
+            Guid? aroundReceptionId,
             CancellationToken cancellationToken
         )
         {
             ReceptionFilter = filter;
-            return Task.FromResult(Receptions ?? throw new NotSupportedException());
+            var rows = Receptions ?? throw new NotSupportedException();
+            if (
+                aroundReceptionId is { } id
+                && rows.FirstOrDefault(row => row.Id == id) is { } anchor
+            )
+            {
+                var index = rows.IndexOf(anchor);
+                return Task.FromResult(
+                    new ReceptionHistoryPage([.. rows.Skip(index).Take(limit)], index > 0)
+                );
+            }
+            if (boundary is not null)
+            {
+                var row = rows.Single(row =>
+                    row.Id == boundary.Id && row.ArrivedAt == boundary.Time
+                );
+                var index = rows.IndexOf(row);
+                return Task.FromResult(
+                    new ReceptionHistoryPage(
+                        [
+                            .. (backward ? rows.Take(index).Reverse() : rows.Skip(index + 1)).Take(
+                                limit
+                            ),
+                        ],
+                        backward
+                    )
+                );
+            }
+            if (backward)
+            {
+                return Task.FromResult(
+                    new ReceptionHistoryPage([.. rows.Reverse().Take(limit)], false)
+                );
+            }
+            return Task.FromResult(new ReceptionHistoryPage([.. rows.Take(limit)], false));
         }
 
         public Task<ImmutableArray<ObserverRow>> ReadObserversAsync(

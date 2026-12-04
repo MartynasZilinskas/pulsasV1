@@ -2,14 +2,15 @@ import { useRouter } from "@tanstack/react-router";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { PacketTableRow } from "../../components/packets/packet-table";
 import { useInvestigationSearch } from "../../receptions/investigation-search";
-import { receptionRow, type PacketReception } from "../../receptions/packet-data";
+import { receptionRow } from "../../receptions/packet-data";
 import { PacketOverview, ReceptionDetailStatus, useReceptionDetail } from "./packet-overview";
 import { PacketTrafficWorkspace } from "./packet-traffic-workspace";
+import type { TrafficList } from "./packet-traffic-receptions";
+import { useAnchoredReceptions } from "./use-anchored-receptions";
 import { usePacketTraffic } from "./use-packet-traffic";
 import "./page.css";
 
 export default function PacketsPage() {
-    const traffic = usePacketTraffic();
     const { search, updateSearch } = useInvestigationSearch();
     const { history } = useRouter();
     const [historyNavigation, setHistoryNavigation] = useState(0);
@@ -21,8 +22,10 @@ export default function PacketsPage() {
             }),
         [history],
     );
-    const listed = traffic.rows.find(
-        (row): row is PacketReception => !("status" in row) && row.id === search.reception,
+    const traffic = useAnchoredReceptions(usePacketTraffic(), search, historyNavigation);
+    const rows: TrafficList["rows"] = traffic.rows;
+    const listed = rows.find(
+        (row): row is PacketTableRow => !("status" in row) && row.id === search.reception,
     );
     // Keep summary facts when the selected reception leaves the filtered or loaded list.
     const lastKnownFacts = useRef<PacketTableRow>(null);

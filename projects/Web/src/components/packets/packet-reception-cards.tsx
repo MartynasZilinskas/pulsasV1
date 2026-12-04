@@ -1,5 +1,13 @@
 import { Button } from "@ui-sdk/react/button";
-import { Component, useId, useMemo, useRef, type ReactNode, type RefObject } from "react";
+import {
+    Component,
+    useId,
+    useLayoutEffect,
+    useMemo,
+    useRef,
+    type ReactNode,
+    type RefObject,
+} from "react";
 import { createTimestampFormatter } from "../ui/timestamp-format";
 import {
     PacketFeedStatusContent,
@@ -9,14 +17,19 @@ import {
     type PacketTableStatusRow,
 } from "./packet-table";
 import { PacketTypeBadge } from "./packet-type-badge";
+import { restorePrependScroll } from "./restore-prepend-scroll";
 import { RouteBadge } from "./route-badge";
 import "./packet-reception-cards.css";
+
+const loadAhead = 160;
 
 type CardListScrollProps = {
     scroller: RefObject<HTMLDivElement | null>;
     rows: readonly (PacketTableRow | PacketTableStatusRow)[];
     resetKey: string;
     preserveScroll: boolean;
+    preserveTop: boolean;
+    prependSpacer: RefObject<HTMLDivElement | null>;
     children: ReactNode;
 };
 
@@ -27,7 +40,7 @@ type CardSnapshot = {
 
 class CardListScroll extends Component<CardListScrollProps, object, CardSnapshot | null> {
     getSnapshotBeforeUpdate(previous: CardListScrollProps) {
-        const { rows, resetKey, preserveScroll, scroller } = this.props;
+        const { rows, resetKey, preserveScroll, preserveTop, scroller } = this.props;
         const root = scroller.current;
         if (!root || previous.rows === rows) return null;
 
@@ -36,7 +49,9 @@ class CardListScroll extends Component<CardListScrollProps, object, CardSnapshot
         if (
             !preserveScroll ||
             previous.resetKey !== resetKey ||
-            (!root.scrollTop && (!focused || focused.getBoundingClientRect().top >= frame.bottom))
+            (!preserveTop &&
+                !root.scrollTop &&
+                (!focused || focused.getBoundingClientRect().top >= frame.bottom))
         )
             return { anchor: null, focused };
 
@@ -60,12 +75,19 @@ class CardListScroll extends Component<CardListScrollProps, object, CardSnapshot
         const root = this.props.scroller.current;
         if (!root) return;
         const anchor = snapshot?.anchor;
-        if (previous.resetKey !== this.props.resetKey) root.scrollTop = 0;
-        else if (anchor) {
-            root.scrollTop +=
-                anchor.row.getBoundingClientRect().top -
-                root.getBoundingClientRect().top -
-                anchor.top;
+        const spacer = this.props.prependSpacer.current;
+        if (previous.resetKey !== this.props.resetKey) {
+            if (spacer) spacer.style.blockSize = "0px";
+            root.scrollTop = 0;
+        } else if (anchor) {
+            restorePrependScroll(
+                root,
+                root.scrollTop +
+                    anchor.row.getBoundingClientRect().top -
+                    root.getBoundingClientRect().top -
+                    anchor.top,
+                spacer,
+            );
         }
         const focused = snapshot?.focused;
         if (focused && root.ownerDocument.activeElement === root.ownerDocument.body) {
@@ -91,6 +113,9 @@ export function PacketReceptionCards({
     error,
     retry,
     loadMore,
+    loadNewer,
+    isLoadingNewer = false,
+    preserveTop = false,
     selectedId,
     onActivate,
     heading,
@@ -109,6 +134,9 @@ export function PacketReceptionCards({
     error?: string;
     retry?: () => void;
     loadMore: () => void;
+    loadNewer?: () => void;
+    isLoadingNewer?: boolean;
+    preserveTop?: boolean;
     selectedId?: string;
     onActivate: (row: PacketTableRow) => void;
     heading: string;
@@ -117,6 +145,13 @@ export function PacketReceptionCards({
 }) {
     const scroller = useRef<HTMLDivElement>(null);
     const loadAction = useRef<HTMLButtonElement>(null);
+    const prependSpacer = useRef<HTMLDivElement>(null);
+    const touchStart = useRef<number | null>(null);
+    const previousScrollTop = useRef(0);
+    useLayoutEffect(() => {
+        // CardListScroll restores the offset before this layout effect runs.
+        previousScrollTop.current = scroller.current?.scrollTop ?? 0;
+    }, [rows, resetKey]);
     const timestamp = useMemo(() => createTimestampFormatter(timeZone), [timeZone]);
     const clock = useMemo(
         () =>
@@ -138,16 +173,55 @@ export function PacketReceptionCards({
             tabIndex={0}
             role="region"
             aria-label="Reception list scroll area"
+            onWheel={(event) => {
+                if (!event.ctrlKey && event.deltaY < 0 && event.currentTarget.scrollTop <= 0)
+                    loadNewer?.();
+            }}
+            onTouchStart={(event) => {
+                touchStart.current = event.touches.length === 1 ? event.touches[0]!.clientY : null;
+            }}
+            onTouchMove={(event) => {
+                if (event.touches.length !== 1 || touchStart.current === null) return;
+                if (
+                    event.currentTarget.scrollTop <= 0 &&
+                    event.touches[0]!.clientY - touchStart.current > 12
+                ) {
+                    touchStart.current = null;
+                    loadNewer?.();
+                }
+            }}
+            onKeyDown={(event) => {
+                if (
+                    !loadNewer ||
+                    event.defaultPrevented ||
+                    event.altKey ||
+                    event.ctrlKey ||
+                    event.metaKey ||
+                    event.shiftKey ||
+                    event.currentTarget.scrollTop !== 0 ||
+                    !["ArrowUp", "PageUp", "Home"].includes(event.key)
+                )
+                    return;
+                event.preventDefault();
+                loadNewer();
+            }}
             onScroll={(event) => {
                 const root = event.currentTarget;
-                const remaining = root.scrollHeight - root.scrollTop - root.clientHeight;
+                const top = root.scrollTop;
+                const movedUp = top < previousScrollTop.current;
+                previousScrollTop.current = top;
+                if (movedUp && top <= loadAhead && loadNewer) {
+                    loadNewer();
+                    return;
+                }
+                const remaining = root.scrollHeight - top - root.clientHeight;
                 if (
                     hasMore &&
                     !isLoading &&
                     !isLoadingMore &&
                     !error &&
                     loadAction.current !== root.ownerDocument.activeElement &&
-                    remaining <= 160
+                    remaining <= loadAhead
                 )
                     loadMore();
             }}
@@ -184,6 +258,9 @@ export function PacketReceptionCards({
                     )}
                 </ul>
             )}
+            <span className="ks-visually-hidden" role="status">
+                {isLoadingNewer && "Loading newer receptions…"}
+            </span>
             {historyReady &&
                 !hasMore &&
                 !isLoading &&
@@ -231,6 +308,7 @@ export function PacketReceptionCards({
                     </span>
                 </div>
             )}
+            {preserveTop && <div ref={prependSpacer} aria-hidden="true" />}
         </div>
     );
     return (
@@ -239,6 +317,8 @@ export function PacketReceptionCards({
             rows={rows}
             resetKey={resetKey}
             preserveScroll={preserveScroll}
+            preserveTop={preserveTop}
+            prependSpacer={prependSpacer}
         >
             {cards}
         </CardListScroll>

@@ -12,7 +12,7 @@ public partial class ReceptionQuery
 {
     [ListSize(
         AssumedSize = 100,
-        SlicingArguments = ["first"],
+        SlicingArguments = ["first", "last"],
         SlicingArgumentDefaultValue = 20,
         SizedFields = ["edges"],
         RequireOneSlicingArgument = false
@@ -20,6 +20,9 @@ public partial class ReceptionQuery
     public async Task<MeshPacketReceptionConnection> GetMeshPacketReceptionsAsync(
         int? first,
         [GraphQLType(typeof(CursorType))] string? after,
+        int? last,
+        [GraphQLType(typeof(CursorType))] string? before,
+        [GraphQLType(typeof(IdType))] string? aroundReceptionId,
         MeshPacketReceptionFilterInput? filter,
         [Service] IReceptionBrowserManager reads,
         [Service] ReceptionBrowserCursor cursors,
@@ -27,19 +30,39 @@ public partial class ReceptionQuery
     )
     {
         const string collection = "meshPacketReceptions";
-        var page = new ForwardPage(first);
+        if (
+            (
+                aroundReceptionId is not null
+                && (first is null || last is not null || before is not null || after is not null)
+            )
+            || (last is not null && (first is not null || after is not null))
+            || (before is not null && last is null)
+        )
+        {
+            throw Error(
+                "INVALID_INPUT",
+                "Use first with after or aroundReceptionId, or last with before."
+            );
+        }
+        var backward = last.HasValue;
+        var page = new ForwardPage(last ?? first, backward);
         var normalized = ReceptionBrowserFilter.FromInput(filter);
         var scope = Fingerprint(normalized.EncodeScope());
-        var rows = await reads.ReadReceptionsAsync(
+        var result = await reads.ReadReceptionsAsync(
             normalized.ToFilter(),
             page.LookaheadLimit,
-            PositionOf(after, collection, scope, cursors),
+            PositionOf(before ?? after, collection, scope, cursors),
+            backward,
+            aroundReceptionId is null
+                ? null
+                : LookupId(aroundReceptionId, "Expected a reception UUID."),
             cancellationToken
         );
         var (edges, pageInfo) = page.Build(
-            rows,
+            result.Rows,
             row => cursors.Encode(new(collection, scope, row.Id, Time: Format(row.ArrivedAt))),
-            (cursor, row) => new MeshPacketReceptionEdge(cursor, new(row))
+            (cursor, row) => new MeshPacketReceptionEdge(cursor, new(row)),
+            result.HasOppositePage
         );
         return new(edges, pageInfo);
     }

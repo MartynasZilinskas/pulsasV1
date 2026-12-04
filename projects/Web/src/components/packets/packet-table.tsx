@@ -17,6 +17,7 @@ import { flushSync } from "react-dom";
 import { LucideGlyph, type LucideGlyphName } from "../ui/lucide-glyph";
 import { createTimestampFormatter } from "../ui/timestamp-format";
 import { PacketTypeBadge, type PacketTypeCode } from "./packet-type-badge";
+import { restorePrependScroll } from "./restore-prepend-scroll";
 import { RouteBadge, type RouteKind } from "./route-badge";
 import "./packet-table.css";
 
@@ -71,6 +72,8 @@ type TableScrollProps = {
     rows: readonly (PacketTableRow | PacketTableStatusRow)[];
     resetKey: string;
     preserveScroll: boolean;
+    preserveTop: boolean;
+    prependSpacer: RefObject<HTMLDivElement | null>;
     children: ReactNode;
 };
 
@@ -78,7 +81,7 @@ type TableSnapshot = { top: number | null; focused: HTMLElement | null };
 
 class TableScrollAnchor extends Component<TableScrollProps, object, TableSnapshot | null> {
     getSnapshotBeforeUpdate(previous: TableScrollProps) {
-        const { rows, resetKey, preserveScroll, scroller } = this.props;
+        const { rows, resetKey, preserveScroll, preserveTop, scroller } = this.props;
         const root = scroller.current;
         if (!root || previous.rows === rows) return null;
 
@@ -90,7 +93,8 @@ class TableScrollAnchor extends Component<TableScrollProps, object, TableSnapsho
         if (
             !preserveScroll ||
             previous.resetKey !== resetKey ||
-            (!top &&
+            (!preserveTop &&
+                !top &&
                 (!focused ||
                     focused.getBoundingClientRect().top >= root.getBoundingClientRect().bottom))
         )
@@ -117,14 +121,12 @@ class TableScrollAnchor extends Component<TableScrollProps, object, TableSnapsho
         return { top: next === undefined ? null : top + (next - anchor) * rowHeight, focused };
     }
 
-    componentDidUpdate(
-        _previous: TableScrollProps,
-        _state: object,
-        snapshot: TableSnapshot | null,
-    ) {
+    componentDidUpdate(previous: TableScrollProps, _state: object, snapshot: TableSnapshot | null) {
         const root = this.props.scroller.current;
+        const spacer = this.props.prependSpacer.current;
+        if (spacer && previous.resetKey !== this.props.resetKey) spacer.style.blockSize = "0px";
         if (!root || !snapshot) return;
-        if (snapshot.top !== null) root.scrollTop = snapshot.top;
+        if (snapshot.top !== null) restorePrependScroll(root, snapshot.top, spacer);
         if (snapshot.focused && root.ownerDocument.activeElement === root.ownerDocument.body) {
             (root.contains(snapshot.focused) ? snapshot.focused : root).focus({
                 preventScroll: true,
@@ -168,6 +170,9 @@ export function PacketTable({
     hasMore,
     isLoadingMore,
     loadMore,
+    loadNewer,
+    isLoadingNewer = false,
+    preserveTop = false,
     selectedId,
     onActivate,
     onNavigate,
@@ -191,6 +196,9 @@ export function PacketTable({
     hasMore: boolean;
     isLoadingMore: boolean;
     loadMore: () => void;
+    loadNewer?: () => void;
+    isLoadingNewer?: boolean;
+    preserveTop?: boolean;
     selectedId?: string;
     onActivate?: (row: PacketTableRow) => void;
     onNavigate?: (row: PacketTableRow) => void;
@@ -210,6 +218,9 @@ export function PacketTable({
     const head = useRef<HTMLTableSectionElement>(null);
     const tail = useRef<HTMLDivElement>(null);
     const tailAction = useRef<HTMLButtonElement>(null);
+    const prependSpacer = useRef<HTMLDivElement>(null);
+    const touchStart = useRef<number | null>(null);
+    const previousScrollTop = useRef(0);
     const lastRequested = useRef<number | null>(null);
     const loading = useRef(false);
     const previousResetKey = useRef(resetKey);
@@ -261,6 +272,8 @@ export function PacketTable({
             loading.current = false;
             setFocusedId(null);
         }
+        // Reset and prepend corrections are not upward scroll intent.
+        previousScrollTop.current = scroller.current?.scrollTop ?? 0;
         readViewport();
     }, [resetKey, readViewport, rows]);
 
@@ -302,13 +315,21 @@ export function PacketTable({
 
     const requestMore = useCallback(
         (automatic: boolean) => {
-            if (!hasMore || isLoading || isLoadingMore || error || loading.current) return;
+            if (
+                !hasMore ||
+                isLoading ||
+                isLoadingMore ||
+                isLoadingNewer ||
+                error ||
+                loading.current
+            )
+                return;
             if (automatic && lastRequested.current === pageProgress) return;
             lastRequested.current = pageProgress;
             loading.current = true;
             loadMore();
         },
-        [error, hasMore, isLoading, isLoadingMore, loadMore, pageProgress],
+        [error, hasMore, isLoading, isLoadingMore, isLoadingNewer, loadMore, pageProgress],
     );
 
     useEffect(() => {
@@ -392,6 +413,17 @@ export function PacketTable({
         if (!(target instanceof Element)) return;
         if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey) return;
         const row = target.closest<HTMLTableRowElement>("tr[data-reception-id]");
+        if (
+            loadNewer &&
+            !event.shiftKey &&
+            scroller.current?.scrollTop === 0 &&
+            ((target === scroller.current && ["ArrowUp", "PageUp", "Home"].includes(event.key)) ||
+                (target === row && Number(row?.dataset.rowIndex) === 0 && event.key === "ArrowUp"))
+        ) {
+            event.preventDefault();
+            loadNewer();
+            return;
+        }
         if (event.key === "Tab") {
             const backward = event.shiftKey;
             let from: number;
@@ -441,8 +473,31 @@ export function PacketTable({
             tabIndex={0}
             role="region"
             aria-label="Reception list scroll area"
-            onScroll={readViewport}
+            onScroll={(event) => {
+                const top = event.currentTarget.scrollTop;
+                const movedUp = top < previousScrollTop.current;
+                previousScrollTop.current = top;
+                if (movedUp && top <= loadAhead) loadNewer?.();
+                readViewport();
+            }}
             onKeyDown={onTableKeys}
+            onWheel={(event) => {
+                if (!event.ctrlKey && event.deltaY < 0 && event.currentTarget.scrollTop <= 0)
+                    loadNewer?.();
+            }}
+            onTouchStart={(event) => {
+                touchStart.current = event.touches.length === 1 ? event.touches[0]!.clientY : null;
+            }}
+            onTouchMove={(event) => {
+                if (event.touches.length !== 1 || touchStart.current === null) return;
+                if (
+                    event.currentTarget.scrollTop <= 0 &&
+                    event.touches[0]!.clientY - touchStart.current > 12
+                ) {
+                    touchStart.current = null;
+                    loadNewer?.();
+                }
+            }}
             onFocusCapture={(event) => {
                 const row = (event.target as Element).closest<HTMLTableRowElement>(
                     "[data-reception-id]",
@@ -533,6 +588,9 @@ export function PacketTable({
                     )}
                 </tbody>
             </table>
+            <span className="ks-visually-hidden" role="status">
+                {isLoadingNewer && "Loading newer receptions…"}
+            </span>
             {((historyReady && rows.length > 0) || isLoading || hasMore || error) && (
                 <div className="packet-reception-table-tail" ref={tail}>
                     {error ? (
@@ -571,6 +629,7 @@ export function PacketTable({
                     </span>
                 </div>
             )}
+            {preserveTop && <div ref={prependSpacer} aria-hidden="true" />}
         </div>
     );
     return (
@@ -579,6 +638,8 @@ export function PacketTable({
             rows={rows}
             resetKey={resetKey}
             preserveScroll={preserveScroll}
+            preserveTop={preserveTop}
+            prependSpacer={prependSpacer}
         >
             {table}
         </TableScrollAnchor>

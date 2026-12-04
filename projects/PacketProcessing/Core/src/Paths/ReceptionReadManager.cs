@@ -109,33 +109,77 @@ public class ReceptionReadManager(IDbContextFactory<TrackingDbContext> dbFactory
         ];
     }
 
-    public async Task<ImmutableArray<ReadReceptionResult>> ReadReceptionsAsync(
+    public async Task<ReceptionHistoryPage> ReadReceptionsAsync(
         ReceptionFilter filter,
         int limit,
-        Position? after,
+        Position? boundary,
+        bool backward,
+        Guid? aroundReceptionId,
         CancellationToken cancellationToken
     )
     {
         await using var db = await dbFactory.CreateDbContextAsync(cancellationToken);
         var query = ApplyFilter(db.MeshPacketReceptions.AsNoTracking(), filter);
-        if (after is not null)
+        if (aroundReceptionId is { } anchor)
         {
-            query = query.Where(row =>
-                EF.Functions.LessThan(
-                    ValueTuple.Create(row.ArrivedAt, row.Id),
-                    ValueTuple.Create(after.Time, after.Id)
-                )
-            );
+            boundary = await query
+                .Where(row => row.Id == anchor)
+                .Select(row => new Position(row.ArrivedAt, row.Id))
+                .SingleOrDefaultAsync(cancellationToken);
         }
-        return
-        [
-            .. await query
-                .OrderByDescending(row => row.ArrivedAt)
-                .ThenByDescending(row => row.Id)
-                .Take(limit)
-                .Select(Reception)
-                .ToArrayAsync(cancellationToken),
-        ];
+        var page = SeekReceptions(query, boundary, backward, aroundReceptionId.HasValue);
+        var rows = await page.Take(limit).Select(Reception).ToArrayAsync(cancellationToken);
+        // first/after is also used by existing forward-only clients. Do not probe its opposite side.
+        var opposite =
+            rows.Length != 0
+            && (backward || aroundReceptionId.HasValue)
+            && boundary is { } position
+            && await SeekReceptions(query, position, !backward, !aroundReceptionId.HasValue)
+                .AnyAsync(cancellationToken);
+        return new([.. rows], opposite);
+    }
+
+    // Fetch nearest newer rows first; the connection reverses the trimmed result for display.
+    internal static IOrderedQueryable<MeshPacketReception> SeekReceptions(
+        IQueryable<MeshPacketReception> query,
+        Position? boundary,
+        bool newer,
+        bool inclusive
+    )
+    {
+        if (boundary is { } position)
+        {
+            query = (newer, inclusive) switch
+            {
+                (true, true) => query.Where(row =>
+                    EF.Functions.GreaterThanOrEqual(
+                        ValueTuple.Create(row.ArrivedAt, row.Id),
+                        ValueTuple.Create(position.Time, position.Id)
+                    )
+                ),
+                (true, false) => query.Where(row =>
+                    EF.Functions.GreaterThan(
+                        ValueTuple.Create(row.ArrivedAt, row.Id),
+                        ValueTuple.Create(position.Time, position.Id)
+                    )
+                ),
+                (false, true) => query.Where(row =>
+                    EF.Functions.LessThanOrEqual(
+                        ValueTuple.Create(row.ArrivedAt, row.Id),
+                        ValueTuple.Create(position.Time, position.Id)
+                    )
+                ),
+                _ => query.Where(row =>
+                    EF.Functions.LessThan(
+                        ValueTuple.Create(row.ArrivedAt, row.Id),
+                        ValueTuple.Create(position.Time, position.Id)
+                    )
+                ),
+            };
+        }
+        return newer
+            ? query.OrderBy(row => row.ArrivedAt).ThenBy(row => row.Id)
+            : query.OrderByDescending(row => row.ArrivedAt).ThenByDescending(row => row.Id);
     }
 
     public async Task<ReadReceptionResult?> ReadMatchingReceptionAsync(

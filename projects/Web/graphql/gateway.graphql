@@ -29,11 +29,14 @@ type Query {
   meshPacketReceptions(
     first: Int
     after: Cursor
+    last: Int
+    before: Cursor
+    aroundReceptionId: ID
     filter: MeshPacketReceptionFilterInput
   ): MeshPacketReceptionConnection!
     @listSize(
       assumedSize: 100
-      slicingArguments: ["first"]
+      slicingArguments: ["first", "last"]
       slicingArgumentDefaultValue: 20
       sizedFields: ["edges"]
       requireOneSlicingArgument: false

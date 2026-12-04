@@ -25,6 +25,9 @@ export type TrafficList = {
     error?: string;
     retry?: () => void;
     loadMore: () => void;
+    loadNewer?: () => void;
+    isLoadingNewer?: boolean;
+    anchorState?: "probing" | "miss" | "ready";
     statusLabels?: Partial<Record<PacketTableStatusRow["status"], string>>;
 };
 
@@ -62,6 +65,9 @@ export function PacketTrafficReceptions({
         error: traffic.error,
         retry: traffic.retry,
         loadMore: traffic.loadMore,
+        loadNewer: traffic.loadNewer,
+        isLoadingNewer: traffic.isLoadingNewer,
+        preserveTop: traffic.anchorState === "ready",
         selectedId,
         onActivate,
         preserveScroll,

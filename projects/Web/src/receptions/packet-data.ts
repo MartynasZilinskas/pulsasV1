@@ -125,14 +125,27 @@ export async function readPacketHistory(
     after: string | null,
     signal: AbortSignal,
 ) {
+    return readReceptionPage(filter, { after }, signal);
+}
+
+export async function readReceptionPage(
+    filter: MeshPacketReceptionFilterInput,
+    page: { after?: string | null; before?: string; aroundReceptionId?: string },
+    signal: AbortSignal,
+) {
     const { meshPacketReceptions } = await packetGraphQL().request({
         document: PacketHistoryDocument,
-        variables: { after, filter },
+        variables: { ...page, filter, ...(page.before ? { first: null, last: 32 } : {}) },
         signal,
     });
+    const { hasPreviousPage, startCursor } = meshPacketReceptions.pageInfo;
     return {
         rows: meshPacketReceptions.edges.map(({ node }) => receptionRow(node)),
-        next: nextPage(meshPacketReceptions.pageInfo, after),
+        next: nextPage(meshPacketReceptions.pageInfo, page.after ?? null),
+        previous: nextPage(
+            { hasNextPage: hasPreviousPage, endCursor: startCursor },
+            page.before ?? null,
+        ),
     };
 }
 
