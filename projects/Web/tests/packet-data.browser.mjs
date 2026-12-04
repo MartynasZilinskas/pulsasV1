@@ -201,6 +201,7 @@ test("the Packets histogram refreshes its own rolling tail and zooms to the samp
             }),
         );
     const wideControls = await toolbarCenters();
+    assert.equal(wideControls[0].height, 32);
     for (const { center, height } of wideControls) {
         assert.ok(Math.abs(center - wideControls[0].center) < 1);
         assert.equal(height, wideControls[0].height);

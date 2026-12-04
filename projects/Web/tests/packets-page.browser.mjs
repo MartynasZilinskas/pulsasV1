@@ -1616,6 +1616,7 @@ test("the compact toolbar fits arrival filter and reception actions without orph
                     .getByRole("searchbox", { name: "Search by packet code" })
                     .boundingBox();
                 const boxes = await Promise.all(controls.map((control) => control.boundingBox()));
+                assert.ok(search.height >= 44, "The search retains its touch target");
                 for (const box of boxes) {
                     assert.ok(
                         box &&

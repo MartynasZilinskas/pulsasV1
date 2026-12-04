@@ -190,7 +190,7 @@
     block-size: 1rem;
 }
 .packets-page .packets-toolbar {
-    --packets-toolbar-target: 2.5rem;
+    --packets-toolbar-target: 2rem;
     gap: 0.5rem;
     margin-block-start: 0;
 }
