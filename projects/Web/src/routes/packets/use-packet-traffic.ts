@@ -7,8 +7,9 @@ import {
     validateInvestigationSearch,
 } from "../../receptions/investigation-search";
 import { packetTypes, readPacketFilterOptions } from "../../receptions/packet-data";
+import { receptionHistoryFilter } from "../../receptions/reception-history";
 import { useReceptionTraffic } from "../../receptions/use-reception-traffic";
-import { trafficBuckets, trafficReferenceTime, trafficSeries } from "./packet-traffic-fixtures";
+import { usePacketHistogram } from "./use-packet-histogram";
 
 export type TrafficFilterKey = "packetType" | "scope" | "observer" | "region";
 export type TrafficFilterGroup = {
@@ -27,7 +28,12 @@ const typeOptions = [
 export function usePacketTraffic() {
     const traffic = useReceptionTraffic();
     const { search, updateSearch } = useInvestigationSearch();
-    const { observerIds, regionCodes, packetTypes: types } = search;
+    const { from, to, observerIds, regionCodes, packetTypes: types } = search;
+    const histogramFilter = useMemo(
+        () => receptionHistoryFilter({ from, to, observerIds, regionCodes, packetTypes: types }),
+        [from, to, observerIds, regionCodes, types],
+    );
+    const histogram = usePacketHistogram(histogramFilter);
     const filterValues: TrafficFilterValues = useMemo(
         () => ({
             packetType: Object.entries(packetTypes).flatMap(([code, [type]]) =>
@@ -74,9 +80,7 @@ export function usePacketTraffic() {
 
     return {
         ...traffic,
-        buckets: trafficBuckets,
-        series: trafficSeries,
-        histogramReferenceTime: trafficReferenceTime,
+        ...histogram,
         setRange(next: HistogramRange | null) {
             updateSearch((current) => ({ ...current, from: next?.from, to: next?.to }));
         },

@@ -175,3 +175,24 @@ query PacketOtherHearings($id: ID!, $after: Cursor) {
         }
     }
 }
+query PacketReceptionHistogram(
+    $window: MeshPacketReceptionHistogramWindow!
+    $filter: MeshPacketReceptionFilterInput!
+    $refreshCursor: Cursor
+) {
+    meshPacketReceptionHistogram(window: $window, filter: $filter, refreshCursor: $refreshCursor) {
+        from
+        to
+        sampledAt
+        isSnapshot
+        nextRefreshCursor
+        buckets {
+            from
+            to
+            packetTypes {
+                packetType
+                count
+            }
+        }
+    }
+}

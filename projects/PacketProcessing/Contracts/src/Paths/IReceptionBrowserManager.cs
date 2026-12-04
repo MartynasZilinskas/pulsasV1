@@ -31,7 +31,7 @@ public interface IReceptionBrowserManager
         ReceptionFilter filter,
         Instant from,
         Instant to,
-        int intervalSeconds,
+        long intervalSeconds,
         CancellationToken cancellationToken
     );
 

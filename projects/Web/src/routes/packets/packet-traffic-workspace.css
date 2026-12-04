@@ -376,6 +376,29 @@
 .ks-traffic-brush-hint {
     display: none;
 }
+.packets-histogram-presets,
+.packets-histogram-error {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.25rem;
+}
+.packets-histogram-presets {
+    justify-content: flex-end;
+    margin-block-end: 0.375rem;
+}
+.packets-histogram-presets .ks-traffic-filter-toggle {
+    min-inline-size: 0;
+}
+.packets-histogram-presets button[aria-pressed="true"] {
+    border-color: var(--ks-action);
+    background: var(--ks-action);
+    color: var(--ks-on-accent);
+}
+.packets-histogram-error {
+    color: var(--ks-ink);
+    font-size: 0.75rem;
+}
 .ks-traffic-count {
     font-variant-numeric: tabular-nums;
 }
@@ -636,6 +659,9 @@
     }
     :is(.ks-traffic-clear, .ks-traffic-filter-toggle):hover {
         background: var(--ks-ground);
+    }
+    .packets-histogram-presets button[aria-pressed="true"]:hover {
+        background: var(--ks-action);
     }
     .ks-traffic-filter-heading:hover {
         background: var(--ks-ground);

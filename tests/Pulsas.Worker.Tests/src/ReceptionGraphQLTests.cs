@@ -880,13 +880,160 @@ public class ReceptionGraphQLTests
         Assert.Equal(4, reads.Calls);
     }
 
+    [Fact]
+    public async Task Packets_rolling_histogram_replaces_the_previous_open_bucket_by_key()
+    {
+        var clock = new HistogramClock { Now = Instant.FromUtc(2026, 11, 18, 12, 0) };
+        var initial = clock.Now;
+        var reads = new HistogramReads();
+        await using var app = Build(Environments.Development, true, browser: reads, clock: clock);
+        var executor = await GetExecutorAsync(app, CancellationToken.None);
+        const string query = """
+            query ($window: MeshPacketReceptionHistogramWindow!, $cursor: Cursor, $filter: MeshPacketReceptionFilterInput!) {
+              meshPacketReceptionHistogram(window: $window, refreshCursor: $cursor, filter: $filter) {
+                from to sampledAt intervalSeconds isSnapshot nextRefreshCursor
+                buckets { from to packetTypes { packetType count } }
+              }
+            }
+            """;
+
+        var snapshot = await Read();
+        Assert.True(snapshot.GetProperty("isSnapshot").GetBoolean());
+        Assert.Equal(96, snapshot.GetProperty("buckets").GetArrayLength());
+        Assert.Equal(
+            initial - Duration.FromHours(24) + Duration.FromMinutes(15),
+            reads.HistogramBounds.From
+        );
+        Assert.Equal(initial, reads.HistogramBounds.To);
+        Assert.Equal(
+            initial.ToDateTimeOffset(),
+            snapshot.GetProperty("sampledAt").GetDateTimeOffset()
+        );
+        var cursor = snapshot.GetProperty("nextRefreshCursor").GetString();
+
+        clock.Now += Duration.FromSeconds(30);
+        var sameBar = await Read(cursor);
+        Assert.False(sameBar.GetProperty("isSnapshot").GetBoolean());
+        Assert.Equal(cursor, sameBar.GetProperty("nextRefreshCursor").GetString());
+        Assert.Single(sameBar.GetProperty("buckets").EnumerateArray());
+        Assert.Equal((initial, clock.Now, 900L), reads.HistogramBounds);
+
+        clock.Now = initial + Duration.FromMinutes(45);
+        var missed = await Read(cursor);
+        Assert.False(missed.GetProperty("isSnapshot").GetBoolean());
+        Assert.Equal(4, missed.GetProperty("buckets").GetArrayLength());
+        Assert.Equal((initial, clock.Now, 900L), reads.HistogramBounds);
+        Assert.Equal(
+            clock.Now.ToDateTimeOffset(),
+            missed.GetProperty("buckets")[3].GetProperty("from").GetDateTimeOffset()
+        );
+        Assert.Equal(
+            0,
+            missed.GetProperty("buckets")[3].GetProperty("packetTypes").GetArrayLength()
+        );
+
+        Assert.Equal("INVALID_CURSOR", await Reject(cursor, "ROLLING_WEEK", "KUN"));
+        Assert.Equal("INVALID_CURSOR", await Reject(cursor, "ROLLING_DAY", "VNO"));
+        Assert.Equal("INVALID_CURSOR", await Reject("expired", "ROLLING_DAY", "KUN"));
+        var week = await Read(window: "ROLLING_WEEK");
+        Assert.Equal(84, week.GetProperty("buckets").GetArrayLength());
+        var month = await Read(window: "ROLLING_MONTH");
+        Assert.Equal(90, month.GetProperty("buckets").GetArrayLength());
+
+        clock.Now = initial + Duration.FromDays(2);
+        Assert.True((await Read(cursor)).GetProperty("isSnapshot").GetBoolean());
+
+        async Task<JsonElement> Read(string? cursor = null, string window = "ROLLING_DAY")
+        {
+            using var result = await Execute(window, cursor, "KUN");
+            Assert.False(
+                result.RootElement.TryGetProperty("errors", out _),
+                result.RootElement.ToString()
+            );
+            return result
+                .RootElement.GetProperty("data")
+                .GetProperty("meshPacketReceptionHistogram")
+                .Clone();
+        }
+
+        async Task<string?> Reject(string? cursor, string window, string region)
+        {
+            using var result = await Execute(window, cursor, region);
+            return ErrorCode(result);
+        }
+
+        Task<JsonDocument> Execute(string window, string? cursor, string region) =>
+            ExecuteAsync(
+                executor,
+                query,
+                null,
+                CancellationToken.None,
+                JsonSerializer.Serialize(
+                    new
+                    {
+                        window,
+                        cursor,
+                        filter = new { regionCodes = new[] { region } },
+                    }
+                )
+            );
+    }
+
+    [Theory]
+    [InlineData("2024-01-01T12:06:30.000000001Z", "2026-12-01T15:07:08.000000001Z")]
+    [InlineData("0001-01-01T00:00:00Z", "9999-12-31T23:59:59Z")]
+    public async Task Packets_historical_histogram_preserves_exact_bounds_and_caps_bucket_count(
+        string from,
+        string to
+    )
+    {
+        var reads = new HistogramReads();
+        await using var app = Build(Environments.Development, true, browser: reads);
+        var executor = await GetExecutorAsync(app, CancellationToken.None);
+        const string query = """
+            query ($filter: MeshPacketReceptionFilterInput!) {
+              meshPacketReceptionHistogram(window: HISTORICAL, filter: $filter) {
+                from to sampledAt nextRefreshCursor bucketWidthSeconds isSnapshot
+                buckets { from to count }
+              }
+            }
+            """;
+        using var result = await ExecuteAsync(
+            executor,
+            query,
+            null,
+            CancellationToken.None,
+            JsonSerializer.Serialize(new { filter = new { arrivedFrom = from, arrivedTo = to } })
+        );
+        Assert.False(
+            result.RootElement.TryGetProperty("errors", out _),
+            result.RootElement.ToString()
+        );
+        var field = result
+            .RootElement.GetProperty("data")
+            .GetProperty("meshPacketReceptionHistogram");
+        Assert.Equal(from, field.GetProperty("from").GetString());
+        Assert.Equal(to, field.GetProperty("to").GetString());
+        Assert.True(field.GetProperty("isSnapshot").GetBoolean());
+        Assert.Equal(JsonValueKind.Null, field.GetProperty("sampledAt").ValueKind);
+        Assert.Equal(JsonValueKind.Null, field.GetProperty("nextRefreshCursor").ValueKind);
+        var buckets = field.GetProperty("buckets");
+        Assert.InRange(buckets.GetArrayLength(), 1, 120);
+        Assert.Equal(from, buckets[0].GetProperty("from").GetString());
+        Assert.Equal(to, buckets[buckets.GetArrayLength() - 1].GetProperty("to").GetString());
+        Assert.All(buckets.EnumerateArray(), bucket =>
+            Assert.Equal(0, bucket.GetProperty("count").GetInt64())
+        );
+    }
+
     private static WebApplication Build(
         string environment,
         bool enable,
         ReceptionReads? reads = null,
         HistogramReads? browser = null,
         PayloadReads? groups = null,
-        PacketLiveReads? live = null
+        PacketLiveReads? live = null,
+        IClock? clock = null
     ) => GatewayApplication.Build(new() { EnvironmentName = environment }, builder =>
         {
             builder.Configuration.Sources.Clear();
@@ -916,6 +1063,10 @@ public class ReceptionGraphQLTests
             {
                 builder.Services.AddSingleton<ILiveSubscriptionSource>(live);
                 builder.Services.AddSingleton<IReceptionLiveReadManager>(live);
+            }
+            if (clock is not null)
+            {
+                builder.Services.AddSingleton(clock);
             }
         });
 
@@ -1388,6 +1539,7 @@ public class ReceptionGraphQLTests
     {
         private int histogramCalls;
         public int Calls => histogramCalls;
+        public (Instant From, Instant To, long Width) HistogramBounds { get; private set; }
         public ReceptionFilter? LastFilter { get; private set; }
         public ReceptionFilter? ReceptionFilter { get; private set; }
         public RegionRow? Region { get; init; }
@@ -1398,12 +1550,13 @@ public class ReceptionGraphQLTests
             ReceptionFilter filter,
             Instant from,
             Instant to,
-            int intervalSeconds,
+            long intervalSeconds,
             CancellationToken cancellationToken
         )
         {
             Interlocked.Increment(ref histogramCalls);
             LastFilter = filter;
+            HistogramBounds = (from, to, intervalSeconds);
             return Task.FromResult(ImmutableArray<HistogramCount>.Empty);
         }
 
@@ -1437,6 +1590,13 @@ public class ReceptionGraphQLTests
             Guid regionId,
             CancellationToken cancellationToken
         ) => throw new NotSupportedException();
+    }
+
+    private class HistogramClock : IClock
+    {
+        public Instant Now { get; set; }
+
+        public Instant GetCurrentInstant() => Now;
     }
 
     private class PacketLiveReads(ReadReceptionResult row)

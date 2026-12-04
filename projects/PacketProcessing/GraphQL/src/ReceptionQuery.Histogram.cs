@@ -2,6 +2,7 @@ using System.Collections.Immutable;
 using HotChocolate.CostAnalysis.Types;
 using NodaTime;
 using Pulsas.PacketProcessing.Contracts.Paths;
+using static Pulsas.PacketProcessing.Contracts.Paths.IReceptionBrowserManager;
 using static Pulsas.PacketProcessing.GraphQL.ReceptionBrowserCursor;
 
 namespace Pulsas.PacketProcessing.GraphQL;
@@ -24,6 +25,8 @@ public partial class ReceptionQuery
     public async Task<MeshPacketReceptionHistogram> GetMeshPacketReceptionHistogramAsync(
         MeshPacketReceptionFilterInput? filter,
         [GraphQLType(typeof(CursorType))] string? refreshCursor,
+        [GraphQLDescription("Packets window. Omit for legacy reception browser behavior.")]
+            MeshPacketReceptionHistogramWindow? window,
         [Service] IReceptionBrowserManager reads,
         [Service] ReceptionBrowserCursor cursors,
         [Service] IClock clock,
@@ -33,6 +36,18 @@ public partial class ReceptionQuery
         const string collection = "reception-histogram-v1";
         var now = clock.GetCurrentInstant();
         var requested = ReceptionBrowserFilter.FromInput(filter);
+        if (window is { } packetsWindow)
+        {
+            return await ReadPacketsHistogramAsync(
+                requested,
+                packetsWindow,
+                refreshCursor,
+                now,
+                reads,
+                cursors,
+                cancellationToken
+            );
+        }
         var cursor = refreshCursor is null
             ? null
             : cursors.Decode(
@@ -78,28 +93,7 @@ public partial class ReceptionQuery
             interval,
             cancellationToken
         );
-        var byBucket = countRows.ToLookup(row => row.Bucket);
-        var buckets = ImmutableArray.CreateBuilder<MeshPacketReceptionHistogramBucket>();
         var width = Duration.FromSeconds(interval);
-        for (var start = Floor(queryFrom, interval); start < to; start += width)
-        {
-            var end = start + width;
-            var counts = byBucket[start]
-                .OrderBy(row => row.Type)
-                .Select(row => new MeshPacketReceptionTypeCount(
-                    (LegacyPacketType?)row.Type,
-                    row.Count
-                ))
-                .ToImmutableArray();
-            buckets.Add(
-                new(
-                    start < queryFrom ? queryFrom : start,
-                    end > to ? to : end,
-                    counts.Sum(row => row.Count),
-                    counts
-                )
-            );
-        }
         var nextTail = Floor(to - Duration.Epsilon, interval) - width;
         var next =
             nextTail < from
@@ -114,17 +108,165 @@ public partial class ReceptionQuery
                         Filter: effective
                     )
                 );
-        return new(from, to, interval, isSnapshot, next, buckets.ToImmutable());
+        return new(
+            from,
+            to,
+            interval,
+            isSnapshot,
+            next,
+            BuildHistogramBuckets(queryFrom, to, interval, countRows)
+        );
     }
 
-    private static long BucketCount(Instant from, Instant to, int seconds) =>
+    private static async Task<MeshPacketReceptionHistogram> ReadPacketsHistogramAsync(
+        ReceptionBrowserFilter filter,
+        MeshPacketReceptionHistogramWindow window,
+        string? refreshCursor,
+        Instant now,
+        IReceptionBrowserManager reads,
+        ReceptionBrowserCursor cursors,
+        CancellationToken cancellationToken
+    )
+    {
+        var normalized = filter.ToFilter();
+        if (window == MeshPacketReceptionHistogramWindow.Historical)
+        {
+            if (normalized.ArrivedFrom is not { } lower || normalized.ArrivedTo is not { } upper)
+            {
+                throw Error(
+                    "INVALID_INPUT",
+                    "A historical histogram requires both arrival bounds."
+                );
+            }
+            if (refreshCursor is not null)
+            {
+                throw InvalidCursor();
+            }
+
+            long seconds = HistogramIntervals.FirstOrDefault(interval =>
+                BucketCount(lower, upper, interval) <= TrafficBuckets.MaximumBuckets
+            );
+            if (seconds == 0)
+            {
+                seconds = HistogramIntervals[^1];
+                while (BucketCount(lower, upper, seconds) > TrafficBuckets.MaximumBuckets)
+                {
+                    seconds *= 2;
+                }
+            }
+            var history = await reads.ReadHistogramAsync(
+                normalized,
+                lower,
+                upper,
+                seconds,
+                cancellationToken
+            );
+            return new(
+                lower,
+                upper,
+                seconds,
+                true,
+                null,
+                BuildHistogramBuckets(lower, upper, seconds, history)
+            );
+        }
+
+        if (normalized.ArrivedFrom is not null || normalized.ArrivedTo is not null)
+        {
+            throw Error("INVALID_INPUT", "A rolling histogram does not accept arrival bounds.");
+        }
+        var days = window switch
+        {
+            MeshPacketReceptionHistogramWindow.RollingDay => 1,
+            MeshPacketReceptionHistogramWindow.RollingWeek => 7,
+            MeshPacketReceptionHistogramWindow.RollingMonth => 30,
+            _ => throw Error("INVALID_INPUT", "Unknown histogram window."),
+        };
+        var span = Duration.FromDays(days);
+        var intervalSeconds = HistogramIntervals.First(seconds =>
+            days * (86_400 / seconds) <= TrafficBuckets.MaximumBuckets
+        );
+        var width = Duration.FromSeconds(intervalSeconds);
+        var open = Floor(now, intervalSeconds);
+        var to = open + width;
+        var from = to - span;
+        const string collection = "packets-histogram-v1";
+        var scope = Fingerprint($"{window}:{intervalSeconds}:{filter.EncodeScope()}");
+        var queryFrom = from;
+        var isSnapshot = true;
+        if (refreshCursor is not null)
+        {
+            var previousOpen = Parse(cursors.Decode(refreshCursor, collection, scope).Time) + width;
+            if (previousOpen >= from && previousOpen <= open)
+            {
+                queryFrom = previousOpen;
+                isSnapshot = false;
+            }
+        }
+
+        var rows =
+            queryFrom < now
+                ? await reads.ReadHistogramAsync(
+                    normalized,
+                    queryFrom,
+                    now,
+                    intervalSeconds,
+                    cancellationToken
+                )
+                : [];
+        var next = cursors.Encode(new(collection, scope, Guid.Empty, Time: Format(open - width)));
+        return new(
+            from,
+            to,
+            intervalSeconds,
+            isSnapshot,
+            next,
+            BuildHistogramBuckets(queryFrom, to, intervalSeconds, rows)
+        )
+        {
+            SampledAt = now,
+        };
+    }
+
+    private static ImmutableArray<MeshPacketReceptionHistogramBucket> BuildHistogramBuckets(
+        Instant from,
+        Instant to,
+        long intervalSeconds,
+        ImmutableArray<HistogramCount> rows
+    )
+    {
+        var byBucket = rows.ToLookup(row => row.Bucket);
+        return
+        [
+            .. TrafficBuckets
+                .Enumerate(from, to, intervalSeconds)
+                .Select(bucket =>
+                {
+                    var counts = byBucket[bucket.Start]
+                        .OrderBy(row => row.Type)
+                        .Select(row => new MeshPacketReceptionTypeCount(
+                            (LegacyPacketType?)row.Type,
+                            row.Count
+                        ))
+                        .ToImmutableArray();
+                    return new MeshPacketReceptionHistogramBucket(
+                        bucket.From,
+                        bucket.To,
+                        counts.Sum(row => row.Count),
+                        counts
+                    );
+                }),
+        ];
+    }
+
+    private static long BucketCount(Instant from, Instant to, long seconds) =>
         from >= to
             ? 0
             : (
-                Floor(to - Duration.Epsilon, seconds).ToUnixTimeSeconds()
-                - Floor(from, seconds).ToUnixTimeSeconds()
-            ) / seconds
-                + 1;
+                TrafficBuckets.BinIndex(to - Duration.Epsilon, seconds)
+                - TrafficBuckets.BinIndex(from, seconds)
+                + 1
+            );
 
     private static Instant Ceil(Instant time, int seconds)
     {
@@ -134,7 +276,6 @@ public partial class ReceptionQuery
 
     private static Instant Floor(Instant time, int seconds)
     {
-        var unix = time.ToUnixTimeSeconds();
-        return Instant.FromUnixTimeSeconds(unix - ((unix % seconds + seconds) % seconds));
+        return Instant.FromUnixTimeSeconds(TrafficBuckets.BinIndex(time, seconds) * seconds);
     }
 }

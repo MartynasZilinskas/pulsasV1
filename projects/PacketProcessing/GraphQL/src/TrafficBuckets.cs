@@ -27,7 +27,7 @@ internal static class TrafficBuckets
     internal static IEnumerable<(Instant Start, Instant From, Instant To)> Enumerate(
         Instant from,
         Instant to,
-        int seconds
+        long seconds
     )
     {
         var width = Duration.FromSeconds(seconds);
@@ -41,7 +41,7 @@ internal static class TrafficBuckets
     }
 
     // Integer division rounds toward zero; bins must floor before the Unix epoch too.
-    private static long BinIndex(Instant time, int seconds)
+    internal static long BinIndex(Instant time, long seconds)
     {
         var unix = time.ToUnixTimeSeconds();
         return unix / seconds - (unix % seconds < 0 ? 1 : 0);

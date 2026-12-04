@@ -76,12 +76,29 @@ public record Region(
 public record MeshPacketReceptionHistogram(
     Instant From,
     Instant To,
-    int IntervalSeconds,
+    long BucketWidthSeconds,
     bool IsSnapshot,
     [property: GraphQLType(typeof(CursorType))] string? NextRefreshCursor,
     [property: ListSize(AssumedSize = 120)]
         ImmutableArray<MeshPacketReceptionHistogramBucket> Buckets
-);
+)
+{
+    [GraphQLDescription(
+        "Bucket width for legacy clients. Use bucketWidthSeconds for very large historical ranges."
+    )]
+    public int IntervalSeconds =>
+        BucketWidthSeconds <= int.MaxValue
+            ? (int)BucketWidthSeconds
+            : throw ReceptionBrowserCursor.Error(
+                "HISTOGRAM_INTERVAL_OVERFLOW",
+                "Use bucketWidthSeconds for this range."
+            );
+
+    [GraphQLDescription(
+        "Server sample time for rolling Packets windows; null for historical and legacy reads."
+    )]
+    public Instant? SampledAt { get; init; }
+}
 
 public record MeshPacketReceptionHistogramBucket(
     Instant From,

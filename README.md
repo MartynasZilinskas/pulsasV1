@@ -283,6 +283,14 @@ not change what the reception list or detail can read. As in the legacy read
 API, a GraphQL operation can select at most four distinct root response fields,
 including fields selected through aliases or fragments.
 
+Packets opts into `window: ROLLING_DAY`, `ROLLING_WEEK`, or `ROLLING_MONTH`
+for an aligned rolling histogram. Its refresh cursor replaces the previous
+open bucket and returns any newer buckets. `sampledAt` marks how far into the
+open bucket counts were read. `window: HISTORICAL` instead uses the exact
+arrival bounds in `filter` and does not issue a refresh cursor. Historical
+reads coarsen to at most 120 buckets; a wider span can still require scanning
+more receptions within the Gateway's existing timeouts.
+
 Packet and node catalogue queries, standalone broker queries, chat browsing and
 subscriptions are not part of this slice. Candidate support is summarized by
 stored reasons and counts; raw packets and support source records are not exposed.

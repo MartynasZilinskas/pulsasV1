@@ -51,6 +51,312 @@ const reception = (id, type = 4, arrivedAt = "2026-11-20T14:00:00Z") => ({
     },
 });
 
+test("the Packets histogram refreshes its own rolling tail and zooms to the sampled range", async (t) => {
+    const vite = await createServer({
+        cacheDir: "../../.tmp/vite-packet-histogram-test",
+        server: { port: 0, hmr: false, watch: null },
+        define: { "import.meta.env.PULSAS_GRAPHQL_SOCKET_URL": '"ws://127.0.0.1:1/graphql/ws"' },
+        logLevel: "silent",
+    });
+    t.after(() => vite.close());
+    await vite.listen();
+    const origin = `http://127.0.0.1:${vite.httpServer.address().port}`;
+    const browser = await chromium.launch({
+        executablePath: process.env.CHROMIUM_EXECUTABLE ?? "/usr/bin/chromium",
+    });
+    t.after(() => browser.close());
+    const page = await browser.newPage({
+        viewport: { width: 1440, height: 900 },
+        serviceWorkers: "block",
+    });
+    page.setDefaultTimeout(5000);
+    await page.clock.install({ time: new Date("2026-11-20T15:00:00Z") });
+    let sendReception;
+    await page.routeWebSocket("**/*", (socket) => {
+        if (socket.url() !== "ws://127.0.0.1:1/graphql/ws") return socket.close();
+        socket.onMessage((raw) => {
+            const message = JSON.parse(raw);
+            if (message.type === "connection_init")
+                socket.send(JSON.stringify({ type: "connection_ack" }));
+            if (
+                message.type === "subscribe" &&
+                message.payload.query.includes("meshPacketReceptionProcessed")
+            )
+                sendReception = (node) =>
+                    socket.send(
+                        JSON.stringify({
+                            type: "next",
+                            id: message.id,
+                            payload: { data: { meshPacketReceptionProcessed: node } },
+                        }),
+                    );
+        });
+    });
+    const requests = [];
+    const history = [];
+    const at = (time) => `2026-11-20T${time}Z`;
+    const bucket = (from, to, count = 0) => ({
+        from: at(from),
+        to: at(to),
+        packetTypes: count ? [{ packetType: "ADVERT", count }] : [],
+    });
+    const original = [
+        bucket("14:00:00", "14:15:00"),
+        bucket("14:15:00", "14:30:00", 10),
+        bucket("14:30:00", "14:45:00", 3),
+    ];
+    const missed = [
+        bucket("14:30:00", "14:45:00", 8),
+        bucket("14:45:00", "15:00:00"),
+        bucket("15:00:00", "15:15:00", 2),
+    ];
+    const sampledAt = at("15:06:07.123456789");
+    let response, releaseTail, releaseFirstPoll;
+    const firstPoll = new Promise((resolve) => {
+        releaseFirstPoll = resolve;
+    });
+    const heldTail = new Promise((resolve) => {
+        releaseTail = resolve;
+    });
+    await page.route("**/*", async (route) => {
+        const url = new URL(route.request().url());
+        if (url.origin !== origin) return route.abort();
+        if (url.pathname !== "/graphql") return route.continue();
+        const { operationName, variables } = route.request().postDataJSON();
+        if (operationName === "NodeRegistry")
+            return route.fulfill({ json: { data: { meshNodes: connection([]) } } });
+        if (operationName === "PacketFilterOptions")
+            return route.fulfill({
+                json: { data: { observers: connection([]), regions: connection([]) } },
+            });
+        if (operationName === "PacketHistory") {
+            history.push(variables);
+            return route.fulfill({
+                json: { data: { meshPacketReceptions: connection([reception("histogram-row")]) } },
+            });
+        }
+        assert.equal(operationName, "PacketReceptionHistogram");
+        requests.push(variables);
+        return route.fulfill({ json: await response(variables) });
+    });
+    const snapshot = (buckets, cursor, sample = null) => ({
+        data: {
+            meshPacketReceptionHistogram: {
+                from: buckets[0].from,
+                to: buckets.at(-1).to,
+                sampledAt: sample,
+                isSnapshot: true,
+                nextRefreshCursor: cursor,
+                buckets,
+            },
+        },
+    });
+    response = async ({ refreshCursor }) => {
+        if (!refreshCursor) return snapshot(original, "initial", at("14:32:00.123457"));
+        await firstPoll;
+        const result = snapshot(original, "same", at("14:33:00.123456789"));
+        Object.assign(result.data.meshPacketReceptionHistogram, {
+            isSnapshot: false,
+            buckets: [bucket("14:30:00", "14:45:00", 5)],
+        });
+        return result;
+    };
+
+    await page.goto(`${origin}/packets`);
+    const bins = page.locator("[data-histogram-bucket]");
+    const starts = () =>
+        bins.evaluateAll((nodes) => nodes.map((node) => node.dataset.histogramBucket));
+    await bins.nth(2).waitFor();
+    assert.equal(
+        await page.getByRole("button", { name: "Last 24h" }).getAttribute("aria-pressed"),
+        "true",
+    );
+    assert.deepEqual(requests[0], { window: "ROLLING_DAY", filter: {}, refreshCursor: null });
+    await bins.first().hover();
+    await page.getByText("0 receptions", { exact: true }).waitFor();
+    assert.equal(await page.getByText("Histogram could not be loaded.").count(), 0);
+    const showOpenCount = async (count) => {
+        await bins.last().hover();
+        await page.getByText(`${count} receptions`, { exact: true }).waitFor();
+    };
+    const buffer = (receptions) =>
+        page.evaluate(async (nodes) => {
+            const { liveReceptions } = await import("/src/receptions/live-receptions.ts");
+            liveReceptions.setState({ receptions: nodes });
+        }, receptions);
+    const included = reception("provisional-advert", 4, at("14:32:00.123457"));
+    const olderDelivery = reception("older-delivery", 4, at("14:32:00.123456"));
+    const nextBucket = reception("next-bucket", 4, at("14:45:00"));
+    await assertEventually(() => assert.ok(sendReception));
+    await showOpenCount(3);
+    for (const { id, arrivedAt, observer, region, packet } of [
+        olderDelivery,
+        nextBucket,
+        included,
+    ]) {
+        sendReception({
+            id,
+            arrivedAt,
+            observer: { id: observer.id },
+            region,
+            packet: {
+                __typename: "MeshPacket",
+                shortHash: packet.shortHash,
+                routeType: packet.routeType,
+                payload: { type: 4, name: "Hilltop" },
+            },
+        });
+        await page.locator(`[data-reception-id="${id}"]`).waitFor();
+        const total = id === included.id ? "4 receptions" : "3 receptions";
+        await page.locator(".time-histogram-inspect").getByText(total, { exact: true }).waitFor();
+    }
+    assert.equal(
+        await bins
+            .last()
+            .locator("span")
+            .evaluate((segment) => segment.style.height),
+        "40%",
+    );
+    assert.ok(requests.every(({ refreshCursor }) => refreshCursor === null));
+    const provisional = [included, included, olderDelivery, nextBucket];
+    const typeTime = at("14:32:01");
+    const reserved = reception("provisional-reserved", 12, typeTime);
+    reserved.packet.payload.__typename = "Reserved12Payload";
+    const unavailable = reception("provisional-unavailable", 4, typeTime);
+    unavailable.packet = { __typename: "MeshPacketDecodeError", message: "No decoded packet" };
+    const pending = reception("provisional-pending", 4, typeTime);
+    pending.packet.payload = null;
+    await buffer([reserved, unavailable, pending, ...provisional]);
+    await showOpenCount(6);
+    const types = await page.locator(".time-histogram-inspect").innerText();
+    assert.match(types, /Reserved 0x0C\s+1/);
+    assert.match(types, /Unavailable\s+1/);
+    await buffer(provisional);
+    await showOpenCount(4);
+    const beforePause = requests.length;
+
+    const pause = (paused) =>
+        page.evaluate(async (value) => {
+            const { liveActivityStore } = await import("/src/live-activity.ts");
+            liveActivityStore.getState().setActivityPaused(value);
+            await new Promise((resolve) =>
+                requestAnimationFrame(() => requestAnimationFrame(resolve)),
+            );
+        }, paused);
+    await pause(true);
+    const inFlightArrival = reception("in-flight-ack", 3, at("14:33:00.123457"));
+    await buffer([inFlightArrival, ...provisional]);
+    await showOpenCount(3);
+    await page.clock.fastForward(60_000);
+    assert.equal(requests.length, beforePause);
+    await buffer(provisional);
+    await pause(false);
+    await page.clock.fastForward(30_001);
+    await assertEventually(() => assert.equal(requests.at(-1).refreshCursor, "initial"));
+    await buffer([inFlightArrival, ...provisional]);
+    await showOpenCount(5);
+    releaseFirstPoll();
+    await showOpenCount(6);
+    const readout = await page.locator(".time-histogram-inspect").innerText();
+    assert.match(readout, /Advert\s+5/);
+    assert.match(readout, /Ack\s+1/);
+    await buffer([]);
+    await showOpenCount(5);
+    assert.deepEqual(
+        await starts(),
+        original.map(({ from }) => from),
+    );
+
+    let weekSnapshot = 0;
+    response = async ({ refreshCursor, window }) => {
+        if (refreshCursor === "same") {
+            await heldTail;
+            return snapshot(missed, "stale", sampledAt);
+        }
+        if (refreshCursor === "expired")
+            return { errors: [{ message: "Expired", extensions: { code: "INVALID_CURSOR" } }] };
+        if (refreshCursor === "fresh") {
+            const result = snapshot(missed, "after-gap", sampledAt);
+            result.data.meshPacketReceptionHistogram.isSnapshot = false;
+            return result;
+        }
+        if (window === "ROLLING_WEEK")
+            return snapshot(original, ++weekSnapshot === 1 ? "expired" : "fresh", at("14:33:00"));
+        return { errors: [{ message: "Could not read" }] };
+    };
+    await page.clock.fastForward(30_001);
+    await assertEventually(() => assert.equal(requests.at(-1).refreshCursor, "same"));
+    await page.getByRole("button", { name: "Last 7d" }).click();
+    await assertEventually(async () =>
+        assert.deepEqual(
+            await starts(),
+            original.map(({ from }) => from),
+        ),
+    );
+    releaseTail();
+    await page.clock.fastForward(30_001);
+    await assertEventually(() =>
+        assert.deepEqual(
+            requests.slice(-2).map(({ refreshCursor }) => refreshCursor),
+            ["expired", null],
+        ),
+    );
+    await page.clock.fastForward(30_001);
+    await assertEventually(() => assert.equal(requests.at(-1).refreshCursor, "fresh"));
+    await assertEventually(async () =>
+        assert.deepEqual(
+            await starts(),
+            missed.map(({ from }) => from),
+        ),
+    );
+    assert.equal(history.length, 1, "presets and tail reads do not touch row history");
+
+    response = ({ window, filter }) =>
+        window === "HISTORICAL"
+            ? snapshot([{ from: filter.arrivedFrom, to: filter.arrivedTo, packetTypes: [] }], null)
+            : { errors: [{ message: "Could not read" }] };
+    await bins.last().click();
+    await page.getByRole("button", { name: "Zoom", exact: true }).click();
+    const historic = { arrivedFrom: at("15:00:00.000000000"), arrivedTo: sampledAt };
+    await assertEventually(() =>
+        assert.deepEqual(requests.at(-1), {
+            window: "HISTORICAL",
+            filter: historic,
+            refreshCursor: null,
+        }),
+    );
+    await bins.first().waitFor();
+    assert.deepEqual(await starts(), [historic.arrivedFrom]);
+    await buffer([reception("historical-arrival", 4, at("15:01:00"))]);
+    await showOpenCount(0);
+    assert.deepEqual(history.at(-1).filter, historic);
+    const requestCount = requests.length;
+    await page.clock.fastForward(60_000);
+    assert.equal(requests.length, requestCount, "a bounded range that includes today never polls");
+    await page.getByRole("button", { name: "Clear arrival time" }).click();
+    await page.getByRole("status").filter({ hasText: "Histogram could not be loaded." }).waitFor();
+    assert.deepEqual(requests.at(-1), { window: "ROLLING_WEEK", filter: {}, refreshCursor: null });
+    assert.equal(await bins.count(), 0, "an error never displays synthetic zero buckets");
+    response = () => snapshot(original, "filtered", at("14:33:00"));
+    await page.getByRole("checkbox", { name: "Advert", exact: true }).click();
+    await bins.first().waitFor();
+    const filtered = { packetTypes: ["ADVERT"] };
+    assert.deepEqual(requests.at(-1), {
+        window: "ROLLING_WEEK",
+        filter: filtered,
+        refreshCursor: null,
+    });
+    assert.deepEqual(history.at(-1).filter, {
+        ...filtered,
+        arrivedTo: history[0].filter.arrivedTo,
+    });
+    await buffer([
+        reception("filtered-ack", 3, at("14:33:00")),
+        reception("filtered-advert", 4, at("14:33:00")),
+    ]);
+    await showOpenCount(4);
+});
+
 test(
     "the packet route pages history and controls its operation on the shared socket",
     { timeout: 60_000 },
@@ -168,6 +474,23 @@ test(
                             nodes,
                             nodes === initial ? (after ? "duplicates-next" : "history-next") : null,
                         ),
+                    };
+                    break;
+                }
+                case "PacketReceptionHistogram": {
+                    const {
+                        arrivedFrom = "2026-11-20T14:00:00Z",
+                        arrivedTo = "2026-11-20T14:15:00Z",
+                    } = variables.filter;
+                    data = {
+                        meshPacketReceptionHistogram: {
+                            from: arrivedFrom,
+                            to: arrivedTo,
+                            sampledAt: null,
+                            isSnapshot: true,
+                            nextRefreshCursor: null,
+                            buckets: [{ from: arrivedFrom, to: arrivedTo, packetTypes: [] }],
+                        },
                     };
                     break;
                 }

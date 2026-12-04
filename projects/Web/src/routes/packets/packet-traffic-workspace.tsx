@@ -72,6 +72,7 @@ import {
     withArrivalDate,
 } from "./arrival-time-range";
 import type { TrafficFilterGroup } from "./use-packet-traffic";
+import { packetHistogramPresets, type PacketHistogramPreset } from "./use-packet-histogram";
 import "./packet-traffic-workspace.css";
 
 const count = new Intl.NumberFormat();
@@ -88,7 +89,15 @@ export type PacketTrafficWorkspaceData = TrafficList & {
     loadedReceptions: number;
     range: HistogramRange | null;
     setRange: (range: HistogramRange | null) => void;
-    histogramReferenceTime?: string;
+    histogram?: {
+        preset: PacketHistogramPreset;
+        setPreset: (preset: PacketHistogramPreset) => void;
+        sampledAt?: string;
+        loading: boolean;
+        failed: boolean;
+        canRetry: boolean;
+        retry: () => void;
+    };
     filterGroups: readonly TrafficFilterGroup[];
     filterValues: Readonly<Record<TrafficFilterGroup["key"], readonly string[]>>;
     setFilterValues: (key: TrafficFilterGroup["key"], values: readonly string[]) => false | void;
@@ -665,12 +674,14 @@ function HistogramControls({
     visible,
     onVisibilityChange,
     histogram,
+    showBrushHint,
     children,
     detailsAction,
 }: {
     visible: boolean;
     onVisibilityChange: (visible: boolean) => void;
     histogram: ReactNode;
+    showBrushHint: boolean;
     children: ReactNode;
     detailsAction?: ReactNode;
 }) {
@@ -692,7 +703,9 @@ function HistogramControls({
             <CollapsiblePanel className="packets-histogram-panel">
                 <div className="packets-histogram-body">
                     {histogram}
-                    <p className="ks-traffic-brush-hint">Click or drag to select a range</p>
+                    {showBrushHint && (
+                        <p className="ks-traffic-brush-hint">Click or drag to select a range</p>
+                    )}
                 </div>
             </CollapsiblePanel>
         </Collapsible>
@@ -875,7 +888,7 @@ export function PacketTrafficWorkspace({
         range,
         setRange,
         referenceTime,
-        histogramReferenceTime = referenceTime,
+        histogram: histogramState,
         filterGroups,
         filterValues,
         setFilterValues,
@@ -936,7 +949,7 @@ export function PacketTrafficWorkspace({
     const toDate = arrivalDate(values.to);
     const calendarDates: CalendarValue<"range"> =
         fromDate && toDate && fromDate <= toDate ? [fromDate, toDate] : null;
-    const referenceMonth = formatArrivalDateTime(histogramReferenceTime, timeZone).slice(0, 7);
+    const referenceMonth = formatArrivalDateTime(referenceTime, timeZone).slice(0, 7);
     const validation = useMemo(
         () => validateArrivalRange(edits, range, appliedValues),
         [edits, range, appliedValues],
@@ -1469,24 +1482,69 @@ export function PacketTrafficWorkspace({
     );
 
     const histogram = (
-        <TimeHistogram
-            buckets={buckets}
-            series={series}
-            measure="All sample receptions over time"
-            unit="receptions"
-            timeZone={timeZone}
-            timeZoneLabel={timeZoneLabel}
-            floatingInspection
-            draftRange={
-                editorOpen && (edits.from !== undefined || edits.to !== undefined)
-                    ? validation.range
-                    : null
-            }
-            appliedRange={range}
-            onRangeZoom={commitRange}
-            renderRangeSummary={(selection) => <RangeSummary range={selection} />}
-            rangeFocusFallback={() => editTrigger.current ?? filtersToggle.current}
-        />
+        <>
+            {histogramState && !range && (
+                <div
+                    role="group"
+                    aria-label="Histogram period"
+                    className="packets-histogram-presets"
+                >
+                    {(Object.keys(packetHistogramPresets) as PacketHistogramPreset[]).map(
+                        (preset) => (
+                            <Button
+                                key={preset}
+                                className="ks-traffic-filter-toggle"
+                                aria-pressed={preset === histogramState.preset}
+                                onClick={() => histogramState.setPreset(preset)}
+                            >
+                                {packetHistogramPresets[preset]}
+                            </Button>
+                        ),
+                    )}
+                </div>
+            )}
+            <TimeHistogram
+                buckets={buckets}
+                series={series}
+                measure={
+                    histogramState ? "Receptions over time" : "All sample receptions over time"
+                }
+                unit="receptions"
+                timeZone={timeZone}
+                timeZoneLabel={timeZoneLabel}
+                floatingInspection
+                sampledAt={histogramState?.sampledAt}
+                emptyContent={
+                    histogramState &&
+                    (histogramState.loading
+                        ? "Loading histogram…"
+                        : histogramState.failed
+                          ? null
+                          : undefined)
+                }
+                draftRange={
+                    editorOpen && (edits.from !== undefined || edits.to !== undefined)
+                        ? validation.range
+                        : null
+                }
+                appliedRange={range}
+                onRangeZoom={commitRange}
+                renderRangeSummary={(selection) => <RangeSummary range={selection} />}
+                rangeFocusFallback={() => editTrigger.current ?? filtersToggle.current}
+            />
+            {histogramState?.failed && (
+                <div className="packets-histogram-error">
+                    <span role="status">Histogram could not be loaded.</span>
+                    <Button
+                        className="ks-traffic-filter-toggle"
+                        disabled={!histogramState.canRetry}
+                        onClick={histogramState.retry}
+                    >
+                        Retry histogram
+                    </Button>
+                </div>
+            )}
+        </>
     );
 
     const reopenAction = receptionId && (
@@ -1597,6 +1655,7 @@ export function PacketTrafficWorkspace({
                     visible={histogramVisible}
                     onVisibilityChange={setHistogramVisible}
                     histogram={histogram}
+                    showBrushHint={!histogramState}
                     detailsAction={reopenAction}
                 >
                     {filterToggle}

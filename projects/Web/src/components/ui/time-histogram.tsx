@@ -24,8 +24,6 @@ export type HistogramRange = { from: string; to: string };
 export type HistogramBucket = HistogramRange & { counts: Readonly<Record<string, number>> };
 export type HistogramSeries = { key: string; label: string; color: string };
 
-type BucketSpan = [first: number, last: number];
-
 const countsFormat = new Intl.NumberFormat();
 
 export function TimeHistogram({
@@ -41,6 +39,8 @@ export function TimeHistogram({
     renderRangeSummary,
     rangeFocusFallback,
     floatingInspection = false,
+    sampledAt,
+    emptyContent = "No activity buckets for this period.",
 }: {
     buckets: readonly HistogramBucket[];
     series: readonly HistogramSeries[];
@@ -54,12 +54,14 @@ export function TimeHistogram({
     renderRangeSummary: (range: HistogramRange) => ReactNode;
     rangeFocusFallback: () => HTMLElement | null;
     floatingInspection?: boolean;
+    sampledAt?: string;
+    emptyContent?: ReactNode;
 }) {
     const heading = useId();
     const plotRef = useRef<HTMLDivElement>(null);
     const stopDrag = useRef<(() => void) | null>(null);
     const [hovered, setHovered] = useState<number | null>(null);
-    const [brush, setBrush] = useState<BucketSpan | null>(null);
+    const [brush, setBrush] = useState<HistogramRange | null>(null);
     const [selection, setSelection] = useState<HistogramRange | null>(null);
     const [confirmation] = useState(() => createPopoverController());
     const returnFocus = useRef<HTMLElement | null>(null);
@@ -75,7 +77,7 @@ export function TimeHistogram({
 
     const rangeFor = (first: number, last: number): HistogramRange => ({
         from: buckets[first]!.from,
-        to: buckets[last]!.to,
+        to: last === buckets.length - 1 && sampledAt ? sampledAt : buckets[last]!.to,
     });
 
     const beginBrush = (event: PointerEvent<HTMLDivElement>) => {
@@ -91,14 +93,14 @@ export function TimeHistogram({
         const start = pointerBucket(plot, event.clientX, buckets.length);
         stopDrag.current?.();
         setHovered(null);
-        setBrush([start, start]);
+        setBrush(rangeFor(start, start));
         let end = start;
         stopDrag.current = bindDrag(plot, event.nativeEvent, {
             threshold: dragThreshold,
             cancelOnEscape: true,
             onMove: ({ x }) => {
                 end = pointerBucket(plot, x, buckets.length);
-                setBrush([Math.min(start, end), Math.max(start, end)]);
+                setBrush(rangeFor(Math.min(start, end), Math.max(start, end)));
             },
             onEnd: (_event, canceled) => {
                 stopDrag.current = null;
@@ -107,6 +109,8 @@ export function TimeHistogram({
                 if (canceled) return;
                 const first = Math.min(start, end);
                 const last = Math.max(start, end);
+                const range = rangeFor(first, last);
+                if (range.from === range.to) return;
                 const active = plot.ownerDocument.activeElement;
                 if (!active?.closest(".time-histogram-confirm")) {
                     returnFocus.current =
@@ -114,7 +118,7 @@ export function TimeHistogram({
                             ? active
                             : null;
                 }
-                setSelection(rangeFor(first, last));
+                setSelection(range);
                 void confirmation.open({
                     anchor: {
                         getBoundingClientRect() {
@@ -133,32 +137,23 @@ export function TimeHistogram({
         });
     };
 
-    if (buckets.length === 0) {
-        return (
-            <figure className="time-histogram" aria-labelledby={heading}>
-                <figcaption id={heading}>
-                    {measure}{" "}
-                    <span>
-                        · {unit} · {timeZoneLabel}
-                    </span>
-                </figcaption>
-                <p className="time-histogram-empty">No activity buckets for this period.</p>
-            </figure>
-        );
-    }
-
-    const domainEnd = Date.parse(buckets.at(-1)!.to);
-    const tickPositions = [
-        ...new Set(
-            [0, 0.25, 0.5, 0.75, 1].map((fraction) => Math.floor(buckets.length * fraction)),
-        ),
-    ];
+    const domainEnd = Date.parse(buckets.at(-1)?.to ?? "");
+    const tickPositions =
+        buckets.length === 0
+            ? []
+            : [
+                  ...new Set(
+                      [0, 0.25, 0.5, 0.75, 1].map((fraction) =>
+                          Math.floor(buckets.length * fraction),
+                      ),
+                  ),
+              ];
     const totals = buckets.map(({ counts }) =>
         series.reduce((sum, { key }) => sum + (counts[key] ?? 0), 0),
     );
     const peak = totals.reduce((max, total) => Math.max(max, total), 1);
     const hover = hovered !== null && !brush && !selection ? buckets[hovered] : undefined;
-    const preview = brush ? rangeFor(...brush) : (selection ?? draftRange);
+    const preview = brush ?? selection ?? draftRange;
     const range = preview ?? appliedRange;
     const left = range ? bucketPosition(buckets, Date.parse(range.from)) : 0;
     const right = range ? bucketPosition(buckets, Date.parse(range.to)) : 0;
@@ -171,7 +166,7 @@ export function TimeHistogram({
                     · {unit} · {timeZoneLabel}
                 </span>
             </figcaption>
-            <div className="time-histogram-chart">
+            <div className="time-histogram-chart" hidden={buckets.length === 0}>
                 <div
                     className="time-histogram-plot"
                     ref={plotRef}
@@ -247,6 +242,11 @@ export function TimeHistogram({
                     </div>
                 )}
             </div>
+            {buckets.length === 0 && emptyContent && (
+                <p className="time-histogram-empty" role="status">
+                    {emptyContent}
+                </p>
+            )}
             {floatingInspection && (
                 <Tooltip
                     open={!!hover}

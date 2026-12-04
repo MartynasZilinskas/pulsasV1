@@ -252,7 +252,7 @@ public class ReceptionReadManager(IDbContextFactory<TrackingDbContext> dbFactory
         ReceptionFilter filter,
         Instant from,
         Instant to,
-        int intervalSeconds,
+        long intervalSeconds,
         CancellationToken cancellationToken
     )
     {

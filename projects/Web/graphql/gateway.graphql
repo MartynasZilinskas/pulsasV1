@@ -63,6 +63,8 @@ type Query {
   meshPacketReceptionHistogram(
     filter: MeshPacketReceptionFilterInput
     refreshCursor: Cursor
+    "Packets window. Omit for legacy reception browser behavior."
+    window: MeshPacketReceptionHistogramWindow
   ): MeshPacketReceptionHistogram! @cost(weight: "10")
   "Shared encoded payloads with retained receptions, newest first arrival first. First defaults to 20 (range 1–100); after is scoped to this feed."
   meshPacketPayloads(first: Int, after: Cursor): MeshPacketPayloadConnection!
@@ -492,11 +494,15 @@ type MeshPacketReceptionEdge {
 type MeshPacketReceptionHistogram {
   from: Instant!
   to: Instant!
-  intervalSeconds: Int!
+  bucketWidthSeconds: Long!
   isSnapshot: Boolean!
   nextRefreshCursor: Cursor
   buckets: [MeshPacketReceptionHistogramBucket!]!
     @listSize(assumedSize: 120, requireOneSlicingArgument: false)
+  "Bucket width for legacy clients. Use bucketWidthSeconds for very large historical ranges."
+  intervalSeconds: Int!
+  "Server sample time for rolling Packets windows; null for historical and legacy reads."
+  sampledAt: Instant
 }
 
 type MeshPacketReceptionHistogramBucket {
@@ -819,6 +825,13 @@ enum MeshPacketPathPrefixWidth {
   TWO_BYTES
   THREE_BYTES
   RESERVED
+}
+
+enum MeshPacketReceptionHistogramWindow {
+  ROLLING_DAY
+  ROLLING_WEEK
+  ROLLING_MONTH
+  HISTORICAL
 }
 
 enum MeshPacketType {

@@ -91,7 +91,19 @@ public partial class PathAssessmentIntegrationTests
             .Select(row => row.ObserverId)
             .SingleAsync(token);
 
-        await using var gateway = BuildTrafficGateway(database, new TrafficReadInterceptor());
+        var assertAggregate = false;
+        var reads = new TrafficReadInterceptor(command =>
+        {
+            if (!assertAggregate)
+            {
+                return;
+            }
+            Assert.Contains("date_bin(", command.CommandText, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("GROUP BY", command.CommandText, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("count(*)", command.CommandText, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("LEFT JOIN", command.CommandText, StringComparison.OrdinalIgnoreCase);
+        });
+        await using var gateway = BuildTrafficGateway(database, reads);
         gateway.Urls.Add("http://127.0.0.1:0");
         await gateway.StartAsync(token);
         using var client = new HttpClient(new HttpClientHandler { UseProxy = false })
@@ -141,6 +153,36 @@ public partial class PathAssessmentIntegrationTests
         Assert.Equal(2, tail.GetArrayLength());
         AssertHistogramBucket(tail[0], second, third, [("ADVERT", 1)]);
         AssertHistogramBucket(tail[1], third, to, [("ADVERT", 1)]);
+
+        // The opt-in historical mode keeps ranges that cross the legacy lookback and
+        // still reads the same nullable packet-type groups in one provider command.
+        var broadFrom = Instant.FromDateTimeOffset(from.AddDays(-60));
+        var broadTo = Instant.FromDateTimeOffset(to.AddTicks(1));
+        var before = reads.Count;
+        assertAggregate = true;
+        var broad = await ReadHistogramAsync(
+            new
+            {
+                observerIds,
+                regionCodes,
+                arrivedFrom = InstantPattern.ExtendedIso.Format(broadFrom),
+                arrivedTo = InstantPattern.ExtendedIso.Format(broadTo),
+            },
+            window: "HISTORICAL"
+        );
+        Assert.Equal(before + 1, reads.Count);
+        Assert.Equal(broadFrom.ToDateTimeOffset(), broad.GetProperty("from").GetDateTimeOffset());
+        Assert.Equal(broadTo.ToDateTimeOffset(), broad.GetProperty("to").GetDateTimeOffset());
+        Assert.Equal(JsonValueKind.Null, broad.GetProperty("nextRefreshCursor").ValueKind);
+        Assert.InRange(broad.GetProperty("buckets").GetArrayLength(), 1, 120);
+        var broadCounts = broad
+            .GetProperty("buckets")
+            .EnumerateArray()
+            .SelectMany(bucket => bucket.GetProperty("packetTypes").EnumerateArray())
+            .ToLookup(row => row.GetProperty("packetType").GetString());
+        Assert.Equal(1, broadCounts[null].Sum(row => row.GetProperty("count").GetInt64()));
+        Assert.Equal(1, broadCounts["RESERVED12"].Sum(row => row.GetProperty("count").GetInt64()));
+        Assert.Equal(5, broadCounts["ADVERT"].Sum(row => row.GetProperty("count").GetInt64()));
 
         async Task<JsonElement> ReadAndCompareAsync(
             string[] packetTypes,
@@ -201,11 +243,15 @@ public partial class PathAssessmentIntegrationTests
             return snapshot;
         }
 
-        async Task<JsonElement> ReadHistogramAsync(object? filter, string? refreshCursor = null)
+        async Task<JsonElement> ReadHistogramAsync(
+            object? filter,
+            string? refreshCursor = null,
+            string? window = null
+        )
         {
             const string query = """
-                query ($filter: MeshPacketReceptionFilterInput, $refreshCursor: Cursor) {
-                  meshPacketReceptionHistogram(filter: $filter, refreshCursor: $refreshCursor) {
+                query ($filter: MeshPacketReceptionFilterInput, $refreshCursor: Cursor, $window: MeshPacketReceptionHistogramWindow) {
+                  meshPacketReceptionHistogram(filter: $filter, refreshCursor: $refreshCursor, window: $window) {
                     from to intervalSeconds isSnapshot nextRefreshCursor
                     buckets { from to count packetTypes { packetType count } }
                   }
@@ -214,7 +260,12 @@ public partial class PathAssessmentIntegrationTests
             var result = await PostGraphqlQueryAsync(
                 client,
                 query,
-                new { filter, refreshCursor },
+                new
+                {
+                    filter,
+                    refreshCursor,
+                    window,
+                },
                 token
             );
             return Field(result, "meshPacketReceptionHistogram");
