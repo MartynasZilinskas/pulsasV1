@@ -329,6 +329,9 @@
     }
 }
 @media (width >= 64rem) {
+    .packets-page .packet-reception-table-scroll {
+        container: packet-list / inline-size;
+    }
     .packets-page .packet-reception-table {
         min-inline-size: 34rem;
     }
@@ -343,6 +346,22 @@
     }
     .packets-page .packet-col-region {
         inline-size: 4rem;
+    }
+}
+@container packet-list (width < 38rem) {
+    .packets-page .packet-col-route {
+        /* Reserve room for the full role label without widening the split table. */
+        inline-size: clamp(7.5rem, 100cqi - 26.5rem, 9.5rem);
+    }
+    .packets-page .packet-reception-table .packet-advert-summary {
+        flex-direction: column;
+        gap: 0;
+    }
+    .packets-page .packet-reception-table .packet-advert-summary .ks-role-badge > .ks-glyph {
+        display: none;
+    }
+    .packets-page .packet-reception-table .packet-advert-name {
+        max-inline-size: 100%;
     }
 }
 .packets-results-count {

@@ -133,7 +133,7 @@ test("Map table transport and type badges remain separate from reception activat
         assert.ok(await row.evaluate((node) => node === document.activeElement));
 
         const newest = table.locator(`[data-reception-id="${mapReceptions[1].id}"]`);
-        await newest.getByText("Path trace", { exact: true }).dblclick();
+        await newest.getByText("Tag 1", { exact: true }).dblclick();
         assert.ok(
             await page.evaluate(() => getSelection()?.toString()),
             "The interactive table keeps summary text selectable",
@@ -148,6 +148,8 @@ test("Map table touch tooltips stay inside the viewport and do not open receptio
             const compact = width === 320;
             const row = table.locator(`[data-reception-id="${mapReceptions[0].id}"]`);
             const type = row.getByRole("button", { name: "Text", exact: true });
+            const summary = row.getByText("Source aa · Destination bb", { exact: true });
+            assert.equal(await summary.getAttribute("title"), "Source aa · Destination bb");
             const tooltip = page.getByRole("tooltip");
             const checkBounds = async () => {
                 const bounds = await tooltip.boundingBox();

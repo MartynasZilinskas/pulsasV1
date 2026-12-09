@@ -1,0 +1,16 @@
+.packet-advert-summary {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 0.125rem 0.375rem;
+    max-inline-size: 100%;
+}
+.packet-advert-summary .ks-role-badge {
+    border: 0;
+    border-radius: 0.1875rem;
+    padding: 0.0625rem 0.25rem;
+}
+.packet-advert-name {
+    min-inline-size: 0;
+    overflow-wrap: anywhere;
+}

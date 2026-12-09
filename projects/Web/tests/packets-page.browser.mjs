@@ -1272,7 +1272,7 @@ test("mobile cards show packet search matches and can browse older receptions", 
     );
 });
 
-test("mobile reception cards show the same transport and region as the desktop table", async () => {
+test("mobile reception cards describe the same summary and transport and show the same region as the desktop table", async () => {
     await withPackets({}, async (page) => {
         const scoped = rows(page)
             .filter({ has: page.getByText("#baltics", { exact: true }) })
@@ -1280,12 +1280,17 @@ test("mobile reception cards show the same transport and region as the desktop t
         const id = await scoped.getAttribute("data-reception-id");
         const cells = scoped.getByRole("cell");
         const transport = await cells.nth(2).innerText();
+        const summary = await cells.nth(3).innerText();
         const region = await cells.nth(4).innerText();
         await page.setViewportSize({ width: 390, height: 844 });
         const card = page
             .getByRole("button", { name: /^View reception details for / })
             .and(page.locator(`[data-reception-id="${id}"]`));
         await card.waitFor({ timeout: 4000 });
+        assert.ok(summary);
+        assert.equal(await card.locator(".packet-reception-card-summary").innerText(), summary);
+        const summaryId = await card.locator(".packet-reception-card-summary").getAttribute("id");
+        assert.ok((await card.getAttribute("aria-describedby")).split(" ").includes(summaryId));
         assert.ok(
             (await card.innerText())
                 .replace(/\s+/g, " ")
@@ -1299,6 +1304,15 @@ test("mobile reception cards show the same transport and region as the desktop t
             0,
             "The card is one action",
         );
+        const advert = page
+            .getByRole("button", { name: /^View reception details for / })
+            .filter({
+                has: page.getByText("Hilltop", { exact: true }),
+            })
+            .first();
+        assert.equal(await advert.locator(".ks-role-badge").textContent(), "Repeater");
+        await advert.press("Enter");
+        await detailDrawer(page).getByText("Hilltop", { exact: true }).waitFor();
     });
 });
 
@@ -1954,7 +1968,7 @@ test("reception facts are compact and overview Back fits in the title bar throug
                 if (fontSize === 16) {
                     const first = await summary.getByText("Code", { exact: true }).boundingBox();
                     const end = await summary
-                        .getByText("#baltics · group message", { exact: true })
+                        .getByText("Group text · channel hash 2c", { exact: true })
                         .boundingBox();
                     const scope = await summary.getByText("Scope", { exact: true }).boundingBox();
                     const arrival = await summary
@@ -2226,7 +2240,7 @@ test("the inline packet inspector updates in place and retains an excluded exact
             }),
             "The code is static text, not an interactive control",
         );
-        const summary = first.getByText("Path trace · signal samples reported", { exact: true });
+        const summary = first.getByText("Tag 4294967295", { exact: true });
         const text = await summary.evaluate((node) => {
             const range = document.createRange();
             range.selectNodeContents(node);
@@ -2249,11 +2263,7 @@ test("the inline packet inspector updates in place and retains an excluded exact
         await code.click();
         await details.waitFor();
         assert.ok(await first.evaluate((node) => node === document.activeElement));
-        assert.ok(
-            await details
-                .getByText("Path trace · signal samples reported", { exact: true })
-                .isVisible(),
-        );
+        assert.ok(await details.getByText("Tag 4294967295", { exact: true }).isVisible());
         assert.match(await details.locator("time").innerText(), /15:59:49/);
         const original = await details.elementHandle();
 

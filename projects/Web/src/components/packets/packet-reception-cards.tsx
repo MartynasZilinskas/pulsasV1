@@ -9,6 +9,7 @@ import {
     type RefObject,
 } from "react";
 import { createTimestampFormatter } from "../ui/timestamp-format";
+import { PacketSummaryContent } from "./packet-summary";
 import {
     PacketFeedStatusContent,
     packetFeedStatus,
@@ -349,7 +350,9 @@ function ReceptionCard({
             aria-current={selected || undefined}
             aria-haspopup="dialog"
             aria-label={`View reception details for ${row.code}, ${row.region}, ${arrivalLabel}`}
-            aria-describedby={`${type} ${summary} ${transport}`}
+            aria-describedby={
+                row.summary ? `${type} ${summary} ${transport}` : `${type} ${transport}`
+            }
             onClick={(event) => {
                 // Mobile Safari does not focus buttons on tap, but the Drawer needs the opener.
                 event.currentTarget.focus({ preventScroll: true });
@@ -366,7 +369,7 @@ function ReceptionCard({
                 </time>
             </span>
             <span className="packet-reception-card-summary" id={summary}>
-                {row.summary}
+                <PacketSummaryContent summary={row.summary} />
             </span>
             <span className="packet-reception-card-metadata">
                 <span id={transport}>

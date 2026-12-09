@@ -1,3 +1,4 @@
+import type { PacketSummary } from "../../components/packets/packet-summary";
 import type { PacketTableRow, PacketTableStatusRow } from "../../components/packets/packet-table";
 import type { PacketTypeCode } from "../../components/packets/packet-type-badge";
 import { packetTypeAppearance } from "../../components/packets/packet-type-palette";
@@ -12,33 +13,33 @@ const packetExamples = [
     {
         key: "0x04",
         label: "Advert",
-        summary: "Hilltop repeater · node announcement",
+        summary: { role: "REPEATER", name: "Hilltop" },
     },
     {
         key: "0x02",
         label: "Text",
-        summary: "Direct message · encrypted contents unavailable",
+        summary: "Source aa · Destination bb",
     },
-    { key: "0x05", label: "Group text", summary: "#baltics · group message" },
+    { key: "0x05", label: "Group text", summary: "Group text · channel hash 2c" },
     {
         key: "0x03",
         label: "Ack",
-        summary: "Acknowledgement for a received packet",
+        summary: "Checksum 01234567",
     },
     {
         key: "0x09",
         label: "Trace",
-        summary: "Path trace · signal samples reported",
+        summary: "Tag 4294967295",
     },
     {
         key: "unavailable",
         label: "Unavailable",
-        summary: "Payload type could not be decoded",
+        summary: "No decoded packet is available for this reception.",
     },
 ] as const satisfies readonly {
     key: PacketTypeCode | "unavailable";
     label: string;
-    summary: string;
+    summary: PacketSummary;
 }[];
 
 const routes: readonly RouteKind[] = ["direct", "flood", "transportDirect", "transportFlood"];

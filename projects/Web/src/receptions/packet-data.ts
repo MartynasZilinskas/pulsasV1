@@ -1,4 +1,5 @@
 import { GraphQLClient } from "graphql-request";
+import type { PacketSummary } from "../components/packets/packet-summary";
 import type { PacketTableRow } from "../components/packets/packet-table";
 import type { PacketTypeCode } from "../components/packets/packet-type-badge";
 import type { RouteKind } from "../components/packets/route-badge";
@@ -8,8 +9,8 @@ import {
     type MeshPacketReceptionFilterInput,
     type MeshPacketSearchInput,
     type MeshPacketType,
-    type PacketFilterOptionsQuery,
     type LiveReceptionFragment,
+    type PacketFilterOptionsQuery,
     type RouteType,
 } from "../generated/graphql.ts";
 
@@ -73,24 +74,91 @@ export function matchesArrivalRange(arrivedAt: string, from: string, to: string)
     return at >= sortable(from) && at < sortable(to);
 }
 
+function packetTypeCode(type: number): PacketTypeCode | undefined {
+    const code = `0x${type.toString(16).padStart(2, "0").toUpperCase()}`;
+    return Object.hasOwn(packetTypes, code) ? (code as PacketTypeCode) : undefined;
+}
+
+const controlLabels = {
+    DISCOVERY_REQUEST: "Discovery request",
+    DISCOVERY_RESPONSE: "Discovery response",
+    UNKNOWN: "Unknown subtype",
+} as const;
+
+function tagLabel(tag: unknown): string {
+    return typeof tag === "number" || typeof tag === "string" ? `Tag ${tag}` : "";
+}
+
+function packetSummary(packet: LiveReceptionFragment["packet"]): PacketSummary {
+    if (packet.__typename === "MeshPacketDecodeError") return packet.message;
+    const { payload } = packet;
+    switch (payload?.__typename) {
+        case "AdvertPayload": {
+            const role = payload.role;
+            return {
+                role:
+                    role === "CLIENT" ||
+                    role === "REPEATER" ||
+                    role === "ROOM_SERVER" ||
+                    role === "SENSOR"
+                        ? role
+                        : "NONE",
+                name: payload.name?.trim() || undefined,
+            };
+        }
+        case "GroupTextPayload":
+            return payload.channelHash
+                ? `Group text · channel hash ${payload.channelHash}`
+                : "Group text";
+        case "RequestPayload":
+        case "ResponsePayload":
+        case "TextPayload":
+        case "PathPayload":
+            return [
+                payload.sourceHash && `Source ${payload.sourceHash}`,
+                payload.destinationHash && `Destination ${payload.destinationHash}`,
+            ]
+                .filter(Boolean)
+                .join(" · ");
+        case "AckPayload":
+            return payload.checksumHex ? `Checksum ${payload.checksumHex}` : "";
+        case "TracePayload":
+            return tagLabel(payload.tag);
+        case "GroupDataPayload":
+            return payload.channelHash ? `Channel hash ${payload.channelHash}` : "";
+        case "AnonymousRequestPayload":
+            return payload.destinationHash ? `Destination ${payload.destinationHash}` : "";
+        case "MultipartPayload": {
+            const inner =
+                payload.payloadType === null ? undefined : packetTypeCode(payload.payloadType);
+            return [
+                inner && `Inner: ${packetTypes[inner][1]}`,
+                payload.remaining === null ? "" : `${payload.remaining} remaining`,
+            ]
+                .filter(Boolean)
+                .join(" · ");
+        }
+        case "ControlPayload":
+            return [
+                payload.subtype && controlLabels[payload.subtype],
+                tagLabel(payload.discovery?.tag),
+            ]
+                .filter(Boolean)
+                .join(" · ");
+        case "Reserved12Payload":
+        case "Reserved13Payload":
+        case "Reserved14Payload":
+        case "RawCustomPayload":
+            return "";
+        default:
+            return "Payload details unavailable";
+    }
+}
+
 export function receptionRow(node: LiveReceptionFragment): PacketReception {
     const packet = node.packet.__typename === "MeshPacket" ? node.packet : undefined;
     const payload = packet?.payload;
-    const typeCode = payload && `0x${payload.type.toString(16).padStart(2, "0").toUpperCase()}`;
-    const packetType =
-        typeCode && Object.hasOwn(packetTypes, typeCode) ? (typeCode as PacketTypeCode) : undefined;
-    let summary = "Payload details unavailable";
-    if (node.packet.__typename === "MeshPacketDecodeError") summary = node.packet.message;
-    else if (packetType) {
-        summary = packetTypes[packetType][1];
-        if (payload && "name" in payload && payload.name)
-            summary = `${payload.name} · node announcement`;
-        if (payload && "channelHash" in payload && payload.channelHash)
-            summary = `${summary} · channel hash ${payload.channelHash}`;
-        if (packetType === "0x02") summary = "Text message · encrypted contents unavailable";
-        if (packetType === "0x03") summary = "Acknowledgement for a received packet";
-        if (packetType === "0x09") summary = "Path trace";
-    }
+    const packetType = payload ? packetTypeCode(payload.type) : undefined;
 
     return {
         id: node.id,
@@ -104,7 +172,7 @@ export function receptionRow(node: LiveReceptionFragment): PacketReception {
         scope: packet?.scopeName ?? undefined,
         unresolvedScopeCode: packet?.unresolvedScopeCode ?? undefined,
         scopeUnavailable: !packet,
-        summary,
+        summary: packetSummary(node.packet),
     };
 }
 

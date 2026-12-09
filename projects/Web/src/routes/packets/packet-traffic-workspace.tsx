@@ -53,6 +53,7 @@ import {
     type Ref,
 } from "react";
 import { flushSync } from "react-dom";
+import { PacketSummaryContent } from "../../components/packets/packet-summary";
 import type { PacketTableRow } from "../../components/packets/packet-table";
 import { PacketTypeBadge, type PacketTypeCode } from "../../components/packets/packet-type-badge";
 import { RouteBadge } from "../../components/packets/route-badge";
@@ -530,10 +531,14 @@ function ReceptionFacts({ row }: { row: PacketTableRow }) {
                     </time>
                 </dd>
             </div>
-            <div className="ks-reception-summary ks-reception-fact-wide">
-                <dt>Summary</dt>
-                <dd>{row.summary}</dd>
-            </div>
+            {row.summary && (
+                <div className="ks-reception-summary ks-reception-fact-wide">
+                    <dt>Summary</dt>
+                    <dd>
+                        <PacketSummaryContent summary={row.summary} />
+                    </dd>
+                </div>
+            )}
         </dl>
     );
 }

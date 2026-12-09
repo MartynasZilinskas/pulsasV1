@@ -147,6 +147,7 @@ public class LocalBrokerTests
             var online = new HashSet<string>();
             var offline = new HashSet<string>();
             var chatReports = 0;
+            var selfReports = new HashSet<string>();
             for (
                 var i = 0;
                 i < completed.PublishedPacketReports + completed.PublishedStatusReports;
@@ -195,7 +196,10 @@ public class LocalBrokerTests
                 );
                 Assert.True(AdvertCodec.Verify(advert));
                 var signer = Convert.ToHexStringLower(advert.PublicKey.AsSpan());
-                Assert.NotEqual(observer, signer);
+                if (observer == signer)
+                {
+                    selfReports.Add(signer);
+                }
                 signers.Add(signer);
             }
             Assert.Equal(5, signers.Count);
@@ -205,6 +209,7 @@ public class LocalBrokerTests
             Assert.Equal(3, online.Count);
             Assert.True(online.SetEquals(offline));
             Assert.True(online.SetEquals(reporters));
+            Assert.Equal(Assert.Single(signers.Intersect(reporters)), Assert.Single(selfReports));
 
             var restart = await Command("start");
             Assert.NotEqual(completed.RunId, restart.RunId);

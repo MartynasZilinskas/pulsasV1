@@ -143,8 +143,8 @@ public class TrafficGeneratorManager(
                     "TrafficGenerator pacing must allow five repeater introductions and five chat turns with 1–2 second jitter."
                 );
             }
-            observers = ObserverReports.CreateObservers(config.ObserverCount, cancellationToken);
             using var fixture = new KaunasFixture();
+            observers = fixture.CreateObservers(config.ObserverCount, cancellationToken);
             if (!client.IsConnected)
             {
                 await ConnectAsync(cancellationToken);

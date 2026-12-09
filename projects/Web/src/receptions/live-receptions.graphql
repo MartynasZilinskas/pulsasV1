@@ -16,12 +16,58 @@ fragment LiveReception on MeshPacketReception {
             scopeName
             unresolvedScopeCode
             payload {
+                __typename
                 type
                 ... on AdvertPayload {
                     name
+                    role
                 }
                 ... on GroupTextPayload {
                     channelHash
+                }
+                ... on RequestPayload {
+                    sourceHash
+                    destinationHash
+                }
+                ... on ResponsePayload {
+                    sourceHash
+                    destinationHash
+                }
+                ... on TextPayload {
+                    sourceHash
+                    destinationHash
+                }
+                ... on PathPayload {
+                    sourceHash
+                    destinationHash
+                }
+                ... on AckPayload {
+                    checksumHex
+                }
+                ... on TracePayload {
+                    tag
+                }
+                ... on GroupDataPayload {
+                    channelHash
+                }
+                ... on AnonymousRequestPayload {
+                    destinationHash
+                }
+                ... on MultipartPayload {
+                    payloadType
+                    remaining
+                }
+                ... on ControlPayload {
+                    subtype
+                    discovery {
+                        __typename
+                        ... on ControlDiscoveryRequest {
+                            tag
+                        }
+                        ... on ControlDiscoveryResponse {
+                            tag
+                        }
+                    }
                 }
             }
         }

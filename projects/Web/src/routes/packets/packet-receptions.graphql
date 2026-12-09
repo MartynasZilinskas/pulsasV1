@@ -88,21 +88,10 @@ query PacketReceptionOverview($id: ID!) {
                         prefix
                     }
                     payload {
-                        __typename
                         ... on AdvertPayload {
-                            name
-                            role
                             signatureStatus
                         }
-                        ... on TextPayload {
-                            sourceHash
-                            destinationHash
-                        }
-                        ... on AckPayload {
-                            checksumHex
-                        }
                         ... on TracePayload {
-                            tag
                             flags
                         }
                     }

@@ -1,6 +1,10 @@
 import type { Meta, StoryObj } from "@storybook/react-vite";
 import { expect, waitFor, within } from "storybook/test";
 import {
+    PacketSummaryContent,
+    type PacketSummary,
+} from "../../src/components/packets/packet-summary";
+import {
     PacketTypeBadge,
     type PacketTypeCode,
 } from "../../src/components/packets/packet-type-badge";
@@ -40,11 +44,11 @@ const routes = [
 ] as const satisfies readonly [RouteKind, string, string | undefined, string][];
 
 const samplePackets = [
-    { type: "0x04", summary: "Hilltop repeater · node announcement" },
-    { type: "0x02", summary: "A1 → B2 · encrypted contents unavailable" },
-    { type: "0x07", summary: "Sender prefix 6A → B2" },
-    { type: "0x0C", summary: "Reserved payload type" },
-] as const;
+    { type: "0x04", summary: { role: "REPEATER", name: "Hilltop" } },
+    { type: "0x02", summary: "Source a1 · Destination b2" },
+    { type: "0x07", summary: "Destination b2" },
+    { type: "0x0C", summary: "" },
+] as const satisfies readonly { type: PacketTypeCode; summary: PacketSummary }[];
 
 const presentations = [
     { id: "icons", label: "Icon + text", icons: true },
@@ -92,7 +96,9 @@ function BadgeGallery() {
                                             <td>
                                                 <PacketTypeBadge code={type} icons={icons} />
                                             </td>
-                                            <td>{summary}</td>
+                                            <td>
+                                                <PacketSummaryContent summary={summary} />
+                                            </td>
                                         </tr>
                                     ))}
                                 </tbody>
@@ -200,15 +206,20 @@ export const CompactLabels: Story = {
                         await expect(icon).toHaveAttribute("aria-hidden", "true");
                     } else await expect(icon).toBeNull();
                 }
-                const compactRows = within(
-                    panel.getByRole("table", { name: `${label} · sample packets` }),
-                ).getAllByRole("button");
+                const table = panel.getByRole("table", { name: `${label} · sample packets` });
+                const compactRows = within(table).getAllByRole("button");
                 await expect(compactRows.map((button) => button.textContent)).toEqual([
                     "Advert",
                     "Text",
                     "Anon req",
                     "Rsv 0xC",
                 ]);
+                await expect(
+                    [...table.querySelectorAll("tbody td:last-child")].map(
+                        (cell) => cell.textContent,
+                    ),
+                ).toEqual(["Repeater Hilltop", "Source a1 · Destination b2", "Destination b2", ""]);
+                await expect(table.querySelector(".ks-role-badge")).toHaveTextContent("Repeater");
             }
         });
         await step("Keep legacy route glyphs and provide readable passive labels", async () => {

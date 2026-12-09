@@ -19,6 +19,7 @@ public class KaunasFixture : IDisposable
     );
 
     private const int PrefixWidth = 3;
+    private const int Root = 0;
     private const int Hub = 1;
 
     // Pinned names and positions from /v1/repeaters. Only the four reciprocal
@@ -40,7 +41,7 @@ public class KaunasFixture : IDisposable
             new(NodeRole.Repeater, 54_926_418, 23_876_064, Name: "LT-KM Šilainiai EC")
         ),
     ];
-    private static readonly ImmutableArray<int> Leaves = [0, 2, 3, 4];
+    private static readonly ImmutableArray<int> Leaves = [Root, 2, 3, 4];
     private static readonly ImmutableArray<string> ClientNames =
     [
         "Ąžuolas",
@@ -85,6 +86,16 @@ public class KaunasFixture : IDisposable
             throw;
         }
     }
+
+    public ImmutableArray<ObserverIdentity> CreateObservers(
+        int count,
+        CancellationToken cancellationToken
+    ) =>
+        ObserverReports.CreateObservers(
+            count,
+            Convert.ToHexStringLower(keys[Root].PublicKey.AsSpan()),
+            cancellationToken
+        );
 
     public IEnumerable<ImmutableArray<string>> CreateRound(DateTimeOffset at, Random random)
     {

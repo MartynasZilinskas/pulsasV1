@@ -396,6 +396,127 @@ test("the Packets Age column fits yesterday with both side panels open", async (
     assert.ok(await list.locator(`[data-reception-id="${older.id}"] time`).getAttribute("title"));
 });
 
+test("Advert role labels fit without tinting the Summary cell at desktop split widths", async (t) => {
+    const roles = ["ROOM_SERVER", "REPEATER", "CLIENT"];
+    const samples = roles.map((role, index) => {
+        const row = reception(uuid(20 + index));
+        row.packet.payload.role = role;
+        row.packet.payload.name = ["Hilltop", "LongAdvertisedRepeaterName", null][index];
+        return row;
+    });
+    const { page } = await open(t, () => connection(samples));
+    await page.goto(url("packets"));
+    const list = page.locator("[data-packet-table-scroll]");
+    await list.locator(`[data-reception-id="${samples[0].id}"]`).press("Enter");
+    const left = page.getByRole("separator", { name: "Resize packet filters" });
+    const right = page.getByRole("separator", { name: "Resize reception details" });
+    await right.waitFor();
+    await left.press("End");
+    await right.press("Home");
+    await page.mouse.move(0, 0);
+    await page.evaluate(() => document.fonts.ready.then(() => true));
+
+    const snapshots = [];
+    for (const viewport of [1440, 1024]) {
+        await page.emulateMedia({ colorScheme: viewport === 1440 ? "light" : "dark" });
+        await page.setViewportSize({ width: viewport, height: 900 });
+        if (viewport === 1024) {
+            await page.waitForFunction(() => {
+                const list = document.querySelector("[data-packet-table-scroll]");
+                return Math.abs(list.getBoundingClientRect().width - 544) <= 1;
+            });
+        }
+        const measure = await list.evaluate((scroller) => {
+            const bounds = (el) => el.getBoundingClientRect();
+            return {
+                listWidth: bounds(scroller).width,
+                overflow: scroller.scrollWidth - scroller.clientWidth,
+                rows: [...scroller.querySelectorAll("tr[data-reception-id]")].map((row) => {
+                    const badge = row.querySelector(".ks-role-badge");
+                    const wrapper = row.querySelector(".packet-reception-summary");
+                    const name = row.querySelector(".packet-advert-name");
+                    const label = badge.querySelector(":scope > span");
+                    const text = document.createRange();
+                    text.selectNodeContents(label);
+                    const wrapperBox = bounds(wrapper);
+                    const badgeBox = bounds(badge);
+                    const textFits = [...text.getClientRects()].every(
+                        (rect) =>
+                            rect.left >= Math.max(wrapperBox.left, badgeBox.left) - 0.5 &&
+                            rect.right <= Math.min(wrapperBox.right, badgeBox.right) + 0.5 &&
+                            rect.top >= badgeBox.top - 0.5 &&
+                            rect.bottom <= badgeBox.bottom + 0.5,
+                    );
+                    const fill = (el) => getComputedStyle(el).backgroundColor;
+                    return {
+                        label: label.textContent,
+                        summaryWidth: wrapperBox.width,
+                        textWidth: text.getBoundingClientRect().width,
+                        textFits,
+                        glyphVisible:
+                            getComputedStyle(badge.querySelector("svg")).display !== "none",
+                        name: name?.textContent ?? null,
+                        nameWidth: name ? bounds(name).width : 0,
+                        title: wrapper.title,
+                        height: bounds(row).height,
+                        summaryFill: fill(badge.closest("td")),
+                        neighbourFill: fill(row.lastElementChild),
+                        badgeFill: fill(badge),
+                        badgeBorder: getComputedStyle(badge).borderTopWidth,
+                        typeFill: fill(row.querySelector(".packet-reception-type")),
+                    };
+                }),
+            };
+        });
+        snapshots.push({ viewport, ...measure });
+    }
+    const diagnostics = JSON.stringify(snapshots);
+    t.diagnostic(diagnostics);
+    for (const { viewport, rows, overflow } of snapshots) {
+        assert.deepEqual(
+            rows.map(({ label }) => label),
+            ["Room server", "Repeater", "Client"],
+        );
+        assert.equal(overflow, 0, diagnostics);
+        assert.ok(
+            rows.every(({ height }) => height === 40),
+            diagnostics,
+        );
+        assert.ok(
+            rows.every(({ textFits }) => textFits),
+            diagnostics,
+        );
+        assert.ok(
+            rows.every(({ glyphVisible }) => glyphVisible === (viewport === 1440)),
+            diagnostics,
+        );
+        assert.ok(
+            rows.every(({ badgeBorder }) => badgeBorder === "0px"),
+            diagnostics,
+        );
+        assert.deepEqual(
+            rows.map(({ name }) => name),
+            ["Hilltop", "LongAdvertisedRepeaterName", null],
+        );
+        assert.deepEqual(
+            rows.map(({ title }) => title),
+            ["Hilltop · Room server", "LongAdvertisedRepeaterName · Repeater", "Client"],
+        );
+        assert.ok(rows[0].nameWidth >= 30 && rows[1].nameWidth >= 60, diagnostics);
+        assert.ok(
+            rows.every(({ summaryFill, neighbourFill }) => summaryFill === neighbourFill),
+            diagnostics,
+        );
+        assert.ok(
+            rows.every(
+                ({ summaryFill, badgeFill, typeFill }) =>
+                    summaryFill !== badgeFill && summaryFill !== typeFill,
+            ),
+            diagnostics,
+        );
+    }
+});
+
 for (const mobile of [false, true]) {
     test(`anchored ${mobile ? "cards" : "table"} preload one newer page and retain the visible row and focus`, async (t) => {
         const ids = (start, length) => Array.from({ length }, (_, index) => uuid(start - index));
@@ -801,6 +922,7 @@ test(
         assert.equal(await page.getByText(/fixture/i).count(), 0);
 
         const live = reception(uuid(800));
+        live.packet.payload = { __typename: "TracePayload", type: 9, tag: 0 };
         const excluded = { ...reception(uuid(801)), region: { code: "VNO" } };
         for (const reception of [live, excluded])
             operation.socket.send(
@@ -813,7 +935,10 @@ test(
         await dock.evaluate((scroller) => {
             scroller.scrollTop = 0;
         });
-        await dock.locator(`[data-reception-id="${live.id}"]`).waitFor();
+        await dock
+            .locator(`[data-reception-id="${live.id}"]`)
+            .getByText("Tag 0", { exact: true })
+            .waitFor();
         await page.waitForFunction(async (id) => {
             const { liveReceptions } = await import("/src/receptions/live-receptions.ts");
             return liveReceptions.getState().receptions.some((row) => row.id === id);
@@ -822,6 +947,9 @@ test(
         assert.equal(await dock.getByRole("table").getAttribute("aria-rowcount"), "99");
 
         const first = dock.locator(`[data-reception-id="${pages[0][0].id}"]`);
+        const roleBadge = first.locator(".ks-role-badge");
+        assert.equal(await roleBadge.textContent(), "Repeater");
+        assert.equal(await roleBadge.locator(".ks-badge-modifiers").count(), 0);
         await first.click();
         await page.waitForURL((url) => url.searchParams.get("reception") === pages[0][0].id);
         await first.and(page.locator("[data-selected]")).waitFor();
@@ -860,10 +988,10 @@ test(
             otherHearing,
         );
         assert.deepEqual(new URL(page.url()).searchParams, selectedSearch);
-        await page
-            .getByRole("region", { name: "Reception details", exact: true })
-            .getByText("DEEP002", { exact: true })
-            .waitFor();
+        const inspector = page.getByRole("region", { name: "Reception details", exact: true });
+        await inspector.getByText("DEEP002", { exact: true }).waitFor();
+        assert.equal(await inspector.locator(".ks-role-badge").textContent(), "Repeater");
+        assert.equal(await inspector.locator(".packet-advert-name").textContent(), "Hilltop");
         assert.deepEqual(
             history()
                 .filter(({ aroundReceptionId }) => !aroundReceptionId)

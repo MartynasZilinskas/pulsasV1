@@ -16,6 +16,7 @@ import {
 import { flushSync } from "react-dom";
 import { LucideGlyph, type LucideGlyphName } from "../ui/lucide-glyph";
 import { createTimestampFormatter } from "../ui/timestamp-format";
+import { PacketSummaryContent, packetSummaryText, type PacketSummary } from "./packet-summary";
 import { PacketTypeBadge, type PacketTypeCode } from "./packet-type-badge";
 import { restorePrependScroll } from "./restore-prepend-scroll";
 import { RouteBadge, type RouteKind } from "./route-badge";
@@ -29,7 +30,7 @@ export type PacketTableRow = {
     scope?: string;
     unresolvedScopeCode?: string;
     scopeUnavailable?: boolean;
-    summary: string;
+    summary: PacketSummary;
     region: string;
     arrivedAt: string;
 };
@@ -916,10 +917,10 @@ function PacketTableEntry({
                 )}
                 <td>
                     <span
-                        className={`packet-reception-summary${compact || passiveCells ? "" : " packet-reception-copy"}`}
-                        title={row.summary}
+                        className={`packet-reception-summary${compact || passiveCells || !row.summary ? "" : " packet-reception-copy"}`}
+                        title={packetSummaryText(row.summary) || undefined}
                     >
-                        {row.summary}
+                        <PacketSummaryContent summary={row.summary} />
                     </span>
                 </td>
                 {!compact && (

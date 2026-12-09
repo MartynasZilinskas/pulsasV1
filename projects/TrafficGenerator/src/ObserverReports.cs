@@ -13,6 +13,12 @@ public static class ObserverReports
     public static ImmutableArray<ObserverIdentity> CreateObservers(
         int count,
         CancellationToken cancellationToken
+    ) => CreateObservers(count, null, cancellationToken);
+
+    internal static ImmutableArray<ObserverIdentity> CreateObservers(
+        int count,
+        string? firstObserverPublicKey,
+        CancellationToken cancellationToken
     ) =>
         [
             .. Enumerable
@@ -20,10 +26,15 @@ public static class ObserverReports
                 .Select(index =>
                 {
                     cancellationToken.ThrowIfCancellationRequested();
+                    var name = $"synthetic-observer-{index}";
+                    if (index == 1 && firstObserverPublicKey is not null)
+                    {
+                        return new ObserverIdentity(firstObserverPublicKey, name);
+                    }
                     using var key = AdvertSigningKey.Generate();
                     return new ObserverIdentity(
                         Convert.ToHexStringLower(key.PublicKey.AsSpan()),
-                        $"synthetic-observer-{index}"
+                        name
                     );
                 }),
         ];

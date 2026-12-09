@@ -180,12 +180,25 @@
     white-space: nowrap;
     text-overflow: ellipsis;
 }
+.packet-reception-table .packet-advert-summary {
+    flex-wrap: nowrap;
+    vertical-align: middle;
+}
+.packet-reception-table .packet-advert-summary .ks-role-badge {
+    flex-shrink: 0;
+    gap: 0.25rem;
+    padding: 0.0625rem 0.25rem;
+}
+.packet-reception-table .packet-advert-name {
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
 .packet-reception-table .packet-reception-type .ks-badge {
     border-color: transparent;
     background: transparent;
     padding-inline: 0;
 }
-.packet-reception-table td:has([data-tone="blue"]) {
+.packet-reception-table td:has(.ks-type-badge[data-tone="blue"]) {
     background: var(--ks-blue-fill);
 }
 .packet-reception-table td:has(.ks-type-badge[data-tone="green"]) {
@@ -197,7 +210,7 @@
 .packet-reception-table td:has(.ks-type-badge[data-tone="magenta"]) {
     background: var(--ks-packet-type-group-data-fill);
 }
-.packet-reception-table td:has([data-tone="violet"]) {
+.packet-reception-table td:has(.ks-type-badge[data-tone="violet"]) {
     background: var(--ks-violet-fill);
 }
 .packet-reception-table td:has(.ks-type-badge[data-tone="amber"]) {

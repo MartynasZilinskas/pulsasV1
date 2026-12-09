@@ -1,3 +1,5 @@
+using System.Text.Json;
+using Pulsas.MeshCore.Nodes;
 using Pulsas.MeshCore.Packets;
 using Pulsas.MeshCore.Payloads.Adverts;
 using Xunit;
@@ -6,6 +8,63 @@ namespace Pulsas.TrafficGenerator.Tests;
 
 public class KaunasFixtureTests
 {
+    [Theory]
+    [InlineData(1)]
+    [InlineData(3)]
+    public void One_repeater_is_also_a_reporting_observer(int observerCount)
+    {
+        using var fixture = new KaunasFixture();
+        var options = new TrafficGeneratorOptions { ObserverCount = observerCount };
+        var observers = fixture.CreateObservers(options.ObserverCount, CancellationToken.None);
+        var at = DateTimeOffset.FromUnixTimeSeconds(1_700_000_000);
+
+        var signers = new HashSet<string>();
+        var reporters = new HashSet<string>();
+        foreach (var scheduled in fixture.CreateRun(options, () => at, new Random(42)))
+        {
+            var observer = observers[scheduled.ObserverIndex];
+            using var report = JsonDocument.Parse(
+                ObserverReports.Packet(observer, scheduled.Raw, at)
+            );
+            var reporterKey = report.RootElement.GetProperty("origin_id").GetString()!;
+            reporters.Add(reporterKey);
+            Assert.True(
+                PacketCodec.TryDecode(
+                    Convert.FromHexString(report.RootElement.GetProperty("raw").GetString()!),
+                    out var packet
+                )
+            );
+            if (packet.PacketType != PacketType.Advert || packet.PathCount != 0)
+            {
+                continue;
+            }
+
+            var advert = AdvertCodec
+                .Decode(packet.Payload.AsSpan())
+                .Match(
+                    left: error => throw new InvalidOperationException(error.ToString()),
+                    right: value => value
+                );
+            Assert.True(AdvertCodec.Verify(advert));
+            Assert.True(AdvertAppDataCodec.TryDecode(advert.AppData.AsSpan(), out var claims));
+            var data = Assert.IsType<AdvertAppData>(claims);
+            Assert.Equal(NodeRole.Repeater, data.Role);
+            signers.Add(Convert.ToHexStringLower(advert.PublicKey.AsSpan()));
+            if (data.Name == "LT-KM ROOT ED")
+            {
+                var reportingKey = Convert.FromHexString(reporterKey);
+                Assert.Equal(32, reportingKey.Length);
+                Assert.Equal(advert.PublicKey.ToArray(), reportingKey);
+            }
+        }
+
+        Assert.Equal(5, signers.Count);
+        Assert.Equal(observerCount, reporters.Count);
+        var sharedKey = Assert.Single(signers.Intersect(reporters));
+        using var status = JsonDocument.Parse(ObserverReports.Status(observers[0], "online", at));
+        Assert.Equal(sharedKey, status.RootElement.GetProperty("origin_id").GetString());
+    }
+
     [Fact]
     public void Rounds_shuffle_five_signers_and_encode_independent_branches()
     {
