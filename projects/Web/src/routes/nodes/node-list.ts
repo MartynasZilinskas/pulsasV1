@@ -4,7 +4,7 @@ import { pathPrefixBytes } from "../../receptions/path-prefix";
 import { searchNodes } from "./node-search";
 
 export type NodeSort = {
-    column: "prefix" | "name" | "role" | "publicKey" | "sourceType" | "location";
+    column: "prefix" | "name" | "role" | "publicKey" | "regionCode" | "location";
     direction: "ascending" | "descending";
 };
 
@@ -68,8 +68,10 @@ export function listNodes(
             case "publicKey":
                 comparison = a.publicKey.localeCompare(b.publicKey);
                 break;
-            case "sourceType":
-                comparison = byText.compare(a.sourceType, b.sourceType);
+            case "regionCode":
+                if (!a.regionCode && b.regionCode) return 1;
+                if (a.regionCode && !b.regionCode) return -1;
+                comparison = byText.compare(a.regionCode ?? "", b.regionCode ?? "");
                 break;
         }
         return order * comparison || a.id.localeCompare(b.id);

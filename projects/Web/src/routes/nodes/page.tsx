@@ -32,10 +32,10 @@ function subscribeToLayout(notify: () => void) {
 
 const columns = [
     ["prefix", "Prefix"],
-    ["name", "Name"],
     ["role", "Type"],
+    ["name", "Name"],
     ["publicKey", "Public key"],
-    ["sourceType", "Source"],
+    ["regionCode", "Region"],
     ["location", "Location"],
 ] as const;
 
@@ -338,17 +338,17 @@ export default function NodesPage({
                                             name={name}
                                         />
                                     </td>
-                                    <td className="nodes-name" title={name}>
-                                        {name}
-                                    </td>
                                     <td className="nodes-role" data-tone={nodeRoles[role].tone}>
                                         <NodeRoleIcon role={role} />
                                         {nodeRoles[role].label}
                                     </td>
+                                    <td className="nodes-name" title={name}>
+                                        {name}
+                                    </td>
                                     <td>
                                         <PublicKey value={node.publicKey} />
                                     </td>
-                                    <td title={node.sourceType}>{node.sourceType}</td>
+                                    <td>{node.regionCode ?? "—"}</td>
                                     <td>
                                         <NodeLocation node={node} />
                                     </td>

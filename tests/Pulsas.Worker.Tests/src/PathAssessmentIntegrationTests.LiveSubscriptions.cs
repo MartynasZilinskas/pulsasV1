@@ -14,6 +14,8 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging.Abstractions;
+using NetTopologySuite.Geometries;
+using NetTopologySuite.IO;
 using NodaTime;
 using NodaTime.Text;
 using Npgsql;
@@ -28,6 +30,7 @@ using Pulsas.PacketProcessing.Core.Chat;
 using Pulsas.PacketProcessing.GraphQL;
 using Pulsas.Persistence;
 using Pulsas.Persistence.Chat;
+using Pulsas.Persistence.Regions;
 using Pulsas.Worker.ApiService.Configuration;
 using Xunit;
 
@@ -210,6 +213,22 @@ public partial class PathAssessmentIntegrationTests
         var token = timeout.Token;
         await using var database = await TestDatabase.CreateAsync(token);
         await SeedRegionAsync(database, token);
+        await using (var db = database.CreateDbContext())
+        {
+            db.Regions.Add(
+                new StoredRegion
+                {
+                    Id = Guid.NewGuid(),
+                    Code = "LOC",
+                    CountryCode = "LT",
+                    Shape = (MultiPolygon)
+                        new WKTReader().Read(
+                            "SRID=4326;MULTIPOLYGON(((24 53,26 53,26 55,24 55,24 53)))"
+                        ),
+                }
+            );
+            await db.SaveChangesAsync(token);
+        }
         await using var gateway = BuildLiveGateway(database);
         await using var replica = BuildLiveGateway(database);
         await StartLiveGatewayAsync(gateway, token);
@@ -220,7 +239,7 @@ public partial class PathAssessmentIntegrationTests
             socket,
             "nodes",
             """
-            subscription { meshNodeChanged { id name publicKey role advertPathPrefixWidth location { latitude longitude } } }
+            subscription { meshNodeChanged { id name publicKey role advertPathPrefixWidth regionCode location { latitude longitude } } }
             """,
             null,
             token
@@ -232,6 +251,7 @@ public partial class PathAssessmentIntegrationTests
         await AdvertiseAsync(advertiser, at, "first", 54000000, 25000000);
         var added = await ReadNodeAsync();
         Assert.Equal("ONE_BYTE", added.GetProperty("advertPathPrefixWidth").GetString());
+        Assert.Equal("LOC", added.GetProperty("regionCode").GetString());
         Assert.Equal(54, added.GetProperty("location").GetProperty("latitude").GetDouble());
         Assert.Equal(25, added.GetProperty("location").GetProperty("longitude").GetDouble());
         var id = added.GetProperty("id").GetGuid();
@@ -253,13 +273,14 @@ public partial class PathAssessmentIntegrationTests
         Assert.Equal(id, reset.GetProperty("id").GetGuid());
         Assert.Equal("moved", reset.GetProperty("name").GetString());
         Assert.Equal(JsonValueKind.Null, reset.GetProperty("location").ValueKind);
-        await AdvertiseAsync(another, at.AddSeconds(5), "second", null, null);
+        Assert.Equal(JsonValueKind.Null, reset.GetProperty("regionCode").ValueKind);
+        await AdvertiseAsync(another, at.AddSeconds(5), "second", 54000000, 25000000);
         var otherId = (await ReadNodeAsync()).GetProperty("id").GetGuid();
         using var http = LiveHttpClient(gateway);
         using var replicaHttp = LiveHttpClient(replica);
         const string page = """
             query ($after: Cursor) { meshNodes(first: 1, after: $after) {
-                edges { node { id name advertPathPrefixWidth } } pageInfo { endCursor hasNextPage }
+                edges { node { id name advertPathPrefixWidth regionCode } } pageInfo { endCursor hasNextPage }
             } }
             """;
         var found = new HashSet<Guid>();
@@ -278,6 +299,7 @@ public partial class PathAssessmentIntegrationTests
                 .GetProperty("node");
             var nodeId = node.GetProperty("id").GetGuid();
             Assert.True(found.Add(nodeId));
+            Assert.Equal(nodeId == id ? null : "LOC", node.GetProperty("regionCode").GetString());
             Assert.Equal(
                 nodeId == id ? "TWO_BYTES" : "ONE_BYTE",
                 node.GetProperty("advertPathPrefixWidth").GetString()

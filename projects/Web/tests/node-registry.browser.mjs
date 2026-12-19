@@ -59,12 +59,15 @@ test(
             advertPathPrefixWidth: null,
             role: null,
             sourceType: "ObservedAdvert",
+            regionCode: null,
             location: null,
         };
         const relay = {
             ...node,
             id: "984ae81a-ed3d-4c33-aa01-2f9e6142cbed",
             name: "Relay 10",
+            sourceType: "observed_advert",
+            regionCode: "VNO",
             publicKey: "ef123456".repeat(8),
             advertPathPrefixWidth: "ONE_BYTE",
             role: "REPEATER",
@@ -78,6 +81,8 @@ test(
             advertPathPrefixWidth: "THREE_BYTES",
             role: "SENSOR",
             sourceType: "MeshCoreMap",
+            regionCode: "KUN",
+            location: { latitude: 54.9, longitude: 23.9 },
         };
         const received = "2026-03-15T12:15:00Z";
         const receptionIds = Array.from(
@@ -111,7 +116,6 @@ test(
                 await pendingActivity?.promise;
                 if (quietRelays.some((item) => item.id === variables.id)) {
                     const meshNodeActivity = {
-                        regionCode: "VNO",
                         firstSeenAt: null,
                         lastReceivedAt: null,
                         lastAdvertAt: received,
@@ -123,7 +127,6 @@ test(
                 const meshNodeActivity =
                     variables.id === relay.id || variables.id === secondRelay.id
                         ? {
-                              regionCode: "VNO",
                               firstSeenAt: received,
                               lastReceivedAt: received,
                               lastAdvertAt: received,
@@ -260,7 +263,16 @@ test(
         const idleTint = await tint();
         await role.hover();
         assert.equal(await tint(), idleTint);
-        assert.equal(await table.getByRole("columnheader").first().innerText(), "Prefix");
+        assert.deepEqual(await table.getByRole("columnheader").allInnerTexts(), [
+            "Prefix",
+            "Type",
+            "Name",
+            "Public key",
+            "Region",
+            "Location",
+        ]);
+        assert.equal(await relayRow.getByRole("cell").nth(1).innerText(), "Repeater");
+        assert.equal(await relayRow.getByRole("cell").nth(2).innerText(), relay.name);
         assert.equal(await relayRow.getByRole("cell").first().innerText(), "ef");
         assert.equal(await rows.first().getByRole("cell").first().innerText(), "9876ab");
         assert.equal(await rows.last().getByRole("cell").first().innerText(), "—");
@@ -299,6 +311,12 @@ test(
         await name.getByRole("button").press("Enter");
         assert.equal(await name.getAttribute("aria-sort"), "descending");
         assert.match(await rows.first().innerText(), /Snapshot/);
+        const region = table.getByRole("columnheader", { name: "Region" });
+        await region.getByRole("button").click();
+        const regionCells = rows.locator("td:nth-child(5)");
+        assert.deepEqual(await regionCells.allInnerTexts(), ["KUN", "VNO", "—"]);
+        await region.getByRole("button").click();
+        assert.deepEqual(await regionCells.allInnerTexts(), ["VNO", "KUN", "—"]);
         const prefix = table.getByRole("columnheader", { name: /prefix/i });
         await prefix.click({ position: { x: 2, y: 8 } });
         assert.equal(await prefix.getAttribute("aria-sort"), "ascending");
@@ -321,6 +339,10 @@ test(
         await page.waitForURL(`${origin}/nodes?node=${sensor.id}`);
         await sensorRow.and(page.locator(":focus[aria-current]")).waitFor();
         await main.getByRole("heading", { name: sensor.name }).waitFor();
+        await main
+            .getByRole("region", { name: "Node overview" })
+            .getByText("MeshCore Map", { exact: true })
+            .waitFor();
         await page.keyboard.press("ArrowRight");
         await main
             .getByRole("region", { name: "Node overview" })
@@ -338,6 +360,8 @@ test(
         await role.click();
         const overview = main.getByRole("region", { name: "Node overview" });
         await overview.waitFor();
+        await overview.getByText("Observed advert", { exact: true }).waitFor();
+        await overview.locator(".node-identity").getByText("VNO", { exact: true }).waitFor();
         assert.ok(Math.abs((await overview.boundingBox()).width - 400) < 1);
         const selectedUrl = `${origin}/nodes?node=${relay.id}`;
         await page.waitForURL(selectedUrl);
@@ -496,6 +520,8 @@ test(
                         meshNodeChanged: {
                             ...node,
                             name: "Live relay Šiauliai",
+                            regionCode: "SQQ",
+                            location: { latitude: 55.93, longitude: 23.31 },
                             advertPathPrefixWidth: "TWO_BYTES",
                         },
                     },
@@ -507,9 +533,11 @@ test(
         await search.fill("sialuiai");
         const live = table.getByRole("row").filter({ hasText: "Šiauliai" });
         assert.equal(await live.getByRole("cell").first().innerText(), "abcd");
+        assert.equal(await live.getByRole("cell").nth(4).innerText(), "SQQ");
         assert.equal(await warning.count(), 0);
         await live.press("Space");
-        await overview.getByText("Live relay Šiauliai").waitFor();
+        await overview.getByRole("heading", { name: "Live relay Šiauliai" }).waitFor();
+        await overview.getByText("SQQ", { exact: true }).waitFor();
         await page.keyboard.press("Escape");
         await overview.waitFor({ state: "hidden" });
         await live.and(page.locator(":focus")).waitFor();
@@ -763,6 +791,7 @@ test(
         await page.reload();
         const full = main.getByRole("region", { name: "Node details" });
         await full.getByText(relay.publicKey).waitFor();
+        await full.getByText("Observed advert", { exact: true }).waitFor();
         await page.evaluate(() => {
             navigator.clipboard.writeText = async () => {
                 throw new DOMException("Clipboard unavailable", "NotAllowedError");

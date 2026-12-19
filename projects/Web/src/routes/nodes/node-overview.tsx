@@ -7,6 +7,7 @@ import { useStore } from "zustand";
 import { NavigationIcon } from "../../components/layout/navigation-icon";
 import { NodeModifierIcon } from "../../components/nodes/node-role";
 import { NodeRoleBadge } from "../../components/nodes/node-role-badge";
+import { NodeSourceLabel } from "../../components/nodes/node-source-label";
 import { PublicKey } from "../../components/public-key";
 import { ExplainedBadge } from "../../components/ui/explained-badge";
 import { LucideGlyph } from "../../components/ui/lucide-glyph";
@@ -62,14 +63,6 @@ export function NodeLocation({ node, hint = false }: { node: MeshNodeRecord; hin
         </Link>
     );
     return hint ? <NodeHint text="Show on map">{location}</NodeHint> : location;
-}
-
-function displaySource(source: string) {
-    const words = source
-        .replace(/([a-z])([A-Z])/g, "$1 $2")
-        .replace(/[_-]+/g, " ")
-        .trim();
-    return words ? words[0].toUpperCase() + words.slice(1).toLowerCase() : "Unknown";
 }
 
 function CopyButton({ publicKey }: { publicKey?: string }) {
@@ -386,15 +379,11 @@ function NodePresentation({
                             <dt>Location</dt>
                             <dd>{node.location ? <NodeLocation node={node} hint /> : "Unknown"}</dd>
                             <dt>Region</dt>
-                            <dd>
-                                {details.activityPending ? (
-                                    <span className="node-placeholder" aria-hidden="true" />
-                                ) : (
-                                    (details.activity?.regionCode ?? "Unknown")
-                                )}
-                            </dd>
+                            <dd>{node.regionCode ?? "Unknown"}</dd>
                             <dt>Source</dt>
-                            <dd>{displaySource(node.sourceType)}</dd>
+                            <dd>
+                                <NodeSourceLabel source={node.sourceType} />
+                            </dd>
                         </dl>
                     </section>
                     <NodeActivity

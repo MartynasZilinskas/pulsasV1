@@ -309,6 +309,8 @@ type MeshNode {
   role: MeshNodeRole
   sourceType: String!
   location: NodeLocation
+  "Region assigned to the node's location, or null if unassigned."
+  regionCode: String
 }
 
 type MeshNodeActivity {

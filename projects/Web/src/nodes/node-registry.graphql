@@ -5,6 +5,7 @@ fragment RegistryNode on MeshNode {
     name
     role
     sourceType
+    regionCode
     location {
         latitude
         longitude
@@ -34,7 +35,6 @@ subscription NodeRegistryChanges {
 
 query NodeActivity($id: ID!) {
     meshNodeActivity(id: $id) {
-        regionCode
         firstSeenAt
         lastReceivedAt
         lastAdvertAt

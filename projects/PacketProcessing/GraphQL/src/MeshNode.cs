@@ -17,4 +17,7 @@ public class MeshNode(RegistryNode row)
     public LegacyNodeRole? Role => (LegacyNodeRole?)row.Role;
     public string SourceType => row.SourceType;
     public NodeLocation? Location => row.Location;
+
+    [GraphQLDescription("Region assigned to the node's location, or null if unassigned.")]
+    public string? RegionCode => row.RegionCode;
 }

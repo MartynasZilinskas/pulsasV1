@@ -57,6 +57,7 @@ class Socket {
         const subscription = this.sent[1];
         assert.equal(subscription.type, "subscribe");
         assert.match(subscription.payload.query, /meshNodeChanged/);
+        assert.match(subscription.payload.query, /\bregionCode\b/);
         this.operationId = subscription.id;
     }
 
@@ -76,6 +77,7 @@ function begin() {
         const { query, variables } = JSON.parse(init.body);
         assert.equal(url.href, "http://127.0.0.1:5173/graphql");
         assert.match(query, /meshNodes\(first: 100, after: \$after\)/);
+        assert.match(query, /\bregionCode\b/);
         return new Promise((resolve) =>
             requests.push({ ...variables, signal: init.signal, resolve }),
         );

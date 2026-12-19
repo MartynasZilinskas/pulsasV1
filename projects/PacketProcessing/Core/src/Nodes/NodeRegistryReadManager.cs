@@ -19,6 +19,7 @@ public class NodeRegistryReadManager(IDbContextFactory<TrackingDbContext> databa
             node.Role,
             node.SourceType.ToString(),
             node.Location == null ? null : new NodeLocation(node.Location.Y, node.Location.X),
+            node.LocationRegion == null ? null : node.LocationRegion.Code,
             node.LatestAdvertPacket == null ? null : node.LatestAdvertPacket.PathPrefixWidth
         );
 

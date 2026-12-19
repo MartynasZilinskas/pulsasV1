@@ -12,6 +12,7 @@ public interface INodeRegistryReadManager
         NodeRole? Role,
         string SourceType,
         NodeLocation? Location,
+        string? RegionCode,
         short? AdvertPathPrefixWidth
     );
 
