@@ -349,6 +349,7 @@ public partial class PathAssessmentIntegrationTests
                     new Dictionary<string, string?>
                     {
                         ["Gateway:EnableReceptionReads"] = "true",
+                        ["Gateway:CursorSigningKey"] = ReceptionGraphQLTests.TestCursorKey,
                         ["ConnectionStrings:pulsas"] = database.ConnectionString,
                     }
                 );
@@ -549,6 +550,7 @@ public partial class PathAssessmentIntegrationTests
                 new Dictionary<string, string?>
                 {
                     ["Gateway:EnableReceptionReads"] = "true",
+                    ["Gateway:CursorSigningKey"] = ReceptionGraphQLTests.TestCursorKey,
                     ["Gateway:WebSocketFrontendOrigin"] = frontendOrigin,
                     ["ConnectionStrings:pulsas"] = "Host=127.0.0.1;Database=unused",
                 }

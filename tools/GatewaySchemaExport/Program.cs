@@ -21,6 +21,7 @@ await using var app = GatewayApplication.Build(
             new Dictionary<string, string?>
             {
                 ["Gateway:EnableReceptionReads"] = "true",
+                ["Gateway:CursorSigningKey"] = Convert.ToBase64String(new byte[32]),
                 ["ConnectionStrings:pulsas"] = "Host=127.0.0.1;Database=unused",
             }
         );

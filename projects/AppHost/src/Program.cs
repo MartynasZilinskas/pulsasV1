@@ -31,6 +31,12 @@ if (builder.ExecutionContext.IsRunMode)
     const string webHost = "127.0.0.1";
     const int webPort = 5173;
     var webOrigin = $"http://{webHost}:{webPort}";
+    var cursorKey = builder.AddParameter(
+        "gateway-cursor-key",
+        new CursorKeyDefault(),
+        secret: true,
+        persist: true
+    );
     gateway
         .WithEndpoint("http", endpoint =>
         {
@@ -40,6 +46,7 @@ if (builder.ExecutionContext.IsRunMode)
         .WithReference(database)
         .WaitForCompletion(databaseSetup)
         .WithEnvironment("Gateway__EnableReceptionReads", "true")
+        .WithEnvironment("Gateway__CursorSigningKey", cursorKey)
         .WithEnvironment("Gateway__WebSocketFrontendOrigin", webOrigin);
 
     builder

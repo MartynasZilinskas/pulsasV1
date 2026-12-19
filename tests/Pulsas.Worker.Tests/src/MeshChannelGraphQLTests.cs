@@ -422,6 +422,7 @@ public class MeshChannelGraphQLTests
                 new Dictionary<string, string?>
                 {
                     ["Gateway:EnableReceptionReads"] = "true",
+                    ["Gateway:CursorSigningKey"] = ReceptionGraphQLTests.TestCursorKey,
                     ["ConnectionStrings:pulsas"] = "Host=127.0.0.1;Database=unused",
                 }
             );

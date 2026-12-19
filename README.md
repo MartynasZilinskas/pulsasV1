@@ -20,7 +20,9 @@ or Drizzle Studio at <http://localhost:4983>. Drizzle can write to the database.
 Ctrl+C stops services without resetting the retained volumes. Keep the
 `pulsas-v1-apphost` user-secrets store with the `pulsas-v1-postgres-data` volume;
 changing the stored password does not update an initialized database. Do not
-delete volumes to fix authentication.
+delete volumes to fix authentication. Aspire also generates the Gateway cursor
+signing key on first run and saves it in the same AppHost user-secrets store.
+No manual key setup is needed for `aspire run`.
 
 Run `npm run dev` from `projects/Web` for Web alone, or `npm run storybook` for
 fixture-driven components without Gateway. The Web app normally reads real
@@ -39,6 +41,14 @@ on Vite to the Gateway HTTP loopback origin. Without the explicit URL, Web does
 not start the node registry. Optional fixed Map-center coordinates come from
 `Gateway__InitialMapCenter__Latitude` and `Gateway__InitialMapCenter__Longitude`,
 not the Worker's `default_view`.
+
+When reception reads are enabled, set `Gateway__CursorSigningKey` to a dedicated
+secret containing 32 random bytes encoded as standard Base64. Generate it once
+(for example, with `openssl rand -base64 32`), store it in your secret manager,
+and supply the same value to every Gateway replica across restarts. Do not put
+it in source control or Web configuration. Replacing the key invalidates existing
+signed cursors, as does the first upgrade from process-local keys. Restart
+pagination from the first page after that change.
 
 The checked [GraphQL schema](projects/Web/graphql/gateway.graphql) is the API
 reference. Server arrival, a publisher's timestamp, and radio hearing time are

@@ -7,13 +7,12 @@ using NodaTime.Text;
 
 namespace Pulsas.PacketProcessing.GraphQL;
 
-public class ReceptionBrowserCursor
+public class ReceptionBrowserCursor(byte[] key)
 {
     // Keep a signed cursor small enough for the legacy histogram request to also resend its filter.
     private const int MaximumPayloadBytes = 6 * 1024;
     private const int SignatureCharacters = 43;
     private const int MaximumCursorLength = MaximumPayloadBytes * 4 / 3 + 1 + SignatureCharacters;
-    private readonly byte[] key = RandomNumberGenerator.GetBytes(32);
 
     internal record State(
         string Collection,

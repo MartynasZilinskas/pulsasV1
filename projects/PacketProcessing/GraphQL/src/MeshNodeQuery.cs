@@ -30,7 +30,7 @@ public partial class ReceptionQuery
         const string prefix = "nodes:";
         var page = new ForwardPage(first);
         // An arbitrary UUID is only a seek position on a public registry. Unlike the
-        // filter-scoped cursors, this one needs no per-process signing key.
+        // filter-scoped cursors, this one needs no signing key.
         Guid? afterId =
             after is null ? null
             : after.StartsWith(prefix, StringComparison.Ordinal)

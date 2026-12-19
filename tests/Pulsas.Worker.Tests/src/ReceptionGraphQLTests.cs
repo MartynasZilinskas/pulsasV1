@@ -29,6 +29,7 @@ namespace Pulsas.Worker.Tests;
 
 public class ReceptionGraphQLTests
 {
+    internal const string TestCursorKey = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
     private static readonly Guid ReceptionId = Guid.Parse("9224bdbf-7892-415a-8a25-72beb2f68cbc");
     private static readonly Instant At =
         Instant.FromUtc(2026, 11, 18, 12, 0) + Duration.FromNanoseconds(123);
@@ -122,6 +123,7 @@ public class ReceptionGraphQLTests
             var settings = new Dictionary<string, string?>
             {
                 ["Gateway:EnableReceptionReads"] = "true",
+                ["Gateway:CursorSigningKey"] = TestCursorKey,
                 ["ConnectionStrings:pulsas"] = "Host=127.0.0.1;Database=unused",
             };
             if (latitude is not null)
@@ -223,6 +225,70 @@ public class ReceptionGraphQLTests
             JsonValueKind.Null,
             reception.GetProperty("packet").GetProperty("payload").ValueKind
         );
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("not-base64!")]
+    [InlineData("AQID")]
+    public void Enabled_gateway_requires_a_cursor_signing_key(string? key)
+    {
+        var error = Assert.Throws<InvalidOperationException>(() =>
+            Build(Environments.Development, true, browser: new(), cursorKey: key)
+        );
+        Assert.Contains("Gateway:CursorSigningKey", error.Message);
+    }
+
+    [Fact]
+    public async Task Reception_cursor_survives_gateway_restart_only_with_the_same_key()
+    {
+        var first = ControlReception(null);
+        var second = first with { Id = Guid.NewGuid() };
+        var browser = new HistogramReads { Receptions = [first, second] };
+        const string query = """
+            query ($after: Cursor) {
+              meshPacketReceptions(first: 1, after: $after) { edges { cursor node { id } } }
+            }
+            """;
+        async Task<JsonDocument> Page(string key, string? after)
+        {
+            await using var app = Build(
+                Environments.Development,
+                true,
+                browser: browser,
+                cursorKey: key
+            );
+            var executor = await GetExecutorAsync(app, CancellationToken.None);
+            return await ExecuteAsync(
+                executor,
+                query,
+                null,
+                CancellationToken.None,
+                JsonSerializer.Serialize(new { after })
+            );
+        }
+
+        static JsonElement Edge(JsonDocument page)
+        {
+            Assert.False(
+                page.RootElement.TryGetProperty("errors", out _),
+                page.RootElement.ToString()
+            );
+            return page
+                .RootElement.GetProperty("data")
+                .GetProperty("meshPacketReceptions")
+                .GetProperty("edges")[0];
+        }
+
+        using var start = await Page(TestCursorKey, null);
+        var cursor = Edge(start).GetProperty("cursor").GetString();
+        using var next = await Page(TestCursorKey, cursor);
+        Assert.Equal(second.Id, Edge(next).GetProperty("node").GetProperty("id").GetGuid());
+
+        var otherKey = Convert.ToBase64String(Enumerable.Repeat((byte)1, 32).ToArray());
+        using var rejected = await Page(otherKey, cursor);
+        Assert.Equal("INVALID_CURSOR", ErrorCode(rejected));
     }
 
     [Fact]
@@ -374,7 +440,7 @@ public class ReceptionGraphQLTests
         bool enable
     )
     {
-        await using var app = Build(environment, enable);
+        await using var app = Build(environment, enable, cursorKey: null);
         Assert.Null(app.Services.GetService<IRequestExecutorProvider>());
         Assert.DoesNotContain(
             ((IEndpointRouteBuilder)app)
@@ -1131,7 +1197,8 @@ public class ReceptionGraphQLTests
         HistogramReads? browser = null,
         PayloadReads? groups = null,
         PacketLiveReads? live = null,
-        IClock? clock = null
+        IClock? clock = null,
+        string? cursorKey = TestCursorKey
     ) => GatewayApplication.Build(new() { EnvironmentName = environment }, builder =>
         {
             builder.Configuration.Sources.Clear();
@@ -1139,6 +1206,7 @@ public class ReceptionGraphQLTests
                 new Dictionary<string, string?>
                 {
                     ["Gateway:EnableReceptionReads"] = enable.ToString(),
+                    ["Gateway:CursorSigningKey"] = cursorKey,
                     ["ConnectionStrings:pulsas"] =
                         reads is null && browser is null && groups is null && live is null
                             ? null

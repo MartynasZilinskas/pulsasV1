@@ -995,6 +995,7 @@ public partial class PathAssessmentIntegrationTests
                     new Dictionary<string, string?>
                     {
                         ["Gateway:EnableReceptionReads"] = "true",
+                        ["Gateway:CursorSigningKey"] = ReceptionGraphQLTests.TestCursorKey,
                         ["ConnectionStrings:pulsas"] = database.ConnectionString,
                     }
                 );

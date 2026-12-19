@@ -92,7 +92,18 @@ public static class GatewayApplication
                 IMeshPacketPayloadReadManager,
                 MeshPacketPayloadReadManager
             >();
-            builder.Services.AddSingleton<ReceptionBrowserCursor>();
+            var cursorKey = new byte[32];
+            if (
+                builder.Configuration["Gateway:CursorSigningKey"] is not { } encodedKey
+                || !Convert.TryFromBase64String(encodedKey, cursorKey, out var length)
+                || length != cursorKey.Length
+            )
+            {
+                throw new InvalidOperationException(
+                    "Gateway:CursorSigningKey must contain 32 bytes encoded as Base64."
+                );
+            }
+            builder.Services.AddSingleton(new ReceptionBrowserCursor(cursorKey));
             builder.Services.TryAddSingleton<IMeshChannelReadManager, MeshChannelReadManager>();
             builder
                 .Services.AddGraphQLServer()
