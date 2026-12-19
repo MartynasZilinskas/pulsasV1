@@ -1,0 +1,24 @@
+.packets-split-layout {
+    position: relative;
+    min-inline-size: 0;
+    min-block-size: 0;
+}
+.packets-single-pane {
+    display: grid;
+    grid-template-rows: minmax(0, 1fr);
+}
+.packets-split-pane {
+    display: grid;
+    grid-template-rows: minmax(0, 1fr);
+    min-block-size: 0;
+    min-inline-size: 0;
+}
+.packets-split-pane[hidden] {
+    display: none;
+}
+.packets-split-unit {
+    position: absolute;
+    inline-size: 1rem;
+    visibility: hidden;
+    pointer-events: none;
+}

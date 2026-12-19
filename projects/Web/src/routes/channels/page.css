@@ -322,9 +322,25 @@
     min-block-size: 2.75rem;
     border-color: var(--ks-control-edge);
 }
-.channels-directory .channels-more {
-    inline-size: calc(100% - 2rem);
-    min-block-size: 2.5rem;
+.channels-directory :is(.channels-directory-more, .channels-directory-end) {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    box-sizing: border-box;
+    inline-size: 100%;
+    min-block-size: max(44px, 2.5rem);
+    margin: 0;
+    border: 0;
+    color: var(--ks-muted);
+    text-align: center;
+    font: 0.75rem/1.5 var(--ks-sans);
+}
+.channels-directory-more:not([aria-disabled="true"]) {
+    color: var(--ks-accent);
+    font-weight: 625;
+}
+.channels-directory-more:focus-visible {
+    background: var(--ks-accent-wash);
 }
 .channels-control:focus-visible {
     outline: 2px solid var(--ks-focus);

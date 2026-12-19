@@ -1,6 +1,7 @@
 fragment RegistryNode on MeshNode {
     id
     publicKey
+    advertPathPrefixWidth
     name
     role
     sourceType
@@ -11,6 +12,7 @@ fragment RegistryNode on MeshNode {
 }
 
 query NodeRegistry($after: Cursor) {
+    minimumAdvertPrefixBytes
     meshNodes(first: 100, after: $after) {
         edges {
             node {
@@ -27,5 +29,53 @@ query NodeRegistry($after: Cursor) {
 subscription NodeRegistryChanges {
     meshNodeChanged {
         ...RegistryNode
+    }
+}
+
+query NodeActivity($id: ID!) {
+    meshNodeActivity(id: $id) {
+        regionCode
+        firstSeenAt
+        lastReceivedAt
+        lastAdvertAt
+        heardIn {
+            regionCode
+            lastReceivedAt
+        }
+        neighbors {
+            id
+            observations
+            outgoing
+            incoming
+        }
+    }
+}
+
+query NodeAdvertReceptions($id: ID!, $after: Cursor) {
+    meshNodeAdvertReceptions(id: $id, first: 5, after: $after) {
+        edges {
+            node {
+                id
+                arrivedAt
+                heardAt
+                snr
+                rssi
+                region {
+                    code
+                }
+                packet {
+                    __typename
+                    ... on MeshPacket {
+                        pathHops {
+                            prefix
+                        }
+                    }
+                }
+            }
+        }
+        pageInfo {
+            hasNextPage
+            endCursor
+        }
     }
 }

@@ -5,6 +5,7 @@ import { getGraphQLSocket } from "../src/graphql/socket.ts";
 import { liveActivityStore } from "../src/live-activity.ts";
 import { getMeshNode, nodeRegistryStore, searchMeshNodes } from "../src/nodes/node-registry.ts";
 import { reconnectNodeRegistry, startNodeRegistrySync } from "../src/nodes/node-registry-sync.ts";
+import { searchNodes } from "../src/routes/nodes/node-search.ts";
 
 const sockets = [];
 const requests = [];
@@ -87,6 +88,7 @@ async function page(index, nodes, endCursor = null, hasNextPage = endCursor !== 
     requests[index].resolve(
         Response.json({
             data: {
+                minimumAdvertPrefixBytes: null,
                 meshNodes: {
                     edges: nodes.map((node) => ({ node })),
                     pageInfo: { hasNextPage, endCursor },
@@ -106,6 +108,34 @@ afterEach(async () => {
     nodeRegistryStore.setState(nodeRegistryStore.getInitialState(), true);
     liveActivityStore.setState(liveActivityStore.getInitialState(), true);
     sockets.length = requests.length = 0;
+});
+
+test("Nodes folds accents and tolerates a single name typo, but not near-miss keys or IDs", () => {
+    const relay = node("1234-5678", "Šiauliai Žalias", "abcdef12");
+    const nodes = new Map([
+        [relay.id, relay],
+        ["other", node("other", null, "cd01")],
+    ]);
+    for (const term of [
+        "s",
+        "š",
+        "SIAULIAI",
+        "ZALIAS siauliai",
+        "šialuiai",
+        "siauliai žalias",
+        "žaliass",
+        "zalas",
+        "žalias",
+        "zalias",
+        "žalios",
+        "BCDE",
+        "34-56",
+    ]) {
+        assert.deepEqual(searchNodes(nodes, term), [relay], term);
+    }
+    for (const term of ["sio", "sxxuliai", "abcdeg", "1234-5679"]) {
+        assert.deepEqual(searchNodes(nodes, term), [], term);
+    }
 });
 
 test("makes each page available and indexes repeated entries by node ID, not public key", async () => {

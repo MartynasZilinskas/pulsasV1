@@ -1,0 +1,68 @@
+@import "./theme.css";
+
+.ks-data-scroll {
+    box-sizing: border-box;
+    position: relative;
+    inline-size: 100%;
+    min-inline-size: 0;
+    overflow: auto;
+    overscroll-behavior: contain;
+    scroll-padding-block-start: 2.25rem;
+    background: var(--ks-paper);
+    color: var(--ks-ink);
+}
+.ks-data-scroll:focus-visible {
+    outline: 2px solid var(--ks-focus, var(--ks-accent));
+    outline-offset: 2px;
+}
+.ks-data-table {
+    inline-size: 100%;
+    table-layout: fixed;
+    border-collapse: separate;
+    border-spacing: 0;
+    font: 0.8125rem/1.2 var(--ks-sans);
+    text-align: start;
+}
+.ks-data-table thead {
+    position: sticky;
+    inset-block-start: 0;
+    z-index: 2;
+}
+.ks-data-table :is(th, td) {
+    box-sizing: border-box;
+    padding: 0 0.625rem;
+    border-block-end: 1px solid var(--ks-rule);
+    text-align: start;
+}
+.ks-data-table :is(th, td):not(:last-child) {
+    border-inline-end: 1px solid var(--ks-rule);
+}
+.ks-data-table th {
+    block-size: 2.25rem;
+    color: var(--ks-muted);
+    background: var(--ks-ground);
+    font-size: 0.75rem;
+    font-weight: 660;
+}
+.ks-data-row td {
+    height: 40px;
+    white-space: nowrap;
+}
+.ks-data-row:focus-within td {
+    background: var(--ks-ground);
+}
+@media (hover: hover) {
+    .ks-data-row:hover td {
+        background: var(--ks-ground);
+    }
+}
+.ks-data-table .ks-badge {
+    max-block-size: 1.75rem;
+    flex-wrap: nowrap;
+    padding: 0.125rem 0.3125rem;
+    font-size: 0.75rem;
+}
+.ks-data-table .ks-badge .ks-glyph {
+    inline-size: 0.75rem;
+    block-size: 0.75rem;
+}

@@ -18,6 +18,7 @@ import { LoadingState, PageFailure } from "./components/ui/generic-states";
 import { NodeRegistrySync } from "./nodes/node-registry-sync";
 import {
     parseInvestigationUrl,
+    parseUuid,
     presentedInvestigation,
     validateInvestigationSearch,
 } from "./receptions/investigation-search";
@@ -28,6 +29,26 @@ const MapPage = lazy(() => import("./routes/map/page"));
 const PacketsPage = lazy(() => import("./routes/packets/page"));
 const ChannelsPage = lazy(() => import("./routes/channels/page"));
 const NodesPage = lazy(() => import("./routes/nodes/page"));
+const FullNodePage = lazy(() => import("./routes/nodes/full-page"));
+
+function NodesRoute() {
+    const { node } = useSearch({ from: "/app/nodes" });
+    const navigate = useNavigate({ from: "/nodes" });
+    return (
+        <Suspense fallback={<LoadingState label="Loading nodes" />}>
+            <NodesPage
+                selectedId={node ?? null}
+                onSelect={(id, replace = false) => {
+                    void navigate({
+                        search: { node: id ?? undefined },
+                        replace,
+                        resetScroll: false,
+                    });
+                }}
+            />
+        </Suspense>
+    );
+}
 
 function ChannelsRoute() {
     const { channel } = useSearch({ from: "/app/channels" });
@@ -123,11 +144,24 @@ const map = createRoute({
 const nodes = createRoute({
     getParentRoute: () => appRoute,
     path: "/nodes",
-    component: () => (
-        <Suspense fallback={<LoadingState label="Loading nodes" />}>
-            <NodesPage />
-        </Suspense>
-    ),
+    validateSearch: (search: Record<string, unknown>): { node?: string } => ({
+        node: search.node === undefined ? undefined : parseUuid(search.node, "node"),
+    }),
+    component: NodesRoute,
+    errorComponent: RouteFailure,
+});
+const fullNode = createRoute({
+    getParentRoute: () => appRoute,
+    path: "/nodes/$nodeId",
+    params: { parse: ({ nodeId }) => ({ nodeId: parseUuid(nodeId, "node") }) },
+    component: function FullNodeRoute() {
+        const { nodeId } = fullNode.useParams();
+        return (
+            <Suspense fallback={<LoadingState label="Loading node details" />}>
+                <FullNodePage nodeId={nodeId} />
+            </Suspense>
+        );
+    },
     errorComponent: RouteFailure,
 });
 const observers = createRoute({
@@ -143,7 +177,16 @@ const analytics = createRoute({
 const router = createRouter({
     parseSearch: parseInvestigationUrl,
     routeTree: rootRoute.addChildren([
-        appRoute.addChildren([index, packets, channels, map, nodes, observers, analytics]),
+        appRoute.addChildren([
+            index,
+            packets,
+            channels,
+            map,
+            nodes,
+            fullNode,
+            observers,
+            analytics,
+        ]),
     ]),
     scrollRestoration: true,
 });

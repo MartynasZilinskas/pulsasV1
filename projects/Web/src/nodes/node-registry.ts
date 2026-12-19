@@ -5,6 +5,7 @@ export type MeshNodeRecord = RegistryNodeFragment;
 
 type NodeRegistryState = {
     nodesById: ReadonlyMap<string, MeshNodeRecord>;
+    minimumAdvertPrefixBytes: number | null;
     loadGeneration: number;
     loadStatus: "idle" | "loading" | "complete" | "error" | "interrupted";
     syncStatus: "idle" | "requested" | "receiving" | "stale";
@@ -14,6 +15,7 @@ type NodeRegistryState = {
 
 export const nodeRegistryStore = createStore<NodeRegistryState>(() => ({
     nodesById: new Map(),
+    minimumAdvertPrefixBytes: null,
     loadGeneration: 0,
     loadStatus: "idle",
     syncStatus: "idle",
@@ -29,17 +31,18 @@ export function upsertMeshNode(node: MeshNodeRecord) {
 
 export function applyRegistryPage(
     nodes: readonly MeshNodeRecord[],
+    minimumAdvertPrefixBytes: number | null,
     completedIds?: ReadonlySet<string>,
 ) {
     nodeRegistryStore.setState((state) => {
         const nodesById = new Map(state.nodesById);
         for (const node of nodes) nodesById.set(node.id, node);
-        if (!completedIds) return { nodesById };
+        if (!completedIds) return { nodesById, minimumAdvertPrefixBytes };
 
         for (const id of nodesById.keys()) {
             if (!completedIds.has(id)) nodesById.delete(id);
         }
-        return { nodesById, loadStatus: "complete" };
+        return { nodesById, minimumAdvertPrefixBytes, loadStatus: "complete" };
     });
 }
 

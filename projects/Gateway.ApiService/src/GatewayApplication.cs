@@ -41,6 +41,7 @@ public static class GatewayApplication
         if (readsEnabled)
         {
             builder.Services.AddSingleton(MapConfiguration.Read(builder.Configuration));
+            builder.Services.AddSingleton(AdvertPrefixPolicy.Read(builder.Configuration));
             builder.WebHost.ConfigureKestrel(options =>
                 options.Limits.MaxRequestBodySize = MaximumRequestBytes
             );
@@ -69,6 +70,7 @@ public static class GatewayApplication
                 services.GetRequiredService<ReceptionReadManager>()
             );
             builder.Services.TryAddSingleton<INodeRegistryReadManager, NodeRegistryReadManager>();
+            builder.Services.TryAddSingleton<INodeActivityManager, NodeActivityManager>();
             builder.Services.AddSingleton(services => new PostgresSubscriptionListener(
                 new NpgsqlConnectionStringBuilder(connection.ConnectionString)
                 {
@@ -109,6 +111,7 @@ public static class GatewayApplication
                 .Services.AddGraphQLServer()
                 .AddReceptionBrowser()
                 .AddTypeExtension<MapConfigurationQuery>()
+                .AddTypeExtension<AdvertPrefixPolicyQuery>()
                 .AddSubscriptionType<LiveSubscription>()
                 .AddHttpRequestInterceptor<QueryOnlyHttpInterceptor>()
                 .AddSocketSessionInterceptor<LiveSocketInterceptor>()

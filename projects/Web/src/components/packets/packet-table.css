@@ -1,31 +1,12 @@
-@import "../ui/theme.css";
+@import "../ui/data-table.css";
 
 .packet-reception-table-scroll {
-    box-sizing: border-box;
-    position: relative;
-    inline-size: 100%;
-    min-inline-size: 0;
     block-size: clamp(16rem, 53vh, 28rem);
-    overflow: auto;
     overflow-anchor: none;
-    overscroll-behavior: contain;
-    scroll-padding-block-start: 2.25rem;
-    background: var(--ks-paper);
-    color: var(--ks-ink);
-}
-.packet-reception-table-scroll:focus-visible {
-    outline: 2px solid var(--ks-focus, var(--ks-accent));
-    outline-offset: 2px;
 }
 
 .packet-reception-table {
-    inline-size: 100%;
     min-inline-size: 39rem;
-    table-layout: fixed;
-    border-collapse: separate;
-    border-spacing: 0;
-    font: 0.8125rem/1.2 var(--ks-sans);
-    text-align: start;
 }
 .packet-col-code {
     inline-size: 5.75rem;
@@ -41,39 +22,6 @@
 }
 .packet-col-age {
     inline-size: 5rem;
-}
-.packet-reception-table thead {
-    position: sticky;
-    inset-block-start: 0;
-    z-index: 2;
-}
-.packet-reception-table :is(th, td) {
-    box-sizing: border-box;
-    padding: 0 0.625rem;
-    border-block-end: 1px solid var(--ks-rule);
-    text-align: start;
-}
-.packet-reception-table :is(th, td):not(:last-child) {
-    border-inline-end: 1px solid var(--ks-rule);
-}
-.packet-reception-table th {
-    block-size: 2.25rem;
-    color: var(--ks-muted);
-    background: var(--ks-ground);
-    font-size: 0.75rem;
-    font-weight: 660;
-}
-.packet-reception-row td {
-    height: 40px;
-    white-space: nowrap;
-}
-.packet-reception-row:focus-within td {
-    background: var(--ks-ground);
-}
-@media (hover: hover) {
-    .packet-reception-row:hover td {
-        background: var(--ks-ground);
-    }
 }
 .packet-reception-row[data-activatable] td {
     cursor: pointer;
@@ -146,16 +94,6 @@
     font-variant-numeric: tabular-nums;
 }
 
-.packet-reception-table .ks-badge {
-    max-block-size: 1.75rem;
-    flex-wrap: nowrap;
-    padding: 0.125rem 0.3125rem;
-    font-size: 0.75rem;
-}
-.packet-reception-table .ks-badge .ks-glyph {
-    inline-size: 0.75rem;
-    block-size: 0.75rem;
-}
 .packet-reception-table .ks-route-badge {
     gap: 0.1875rem;
     border: 0;

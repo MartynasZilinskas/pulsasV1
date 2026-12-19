@@ -220,7 +220,7 @@ public partial class PathAssessmentIntegrationTests
             socket,
             "nodes",
             """
-            subscription { meshNodeChanged { id name publicKey role location { latitude longitude } } }
+            subscription { meshNodeChanged { id name publicKey role advertPathPrefixWidth location { latitude longitude } } }
             """,
             null,
             token
@@ -231,17 +231,24 @@ public partial class PathAssessmentIntegrationTests
         var at = DateTimeOffset.FromUnixTimeSeconds(DateTimeOffset.UtcNow.ToUnixTimeSeconds());
         await AdvertiseAsync(advertiser, at, "first", 54000000, 25000000);
         var added = await ReadNodeAsync();
+        Assert.Equal("ONE_BYTE", added.GetProperty("advertPathPrefixWidth").GetString());
         Assert.Equal(54, added.GetProperty("location").GetProperty("latitude").GetDouble());
         Assert.Equal(25, added.GetProperty("location").GetProperty("longitude").GetDouble());
         var id = added.GetProperty("id").GetGuid();
         await AdvertiseAsync(advertiser, at.AddSeconds(2), "first", 54000000, 25000000);
-        await AdvertiseAsync(advertiser, at.AddSeconds(1), "stale", null, null);
-        await AdvertiseAsync(advertiser, at.AddSeconds(3), "moved", null, null);
+        await AdvertiseAsync(advertiser, at.AddSeconds(1), "stale", null, null, 2);
+        await AdvertiseAsync(advertiser, at.AddSeconds(2), "first", 54000000, 25000000, 2);
+        await AdvertiseAsync(advertiser, at.AddSeconds(3), "first", 54000000, 25000000, 3);
+        var widthChange = await ReadNodeAsync();
+        Assert.Equal(id, widthChange.GetProperty("id").GetGuid());
+        Assert.Equal("THREE_BYTES", widthChange.GetProperty("advertPathPrefixWidth").GetString());
+        await AdvertiseAsync(advertiser, at.AddSeconds(4), "moved", null, null, 2);
         var updated = await ReadNodeAsync();
+        Assert.Equal("TWO_BYTES", updated.GetProperty("advertPathPrefixWidth").GetString());
         Assert.Equal(id, updated.GetProperty("id").GetGuid());
         Assert.Equal("moved", updated.GetProperty("name").GetString());
         Assert.NotEqual(JsonValueKind.Null, updated.GetProperty("location").ValueKind);
-        await AdvertiseAsync(advertiser, at.AddSeconds(4), null, 0, 0);
+        await AdvertiseAsync(advertiser, at.AddSeconds(5), null, 0, 0, 2);
         var reset = await ReadNodeAsync();
         Assert.Equal(id, reset.GetProperty("id").GetGuid());
         Assert.Equal("moved", reset.GetProperty("name").GetString());
@@ -252,7 +259,7 @@ public partial class PathAssessmentIntegrationTests
         using var replicaHttp = LiveHttpClient(replica);
         const string page = """
             query ($after: Cursor) { meshNodes(first: 1, after: $after) {
-                edges { node { id name } } pageInfo { endCursor hasNextPage }
+                edges { node { id name advertPathPrefixWidth } } pageInfo { endCursor hasNextPage }
             } }
             """;
         var found = new HashSet<Guid>();
@@ -266,14 +273,14 @@ public partial class PathAssessmentIntegrationTests
                 token
             );
             var connection = result.GetProperty("data").GetProperty("meshNodes");
-            Assert.True(
-                found.Add(
-                    Assert
-                        .Single(connection.GetProperty("edges").EnumerateArray())
-                        .GetProperty("node")
-                        .GetProperty("id")
-                        .GetGuid()
-                )
+            var node = Assert
+                .Single(connection.GetProperty("edges").EnumerateArray())
+                .GetProperty("node");
+            var nodeId = node.GetProperty("id").GetGuid();
+            Assert.True(found.Add(nodeId));
+            Assert.Equal(
+                nodeId == id ? "TWO_BYTES" : "ONE_BYTE",
+                node.GetProperty("advertPathPrefixWidth").GetString()
             );
             var info = connection.GetProperty("pageInfo");
             after = info.GetProperty("hasNextPage").GetBoolean()
@@ -308,7 +315,8 @@ public partial class PathAssessmentIntegrationTests
             DateTimeOffset now,
             string? name,
             int? latitude,
-            int? longitude
+            int? longitude,
+            int pathWidth = 1
         )
         {
             var app = AdvertAppDataCodec
@@ -328,11 +336,135 @@ public partial class PathAssessmentIntegrationTests
                 database,
                 observer,
                 PacketCodec.Encode(
-                    PacketCodec.Create(RouteType.Flood, PacketType.Advert, encoded.AsSpan())
+                    PacketCodec.Create(
+                        RouteType.Flood,
+                        PacketType.Advert,
+                        encoded.AsSpan(),
+                        pathWidth: pathWidth
+                    )
                 ),
                 now,
                 token
             );
+        }
+    }
+
+    [PgmqFact]
+    public async Task Node_activity_counts_both_directions_and_pages_only_verified_adverts()
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(35));
+        var token = timeout.Token;
+        await using var database = await TestDatabase.CreateAsync(token);
+        await SeedRegionAsync(database, token);
+        await using var gateway = BuildLiveGateway(database);
+        await StartLiveGatewayAsync(gateway, token);
+        using var http = LiveHttpClient(gateway);
+        using var relay = AdvertSigningKey.Generate();
+        using var node = GenerateExcludingPrefix(relay.PublicKey[0]);
+        using var observer = AdvertSigningKey.Generate();
+        var at = DateTimeOffset.FromUnixTimeSeconds(DateTimeOffset.UtcNow.ToUnixTimeSeconds());
+        await ReceiveAndProcessAsync(database, node, SignedAdvert(relay, at), at, token);
+        var receptions = new List<Guid>();
+        for (var i = 0; i < 6; i++)
+        {
+            var signed = at.AddSeconds(i);
+            var raw =
+                i == 0
+                    ? SignedAdvert(node, signed)
+                    : SignedAdvertWithFirstHop(node, signed, [relay.PublicKey[0]]);
+            receptions.Add(
+                await ReceiveAndProcessAsync(
+                    database,
+                    i == 0 ? relay : observer,
+                    raw,
+                    signed.AddSeconds(10),
+                    token
+                )
+            );
+        }
+        await using var db = database.CreateDbContext();
+        var publicKey = node.PublicKey.ToArray();
+        var id = await db
+            .MeshNodes.Where(n => n.PublicKey == publicKey)
+            .Select(n => n.Id)
+            .SingleAsync(token);
+        var peerId = await db.MeshNodes.Where(n => n.Id != id).Select(n => n.Id).SingleAsync(token);
+        var activity = await ActivityAsync(id);
+        Assert.Equal(at.AddSeconds(10), activity.GetProperty("firstSeenAt").GetDateTimeOffset());
+        Assert.Equal(at.AddSeconds(15), activity.GetProperty("lastReceivedAt").GetDateTimeOffset());
+        Assert.Equal(at.AddSeconds(5), activity.GetProperty("lastAdvertAt").GetDateTimeOffset());
+        var region = Assert.Single(activity.GetProperty("heardIn").EnumerateArray());
+        Assert.Equal("TST", region.GetProperty("regionCode").GetString());
+        Assert.Equal(at.AddSeconds(15), region.GetProperty("lastReceivedAt").GetDateTimeOffset());
+        var neighbor = Assert.Single(activity.GetProperty("neighbors").EnumerateArray());
+        Assert.Equal(peerId, neighbor.GetProperty("id").GetGuid());
+        Assert.Equal(7, neighbor.GetProperty("observations").GetInt32());
+        Assert.Equal(6, neighbor.GetProperty("outgoing").GetInt32());
+        Assert.Equal(1, neighbor.GetProperty("incoming").GetInt32());
+        var reverse = Assert.Single(
+            (await ActivityAsync(peerId)).GetProperty("neighbors").EnumerateArray()
+        );
+        Assert.Equal(6, reverse.GetProperty("incoming").GetInt32());
+        Assert.Equal(JsonValueKind.Null, (await ActivityAsync(Guid.NewGuid())).ValueKind);
+
+        const string history = """
+            query ($id: ID!, $after: Cursor) { meshNodeAdvertReceptions(id: $id, first: 5, after: $after) {
+                edges { node { id arrivedAt heardAt snr rssi region { code } packet { __typename ... on MeshPacket { pathHops { prefix } } } } }
+                pageInfo { endCursor hasNextPage }
+            } }
+            """;
+        var first = await PostGraphqlQueryAsync(http, history, new { id }, token);
+        Assert.False(first.TryGetProperty("errors", out _), first.ToString());
+        var page = first.GetProperty("data").GetProperty("meshNodeAdvertReceptions");
+        Assert.True(page.GetProperty("pageInfo").GetProperty("hasNextPage").GetBoolean());
+        Assert.Equal(
+            receptions.AsEnumerable().Reverse().Take(5),
+            page.GetProperty("edges")
+                .EnumerateArray()
+                .Select(e => e.GetProperty("node").GetProperty("id").GetGuid())
+        );
+        var after = page.GetProperty("pageInfo").GetProperty("endCursor").GetString();
+        var second = await PostGraphqlQueryAsync(http, history, new { id, after }, token);
+        var last = second.GetProperty("data").GetProperty("meshNodeAdvertReceptions");
+        Assert.False(last.GetProperty("pageInfo").GetProperty("hasNextPage").GetBoolean());
+        Assert.Equal(
+            receptions[0],
+            Assert
+                .Single(last.GetProperty("edges").EnumerateArray())
+                .GetProperty("node")
+                .GetProperty("id")
+                .GetGuid()
+        );
+        var mismatched = await PostGraphqlQueryAsync(
+            http,
+            history,
+            new { id = peerId, after },
+            token
+        );
+        Assert.True(mismatched.TryGetProperty("errors", out _));
+
+        using var collision = GenerateWithPrefix(relay.PublicKey[0]);
+        await ReceiveAndProcessAsync(database, observer, SignedAdvert(collision, at), at, token);
+        var remaining = Assert.Single(
+            (await ActivityAsync(id)).GetProperty("neighbors").EnumerateArray()
+        );
+        Assert.Equal(2, remaining.GetProperty("observations").GetInt32());
+
+        async Task<JsonElement> ActivityAsync(Guid nodeId)
+        {
+            var result = await PostGraphqlQueryAsync(
+                http,
+                """
+                query ($id: ID!) { meshNodeActivity(id: $id) {
+                    regionCode firstSeenAt lastReceivedAt lastAdvertAt heardIn { regionCode lastReceivedAt }
+                    neighbors { id outgoing incoming observations }
+                } }
+                """,
+                new { id = nodeId },
+                token
+            );
+            Assert.False(result.TryGetProperty("errors", out _), result.ToString());
+            return result.GetProperty("data").GetProperty("meshNodeActivity");
         }
     }
 

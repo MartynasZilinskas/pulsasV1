@@ -116,8 +116,55 @@ public class ReceptionGraphQLTests
         Assert.Contains("Gateway:InitialMapCenter", error.Message);
     }
 
-    private static WebApplication BuildMapGateway(string? latitude, string? longitude) =>
-        GatewayApplication.Build(new() { EnvironmentName = Environments.Development }, builder =>
+    [Theory]
+    [InlineData(null)]
+    [InlineData(1)]
+    [InlineData(2)]
+    [InlineData(3)]
+    public async Task Gateway_exposes_the_optional_minimum_advert_prefix(int? minimum)
+    {
+        await using var app = BuildMapGateway(
+            null,
+            null,
+            minimum?.ToString(CultureInfo.InvariantCulture)
+        );
+        var executor = await GetExecutorAsync(app, CancellationToken.None);
+        using var result = await ExecuteAsync(
+            executor,
+            "{ minimumAdvertPrefixBytes }",
+            null,
+            CancellationToken.None
+        );
+        Assert.False(
+            result.RootElement.TryGetProperty("errors", out _),
+            result.RootElement.ToString()
+        );
+        Assert.Equal(
+            minimum,
+            result
+                .RootElement.GetProperty("data")
+                .GetProperty("minimumAdvertPrefixBytes")
+                .Deserialize<int?>()
+        );
+    }
+
+    [Theory]
+    [InlineData("0")]
+    [InlineData("4")]
+    [InlineData("invalid")]
+    public void Invalid_minimum_advert_prefix_fails_gateway_configuration(string value)
+    {
+        var error = Assert.Throws<InvalidOperationException>(() =>
+            BuildMapGateway(null, null, value)
+        );
+        Assert.Contains("Gateway:MinimumAdvertPrefixBytes", error.Message);
+    }
+
+    private static WebApplication BuildMapGateway(
+        string? latitude,
+        string? longitude,
+        string? minimum = null
+    ) => GatewayApplication.Build(new() { EnvironmentName = Environments.Development }, builder =>
         {
             builder.Configuration.Sources.Clear();
             var settings = new Dictionary<string, string?>
@@ -133,6 +180,10 @@ public class ReceptionGraphQLTests
             if (longitude is not null)
             {
                 settings.Add("Gateway:InitialMapCenter:Longitude", longitude);
+            }
+            if (minimum is not null)
+            {
+                settings.Add("Gateway:MinimumAdvertPrefixBytes", minimum);
             }
             builder.Configuration.AddInMemoryCollection(settings);
         });

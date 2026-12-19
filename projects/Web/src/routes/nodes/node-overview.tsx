@@ -1,0 +1,434 @@
+import { Link } from "@tanstack/react-router";
+import { Button } from "@ui-sdk/react/button";
+import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "@ui-sdk/react/collapsible";
+import { DrawerClose, DrawerTitle } from "@ui-sdk/react/drawer";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useStore } from "zustand";
+import { NavigationIcon } from "../../components/layout/navigation-icon";
+import { NodeModifierIcon } from "../../components/nodes/node-role";
+import { NodeRoleBadge } from "../../components/nodes/node-role-badge";
+import { PublicKey } from "../../components/public-key";
+import { ExplainedBadge } from "../../components/ui/explained-badge";
+import { LucideGlyph } from "../../components/ui/lucide-glyph";
+import { PanelHeader } from "../../components/ui/panel";
+import { nodeRegistryStore, type MeshNodeRecord } from "../../nodes/node-registry";
+import { reconnectNodeRegistry } from "../../nodes/node-registry-sync";
+import { useNodeDetails } from "./node-details";
+import { NodeActivity, NodeReceptions, type EvidenceLayout } from "./node-evidence";
+import { NodeHint } from "./node-hint";
+import { nodeName, nodePrefix, nodeRole } from "./node-list";
+import "./node-overview.css";
+
+export function Prefix({
+    value,
+    minimum,
+    name,
+}: {
+    value?: string;
+    minimum: number | null;
+    name: string;
+}) {
+    if (!value) return <>—</>;
+    const bytes = value.length / 2;
+    return (
+        <span className="nodes-prefix">
+            <code>{value}</code>
+            {minimum !== null && bytes < minimum && (
+                <ExplainedBadge
+                    className="nodes-prefix-warning"
+                    aria-label={`Prefix warning for ${name}`}
+                    explanation={`This advert used a ${bytes}-byte prefix. The community minimum is ${minimum} bytes.`}
+                >
+                    <NodeModifierIcon modifier="warning" />
+                </ExplainedBadge>
+            )}
+        </span>
+    );
+}
+
+export function NodeLocation({ node, hint = false }: { node: MeshNodeRecord; hint?: boolean }) {
+    if (!node.location) return <>—</>;
+    const { latitude, longitude } = node.location;
+    const location = (
+        <Link
+            className="nodes-location"
+            to="/map"
+            search={{ node: node.id }}
+            onClick={(event) => event.stopPropagation()}
+        >
+            <span className="ks-visually-hidden">Show {nodeName(node)} on map at </span>
+            {`${latitude.toFixed(5)}, ${longitude.toFixed(5)}`}
+            <NavigationIcon name="map" />
+        </Link>
+    );
+    return hint ? <NodeHint text="Show on map">{location}</NodeHint> : location;
+}
+
+function displaySource(source: string) {
+    const words = source
+        .replace(/([a-z])([A-Z])/g, "$1 $2")
+        .replace(/[_-]+/g, " ")
+        .trim();
+    return words ? words[0].toUpperCase() + words.slice(1).toLowerCase() : "Unknown";
+}
+
+function CopyButton({ publicKey }: { publicKey?: string }) {
+    const [feedback, setFeedback] = useState<"copied" | "failed" | null>(null);
+    useEffect(() => {
+        if (!feedback) return;
+        const timer = window.setTimeout(
+            () => setFeedback(null),
+            feedback === "copied" ? 1800 : 4000,
+        );
+        return () => window.clearTimeout(timer);
+    }, [feedback]);
+    const link = publicKey === undefined;
+    const label = link ? "Copy link" : "Copy public key";
+    const copied = feedback === "copied";
+    async function copy() {
+        setFeedback(null);
+        try {
+            await navigator.clipboard.writeText(publicKey ?? window.location.href);
+            setFeedback("copied");
+        } catch {
+            setFeedback("failed");
+        }
+    }
+    return (
+        <>
+            <NodeHint text={label}>
+                <Button
+                    className="node-icon"
+                    data-tone={copied ? "green" : undefined}
+                    onClick={copy}
+                    aria-label={label}
+                    data-drawer-no-drag=""
+                >
+                    {copied ? (
+                        <LucideGlyph name="check" size={16} />
+                    ) : (
+                        <svg
+                            width="16"
+                            height="16"
+                            viewBox="0 0 16 16"
+                            fill="none"
+                            stroke="currentColor"
+                            strokeWidth="1.4"
+                            strokeLinecap="round"
+                            strokeLinejoin="round"
+                            aria-hidden="true"
+                        >
+                            {link ? (
+                                <path d="M6 10l4-4M7 5l2-2a3 3 0 0 1 4 4l-2 2m-2 2-2 2a3 3 0 0 1-4-4l2-2" />
+                            ) : (
+                                <path d="M6 6h8v8H6zM10 3V2H2v8h1" />
+                            )}
+                        </svg>
+                    )}
+                </Button>
+            </NodeHint>
+            <output className={feedback === "failed" ? "node-copy-error" : "ks-visually-hidden"}>
+                {copied && (link ? "Link copied." : "Public key copied.")}
+                {feedback === "failed" &&
+                    (link
+                        ? "Couldn’t copy the link. Copy the address from your browser."
+                        : "Couldn’t copy the public key. Select and copy it manually.")}
+            </output>
+        </>
+    );
+}
+
+export function MissingNode() {
+    const status = useStore(nodeRegistryStore, (state) => state.loadStatus);
+    const failed = status === "error" || status === "interrupted";
+    return (
+        <div className="node-missing">
+            {failed ? (
+                <>
+                    <span role="alert">Couldn’t load the full node list.</span>{" "}
+                    <Button className="node-action" onClick={reconnectNodeRegistry}>
+                        Reload
+                    </Button>
+                </>
+            ) : (
+                <span role="status">
+                    {status === "loading"
+                        ? "Loading node…"
+                        : status === "idle"
+                          ? "Node registry not connected."
+                          : "This node is not in the registry."}
+                </span>
+            )}
+        </div>
+    );
+}
+
+export function NodeOverview({
+    nodeId,
+    node,
+    onSelect,
+    close,
+}: {
+    nodeId: string;
+    node?: MeshNodeRecord;
+    onSelect: (id: string) => void;
+    close?: () => void;
+}) {
+    if (node) return <NodeContent node={node} onSelect={onSelect} close={close} />;
+    return (
+        <>
+            <OverviewHeader nodeId={nodeId} close={close} />
+            <MissingNode />
+        </>
+    );
+}
+
+function OverviewHeader({
+    nodeId,
+    close,
+    switching,
+}: {
+    nodeId: string;
+    close?: () => void;
+    switching?: boolean;
+}) {
+    const icon = (
+        <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
+            <path d="M3 3l10 10M13 3 3 13" stroke="currentColor" strokeWidth="1.5" />
+        </svg>
+    );
+    return (
+        <PanelHeader
+            title={close ? <h2>Node overview</h2> : <DrawerTitle>Node overview</DrawerTitle>}
+            trailing={
+                <>
+                    <div
+                        className="node-header-actions"
+                        inert={switching}
+                        data-agent-hidden={switching ? "" : undefined}
+                    >
+                        <NodeHint text="Open full node details">
+                            <Link
+                                className="node-full-link"
+                                to="/nodes/$nodeId"
+                                params={{ nodeId }}
+                                aria-label="Full details"
+                            >
+                                <span>Full details</span>
+                                <LucideGlyph name="arrow-up-right" />
+                            </Link>
+                        </NodeHint>
+                        <CopyButton key={nodeId} />
+                    </div>
+                    <NodeHint text="Close node overview (Escape)">
+                        {close ? (
+                            <Button
+                                className="node-icon"
+                                aria-label="Close node overview"
+                                onClick={close}
+                            >
+                                {icon}
+                            </Button>
+                        ) : (
+                            <DrawerClose
+                                className="node-icon"
+                                aria-label="Close node overview"
+                                data-drawer-no-drag=""
+                            >
+                                {icon}
+                            </DrawerClose>
+                        )}
+                    </NodeHint>
+                </>
+            }
+        />
+    );
+}
+
+export function FullNodeHeader({ nodeId }: { nodeId: string }) {
+    return (
+        <PanelHeader
+            leading={
+                <Link className="node-back" to="/nodes" search={{ node: nodeId }}>
+                    ← Back to nodes
+                </Link>
+            }
+            title={<h1>Node details</h1>}
+            trailing={<CopyButton key={nodeId} />}
+        />
+    );
+}
+
+export function NodeContent({
+    node,
+    onSelect,
+    close,
+}: {
+    node: MeshNodeRecord;
+    onSelect?: (id: string) => void;
+    close?: () => void;
+}) {
+    const details = useNodeDetails(node);
+    return <NodePresentation current={{ node, details }} onSelect={onSelect} close={close} />;
+}
+
+type NodeSnapshot = { node: MeshNodeRecord; details: ReturnType<typeof useNodeDetails> };
+
+function NodePresentation({
+    current,
+    onSelect,
+    close,
+}: {
+    current: NodeSnapshot;
+    onSelect?: (id: string) => void;
+    close?: () => void;
+}) {
+    const full = !onSelect;
+    const [settled, setSettled] = useState<NodeSnapshot | null>(null);
+    const pending = current.details.activityPending || current.details.receptionsPending;
+    const retained = pending && settled?.node.id !== current.node.id ? settled : null;
+    useLayoutEffect(() => {
+        if (!full && !retained) setSettled(pending ? null : current);
+    }, [current, full, pending, retained]);
+    useLayoutEffect(() => {
+        if (!retained) return;
+        // Bound the entire switch, even when the selection changes again mid-request.
+        const timer = window.setTimeout(() => setSettled(null), 150);
+        return () => window.clearTimeout(timer);
+    }, [retained]);
+    const { node, details } = retained ?? current;
+    const body = useRef<HTMLDivElement>(null);
+    const [layout, setLayout] = useState<EvidenceLayout>({});
+    const { activityPending, receptionsPending } = details;
+    const receptionCount = details.receptions.length;
+    useLayoutEffect(() => {
+        const root = body.current;
+        if (full || !root || (activityPending && receptionsPending)) return;
+        // After the grace period, placeholders only reuse the previous layout.
+        const heights = (selector: string) =>
+            Array.from(
+                root.querySelectorAll(selector),
+                (row) => row.getBoundingClientRect().height,
+            );
+        const measure = () => {
+            const activity = activityPending
+                ? undefined
+                : {
+                      times: heights(".node-activity dd"),
+                      regions: heights(".node-region"),
+                      neighbors: heights(".node-neighbor-row"),
+                  };
+            const receptions = receptionsPending ? undefined : heights(".node-reception");
+            setLayout((prior) => ({
+                activity: activity ?? prior.activity,
+                receptions: receptions ?? prior.receptions,
+            }));
+        };
+        measure();
+        let width = root.clientWidth;
+        const observer = new ResizeObserver(() => {
+            if (root.clientWidth === width) return;
+            width = root.clientWidth;
+            measure();
+        });
+        observer.observe(root);
+        return () => observer.disconnect();
+    }, [node.id, activityPending, receptionsPending, receptionCount, full]);
+    const [now, setNow] = useState(() => new Date().toISOString());
+    useEffect(() => {
+        const timer = window.setInterval(() => setNow(new Date().toISOString()), 15000);
+        return () => window.clearInterval(timer);
+    }, []);
+    const minimum = useStore(nodeRegistryStore, (state) => state.minimumAdvertPrefixBytes);
+    const role = nodeRole(node);
+    const name = nodeName(node);
+    const prefix = nodePrefix(node);
+    const Name = full ? "h2" : "h3";
+    return (
+        <>
+            {!full && <OverviewHeader nodeId={node.id} close={close} switching={!!retained} />}
+            <div
+                className="nodes-overview-body"
+                key={node.id}
+                ref={body}
+                inert={!!retained}
+                data-agent-hidden={retained ? "" : undefined}
+            >
+                <div className="node-summary">
+                    <section className="node-identity">
+                        <div className="node-identity-line">
+                            <Name>{name}</Name>
+                            <NodeRoleBadge role={role} />
+                            {prefix && (
+                                <>
+                                    <span className="ks-visually-hidden">Prefix</span>
+                                    <Prefix value={prefix} minimum={minimum} name={name} />
+                                </>
+                            )}
+                        </div>
+                        <dl className="node-facts">
+                            <dt>Public key</dt>
+                            <dd className="node-key">
+                                <span className="node-key-value">
+                                    <code className="node-key-full">{node.publicKey}</code>
+                                    {!full && <PublicKey value={node.publicKey} />}
+                                </span>
+                                <CopyButton key={node.publicKey} publicKey={node.publicKey} />
+                            </dd>
+                            {full && (
+                                <>
+                                    <dt>Node ID</dt>
+                                    <dd>
+                                        <code>{node.id}</code>
+                                    </dd>
+                                </>
+                            )}
+                            <dt>Location</dt>
+                            <dd>{node.location ? <NodeLocation node={node} hint /> : "Unknown"}</dd>
+                            <dt>Region</dt>
+                            <dd>
+                                {details.activityPending ? (
+                                    <span className="node-placeholder" aria-hidden="true" />
+                                ) : (
+                                    (details.activity?.regionCode ?? "Unknown")
+                                )}
+                            </dd>
+                            <dt>Source</dt>
+                            <dd>{displaySource(node.sourceType)}</dd>
+                        </dl>
+                    </section>
+                    <NodeActivity
+                        details={details}
+                        onSelect={onSelect}
+                        now={now}
+                        layout={layout.activity}
+                    />
+                </div>
+                <NodeReceptions
+                    node={node}
+                    details={details}
+                    full={full}
+                    now={now}
+                    layout={layout.receptions}
+                />
+                {!full && (
+                    <Collapsible className="node-technical">
+                        <CollapsibleTrigger>Technical details</CollapsibleTrigger>
+                        <CollapsiblePanel>
+                            <dl>
+                                <dt>Public key</dt>
+                                <dd>
+                                    <code>{node.publicKey}</code>
+                                </dd>
+                                <dt>Node ID</dt>
+                                <dd>
+                                    <code>{node.id}</code>
+                                </dd>
+                            </dl>
+                        </CollapsiblePanel>
+                    </Collapsible>
+                )}
+            </div>
+        </>
+    );
+}

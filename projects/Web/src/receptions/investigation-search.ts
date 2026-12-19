@@ -69,7 +69,7 @@ const uuid = /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i;
 const utc = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d{1,9}))?Z$/;
 const supportedTypes = new Set<string>(Object.values(packetTypes).map(([type]) => type));
 
-function parseUuid(value: unknown, key: string) {
+export function parseUuid(value: unknown, key: string) {
     if (typeof value !== "string" || value.length !== 36 || !uuid.test(value))
         throw new Error(`Invalid ${key} UUID.`);
     return value.toLowerCase();

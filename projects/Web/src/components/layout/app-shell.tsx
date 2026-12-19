@@ -66,14 +66,20 @@ const appearances = [
 export function AppShell() {
     const { appearance, setAppearance } = useAppearance();
     const investigation = useMatches({ select: presentedInvestigation });
-    const section = useMatches({ select: (matches) => matches.at(-1)?.fullPath });
+    const section = useMatches({
+        select: (matches) => {
+            const path = matches.at(-1)?.fullPath;
+            return path === "/nodes/$nodeId" ? "/nodes" : path;
+        },
+    });
     const notFound = useMatches({
         select: (matches) =>
             matches.some(({ status, _notFound }) => status === "notFound" || _notFound),
     });
     const search = investigation && investigationSearchParams(investigation.search);
     const mapSelected = investigation?.routeId === investigationRoutes.map;
-    const workspaceSelected = Boolean(investigation) || section === "/channels";
+    const workspaceSelected =
+        Boolean(investigation) || section === "/channels" || section === "/nodes";
     const currentSection =
         investigation?.fullPath ??
         (!notFound &&

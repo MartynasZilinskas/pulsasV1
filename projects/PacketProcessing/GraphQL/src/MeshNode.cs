@@ -7,6 +7,12 @@ public class MeshNode(RegistryNode row)
     [GraphQLType(typeof(NonNullType<IdType>))]
     public Guid Id => row.Id;
     public string PublicKey => row.PublicKey;
+
+    [GraphQLDescription(
+        "Observed path width of the advert supplying the latest accepted metadata, or null without a linked packet."
+    )]
+    public PathPrefixWidth? AdvertPathPrefixWidth => (PathPrefixWidth?)row.AdvertPathPrefixWidth;
+
     public string? Name => row.Name;
     public LegacyNodeRole? Role => (LegacyNodeRole?)row.Role;
     public string SourceType => row.SourceType;

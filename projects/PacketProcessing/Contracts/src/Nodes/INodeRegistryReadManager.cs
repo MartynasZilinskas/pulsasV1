@@ -11,7 +11,8 @@ public interface INodeRegistryReadManager
         string? Name,
         NodeRole? Role,
         string SourceType,
-        NodeLocation? Location
+        NodeLocation? Location,
+        short? AdvertPathPrefixWidth
     );
 
     record NodeLocation(double Latitude, double Longitude);

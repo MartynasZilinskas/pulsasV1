@@ -1,5 +1,6 @@
 "use client";
 
+import { createFocusRecovery } from "@ui-sdk/core";
 import { Button } from "@ui-sdk/react/button";
 import {
     Drawer,
@@ -785,6 +786,29 @@ export default function ChannelsPage({
     const thread = useRef<ChannelThreadHandle>(null);
     const channelTriggers = useRef(new Map<string, HTMLButtonElement>());
     const previousChannel = useRef(channelId);
+    const directoryNav = useRef<HTMLElement>(null);
+    const paging = useRef<HTMLButtonElement>(null);
+    const [pagingFocus] = useState(() =>
+        createFocusRecovery<{ count: number }>({
+            fallback: ({ props }) => {
+                const nav = directoryNav.current;
+                const items = nav?.querySelectorAll<HTMLButtonElement>("li button");
+                return (
+                    nav?.querySelector<HTMLButtonElement>(".ui-state-retry") ??
+                    items?.[props.count] ??
+                    items?.[props.count - 1]
+                );
+            },
+        }),
+    );
+    const canPage = !directory.isError && channels.length > 0 && directory.hasNextPage;
+    useLayoutEffect(() => {
+        if (paging.current)
+            return pagingFocus.bind(paging.current, {
+                key: "more",
+                props: { count: channels.length },
+            });
+    }, [canPage, channels.length, pagingFocus]);
 
     useLayoutEffect(() => {
         const prior = previousChannel.current;
@@ -868,6 +892,7 @@ export default function ChannelsPage({
                 }
             >
                 <nav
+                    ref={directoryNav}
                     className="channels-scroll"
                     aria-label="Channel directory"
                     onScroll={(event) => {
@@ -907,22 +932,31 @@ export default function ChannelsPage({
                             }}
                             retryLabel="Retry channels"
                         />
-                    ) : (
-                        directory.data &&
-                        channels.length > 0 && (
-                            <Button
-                                className="channels-control channels-more"
-                                disabled={directory.isFetchingNextPage || !directory.hasNextPage}
-                                focusableWhenDisabled
-                                onClick={() => directory.fetchNextPage()}
-                            >
-                                More channels
-                            </Button>
-                        )
+                    ) : canPage ? (
+                        <Button
+                            ref={paging}
+                            className="channels-control channels-directory-more"
+                            disabled={directory.isFetchingNextPage}
+                            focusableWhenDisabled
+                            onClick={moreChannels}
+                        >
+                            {directory.isFetchingNextPage
+                                ? "Loading more channels…"
+                                : "More channels"}
+                        </Button>
+                    ) : null}
+                    {channels.length > 0 && !directory.isError && (
+                        <p
+                            className={canPage ? "ks-visually-hidden" : "channels-directory-end"}
+                            role="status"
+                        >
+                            {directory.isFetchingNextPage
+                                ? "Loading more channels…"
+                                : !canPage
+                                  ? "All channels shown."
+                                  : ""}
+                        </p>
                     )}
-                    <p className="channels-page-status" role="status">
-                        {directory.isFetchingNextPage ? "Loading more channels…" : ""}
-                    </p>
                 </nav>
             </StateRegion>
         </section>

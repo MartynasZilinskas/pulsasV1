@@ -16,6 +16,16 @@ type Query {
   meshChannelById(id: ID!): MeshChannelByIdResult @cost(weight: "10")
   meshChannelMessageById(id: ID!): MeshChannelMessageByIdResult
     @cost(weight: "10")
+  meshNodeActivity(id: ID!): MeshNodeActivity @cost(weight: "12001")
+  meshNodeAdvertReceptions(id: ID!, first: Int, after: Cursor): MeshPacketReceptionConnection!
+    @cost(weight: "9001")
+    @listSize(
+      assumedSize: 100
+      slicingArguments: ["first"]
+      slicingArgumentDefaultValue: 20
+      sizedFields: ["edges"]
+      requireOneSlicingArgument: false
+    )
   meshNodeById(id: ID!): MeshNode @cost(weight: "10")
   meshNodes(first: Int, after: Cursor): MeshNodeConnection!
     @listSize(
@@ -116,6 +126,8 @@ type Query {
   ): MeshObserverFloodOverlapResult @cost(weight: "12001")
   "The configured initial map center, or null when none is configured."
   initialMapCenter: MapCenter
+  "Community minimum advert prefix length in bytes, or null when unset."
+  minimumAdvertPrefixBytes: Int
 }
 
 type Subscription {
@@ -291,10 +303,26 @@ type MeshChannelNotFoundError {
 type MeshNode {
   id: ID!
   publicKey: String!
+  "Observed path width of the advert supplying the latest accepted metadata, or null without a linked packet."
+  advertPathPrefixWidth: MeshPacketPathPrefixWidth
   name: String
   role: MeshNodeRole
   sourceType: String!
   location: NodeLocation
+}
+
+type MeshNodeActivity {
+  regionCode: String
+  firstSeenAt: Instant
+  lastReceivedAt: Instant
+  "Signed timestamp of the last accepted advert metadata, not a reception time."
+  lastAdvertAt: Instant
+  "Latest verified advert arrival in each observed region, most recent first."
+  heardIn: [MeshNodeRegionActivity!]!
+    @listSize(assumedSize: 100, requireOneSlicingArgument: false)
+  "Up to three peers ranked by total admitted direct and unique first-hop observations."
+  neighbors: [MeshNodeNeighbor!]!
+    @listSize(assumedSize: 3, requireOneSlicingArgument: false)
 }
 
 type MeshNodeConnection {
@@ -305,6 +333,18 @@ type MeshNodeConnection {
 type MeshNodeEdge {
   cursor: Cursor!
   node: MeshNode!
+}
+
+type MeshNodeNeighbor {
+  id: ID!
+  outgoing: Int!
+  incoming: Int!
+  observations: Int!
+}
+
+type MeshNodeRegionActivity {
+  regionCode: String!
+  lastReceivedAt: Instant!
 }
 
 type MeshObserver {

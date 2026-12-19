@@ -70,7 +70,12 @@ public class AdvertNodeManager(TrackingDbContext database, IClock clock) : IAdve
                 && row.Packet.Content.PayloadVersion == MeshCorePacket.SupportedPayloadVersion
                 && row.Packet.Content.SignatureVerification.Status == AdvertSignatureStatus.Verified
             )
-            .Select(row => new { row.ArrivedAt, row.Packet!.Content.PayloadFacts })
+            .Select(row => new
+            {
+                row.ArrivedAt,
+                row.Packet!.Content.PayloadFacts,
+                Packet = new AdvertPacket(row.Packet.Id, row.Packet.PathPrefixWidth),
+            })
             .SingleOrDefaultAsync(cancellationToken);
         if (stored?.PayloadFacts is not { PublicKey: { } key, Advert: { } advert })
         {
@@ -92,7 +97,8 @@ public class AdvertNodeManager(TrackingDbContext database, IClock clock) : IAdve
         return await PersistAsync(
             Convert.FromHexString(key),
             advert.Timestamp,
-            ReadAcceptedMetadata(claims, advert.Timestamp, stored.ArrivedAt.ToDateTimeOffset()),
+            ReadAcceptedMetadata(claims, advert.Timestamp, stored.ArrivedAt.ToDateTimeOffset())
+                .Select(metadata => metadata with { Packet = stored.Packet }),
             cancellationToken
         );
     }
@@ -144,6 +150,7 @@ public class AdvertNodeManager(TrackingDbContext database, IClock clock) : IAdve
                 node.Location = value.Location;
                 node.ModifiedAt = now;
                 node.AdvertMetadataTimestamp = timestamp;
+                node.LatestAdvertPacketId = value.Packet?.Id;
             }
         );
         database.MeshNodes.Add(node);
@@ -237,25 +244,35 @@ public class AdvertNodeManager(TrackingDbContext database, IClock clock) : IAdve
         if (accepted != 0)
         {
             var location = metadata.Location;
-            var visibleChanges = await identity
-                .Where(node =>
+            var packetId = metadata.Packet?.Id;
+            var width = metadata.Packet?.Width;
+            // A new packet with the same width changes provenance, not the registry display.
+            var visibleChange = await identity
+                .Select(node =>
                     (metadata.Name != null && node.Name != metadata.Name)
                     || node.Role != metadata.Role
                     || (metadata.UpdatesLocation && node.Location != location)
+                    || (
+                        node.LatestAdvertPacket == null
+                            ? (short?)null
+                            : node.LatestAdvertPacket.PathPrefixWidth
+                    ) != width
                 )
-                .ExecuteUpdateAsync(
-                    setters =>
-                        setters
-                            .SetProperty(node => node.Name, node => metadata.Name ?? node.Name)
-                            .SetProperty(node => node.Role, metadata.Role)
-                            .SetProperty(
-                                node => node.Location,
-                                node => metadata.UpdatesLocation ? metadata.Location : node.Location
-                            ),
-                    cancellationToken
-                );
+                .SingleAsync(cancellationToken);
+            await identity.ExecuteUpdateAsync(
+                setters =>
+                    setters
+                        .SetProperty(node => node.LatestAdvertPacketId, packetId)
+                        .SetProperty(node => node.Name, node => metadata.Name ?? node.Name)
+                        .SetProperty(node => node.Role, metadata.Role)
+                        .SetProperty(
+                            node => node.Location,
+                            node => metadata.UpdatesLocation ? metadata.Location : node.Location
+                        ),
+                cancellationToken
+            );
 
-            if (visibleChanges != 0)
+            if (visibleChange)
             {
                 changed = Option.Some(id);
             }
@@ -267,5 +284,10 @@ public class AdvertNodeManager(TrackingDbContext database, IClock clock) : IAdve
         return changed;
     }
 
-    private record Metadata(string? Name, NodeRole Role, bool UpdatesLocation, Point? Location);
+    private record AdvertPacket(Guid Id, short Width);
+
+    private record Metadata(string? Name, NodeRole Role, bool UpdatesLocation, Point? Location)
+    {
+        public AdvertPacket? Packet { get; init; }
+    }
 }

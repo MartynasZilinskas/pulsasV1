@@ -1,39 +1,259 @@
-.nodes-page input {
-    display: block;
-    inline-size: 100%;
-    margin-block: 0.375rem 1rem;
-    padding: 0.625rem 0.75rem;
+@import "../../components/ui/data-table.css";
+
+.nodes-page {
+    display: grid;
+    grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+    block-size: 100%;
+    background: var(--ks-paper);
+}
+.nodes-list {
+    display: grid;
+    grid-template-rows: auto minmax(0, 1fr);
+    grid-template-columns: minmax(0, 1fr);
+    min-inline-size: 0;
+    min-block-size: 0;
+}
+.nodes-toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.5rem 0.75rem;
+    padding: 0.625rem;
+    border-block-end: 1px solid var(--ks-rule);
+    color: var(--ks-muted);
+    font: 0.8125rem/1.35 var(--ks-sans);
+}
+.nodes-search {
+    position: relative;
+    flex: 1 1 18rem;
+    min-inline-size: 0;
+}
+.nodes-search svg {
+    position: absolute;
+    inset-inline-start: 0.625rem;
+    inset-block-start: 50%;
+    translate: 0 -50%;
+    pointer-events: none;
+}
+.nodes-toolbar svg {
+    inline-size: 1rem;
+    block-size: 1rem;
+    color: var(--ks-muted);
+}
+.nodes-search input,
+.nodes-type button {
+    min-block-size: 2rem;
+    padding: 0.25rem 0.625rem;
     border: 1px solid var(--ks-control-edge);
     border-radius: var(--ks-radius);
     background: var(--ks-input);
     color: var(--ks-ink);
-    font: 1rem/1.5 var(--ks-sans);
+    font: inherit;
 }
-.nodes-page input:focus-visible {
+.nodes-search input {
+    inline-size: 100%;
+    padding-inline-start: 2rem;
+}
+.nodes-search input::placeholder {
+    color: var(--ks-muted);
+    opacity: 1;
+}
+.nodes-type,
+.nodes-type button,
+.nodes-options [role="option"] {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+}
+.nodes-type button {
+    inline-size: 8.75rem;
+    cursor: pointer;
+}
+.nodes-toolbar :is(input, button):focus-visible {
     outline: 2px solid var(--ks-focus);
     outline-offset: 2px;
 }
-.nodes-page input::placeholder {
-    color: var(--ks-muted);
+.nodes-options {
+    min-inline-size: var(--anchor-width);
+    max-block-size: var(--available-height);
+    overflow: auto;
+    padding: 0.25rem;
+    border: 1px solid var(--ks-control-edge);
+    border-radius: var(--ks-radius);
+    background: var(--ks-raised);
+    color: var(--ks-ink);
+    font: inherit;
+    box-shadow: 0 8px 24px var(--ks-shadow);
 }
-.nodes-page label {
-    display: block;
-    margin-block-start: 1.25rem;
-    font-weight: 600;
+.nodes-options [role="option"] {
+    min-block-size: 2rem;
+    padding-inline: 0.5rem;
+    border-radius: 0.125rem;
+    cursor: pointer;
 }
-.nodes-page output,
-.nodes-page code {
-    color: var(--ks-muted);
+.nodes-type button:is(:hover, [data-open]),
+.nodes-options [data-highlighted] {
+    background: var(--ks-accent-wash);
+    color: var(--ks-accent);
 }
-.nodes-page ul {
-    margin-block: 0.75rem;
+.nodes-options [data-highlighted] {
+    outline: 1px solid var(--ks-focus);
+    outline-offset: -1px;
+}
+.nodes-toolbar output {
+    margin-inline-start: auto;
+    font-size: 0.75rem;
+    font-variant-numeric: tabular-nums;
+}
+.nodes-scroll {
+    container-type: inline-size;
+}
+.nodes-scroll:focus-visible {
+    outline-offset: -2px;
+}
+.nodes-table {
+    min-inline-size: 58rem;
+}
+.nodes-col-prefix {
+    inline-size: 5.75rem;
+}
+.nodes-col-role {
+    inline-size: 8rem;
+}
+.nodes-col-publicKey,
+.nodes-col-sourceType {
+    inline-size: 17%;
+}
+.nodes-col-location {
+    inline-size: 24%;
+}
+.nodes-table thead th {
     padding: 0;
+    background: var(--ks-chrome-heading);
 }
-.nodes-page li {
+.nodes-table th button {
+    display: flex;
+    align-items: center;
+    gap: 0.375rem;
+    inline-size: 100%;
+    block-size: 100%;
+    min-block-size: 2.25rem;
+    padding: 0 0.625rem;
+    border: 0;
+    color: inherit;
+    background: transparent;
+    font: inherit;
+    cursor: pointer;
+}
+.nodes-table th button:focus-visible {
+    outline-offset: -2px;
+}
+.nodes-table th[aria-sort] button {
+    color: var(--ks-accent);
+}
+.nodes-table th button:is(:hover, :focus-visible) {
+    color: var(--ks-ink);
+    background: var(--ks-accent-wash);
+}
+.nodes-message td {
+    block-size: 2.75rem;
+    color: var(--ks-muted);
+}
+.nodes-message div {
+    position: sticky;
+    inset-inline-start: 0.625rem;
     display: flex;
     flex-wrap: wrap;
-    justify-content: space-between;
-    gap: 0.25rem 1rem;
-    border-block-start: 1px solid var(--ks-rule);
-    padding-block: 0.75rem;
+    align-items: center;
+    gap: 0.25rem 0.5rem;
+    inline-size: fit-content;
+    max-inline-size: calc(100cqi - 1.25rem);
+    padding-block: 0.5rem;
+    line-height: 1.4;
+}
+.nodes-message [role="alert"] {
+    color: var(--ks-ink);
+}
+.nodes-message button {
+    min-block-size: 2rem;
+    padding: 0.25rem 0.625rem;
+    border: 1px solid var(--ks-control-edge);
+    border-radius: var(--ks-radius);
+    background: var(--ks-input);
+    color: var(--ks-accent);
+    font: 625 0.75rem/1.3 var(--ks-sans);
+    cursor: pointer;
+}
+.nodes-message button:is(:hover, :focus-visible) {
+    border-color: var(--ks-accent);
+    background: var(--ks-accent-wash);
+}
+.nodes-table .ks-data-row td {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    cursor: pointer;
+}
+.nodes-table tr[aria-current] td {
+    background: var(--ks-accent-wash);
+}
+.nodes-table tr[aria-current] {
+    outline: 1px solid var(--ks-accent);
+    outline-offset: -1px;
+}
+.nodes-table tr:focus-visible,
+.nodes-overview:focus-visible {
+    outline: 2px solid var(--ks-focus);
+    outline-offset: -2px;
+}
+.nodes-name {
+    font-weight: 600;
+}
+.nodes-table .nodes-role[data-tone] {
+    background: var(--ks-tone-fill);
+    color: var(--ks-tone-ink);
+    font: 640 0.75rem/1.3 var(--ks-sans);
+}
+.nodes-role .ks-glyph {
+    display: inline-block;
+    inline-size: 0.75rem;
+    block-size: 0.75rem;
+    margin-inline-end: 0.375rem;
+    vertical-align: -0.125rem;
+}
+.nodes-table .ks-public-key,
+.nodes-table .ks-data-row td:last-child {
+    color: var(--ks-muted);
+    font: 0.75rem/1.3 var(--ks-mono);
+}
+.nodes-backdrop {
+    background: rgb(14 28 22 / 45%);
+}
+.nodes-drawer {
+    --panel-header-content-size: 2.75rem;
+    --panel-background: var(--ks-raised);
+    block-size: var(--visual-viewport-height, 100dvh);
+    inline-size: min(100dvw, 26rem);
+}
+@media (width < 40rem) {
+    .nodes-search {
+        flex-basis: 100%;
+    }
+    .nodes-table {
+        min-inline-size: 54rem;
+    }
+}
+@media (pointer: coarse) {
+    .nodes-overview {
+        --panel-header-content-size: 2.75rem;
+    }
+    .nodes-toolbar :is(input, button),
+    .nodes-options [role="option"],
+    .nodes-message button,
+    .nodes-table th button {
+        min-block-size: 2.75rem;
+    }
+    .nodes-search input {
+        font-size: 1rem;
+    }
 }

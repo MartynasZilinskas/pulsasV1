@@ -172,15 +172,15 @@ async function withChannels(options, verify, search = "", scenario = {}) {
             if (scenario.delay) await new Promise((resolve) => setTimeout(resolve, scenario.delay));
             let data;
             if (kind === "directory") {
-                const items = scenario.emptyDirectory
-                    ? []
-                    : after
-                      ? [channel("quiet", "#off-grid")]
-                      : [channel(), channel("field-test", "Field test")];
+                const items =
+                    scenario.completeDirectory ??
+                    (after
+                        ? [channel("quiet", "#off-grid")]
+                        : [channel(), channel("field-test", "Field test")]);
                 data = {
                     meshChannels: connection(
                         items,
-                        !scenario.emptyDirectory && !after,
+                        !scenario.completeDirectory && !after,
                         "directory-next",
                     ),
                 };
@@ -673,8 +673,26 @@ test("production channel directory uses read-only API data, URL selection and re
             .waitFor();
         assert.ok(await page.getByText("Select a channel", { exact: true }).isVisible());
         assert.equal(await page.getByText("Fixture", { exact: true }).count(), 0);
-        await page.getByRole("button", { name: "More channels", exact: true }).press("Enter");
+        const more = page.getByRole("button", { name: "More channels", exact: true });
+        await more.press("Enter");
         await browseChannel(page, "#off-grid").waitFor();
+        const complete = page.getByText("All channels shown.", { exact: true });
+        await complete.waitFor();
+        assert.equal(await more.count(), 0);
+        await browseChannel(page, "#off-grid")
+            .and(page.locator(":focus"))
+            .waitFor({ timeout: 2000 });
+        assert.ok(
+            await complete.evaluate((status) => {
+                const text = document.createRange();
+                text.selectNodeContents(status);
+                const label = text.getBoundingClientRect();
+                const directory = status.closest("nav").getBoundingClientRect();
+                const center = (box) => box.x + box.width / 2;
+                return Math.abs(center(label) - center(directory)) < 1;
+            }),
+            "center the end of the channel directory",
+        );
         await browseChannel(page, "Public").click();
         await waitRows(page, 20);
         assert.equal(new URL(page.url()).searchParams.get("channel"), "public");
@@ -1273,13 +1291,33 @@ test("directory, message and evidence failures have bounded recovery", async () 
     }
 });
 
+test("a complete channel directory has no disabled paging button", async () => {
+    await withChannels(
+        {
+            viewport: { width: 390, height: 844 },
+            colorScheme: "dark",
+            isMobile: true,
+            hasTouch: true,
+        },
+        async (page) => {
+            await browseChannel(page, "#test").waitFor();
+            await page.getByText("All channels shown.", { exact: true }).waitFor();
+            assert.equal(await page.getByRole("button", { name: "More channels" }).count(), 0);
+        },
+        "",
+        { completeDirectory: [channel("test", "#test")] },
+    );
+});
+
 test("empty channels, empty evidence and missing URL channel remain distinct", async () => {
     await withChannels(
         {},
         async (page) => {
             await page.getByText("Channel unavailable", { exact: true }).waitFor();
             await page.getByRole("button", { name: "Back to channels", exact: true }).click();
-            await page.getByRole("button", { name: "More channels", exact: true }).click();
+            await page
+                .getByRole("button", { name: "More channels", exact: true })
+                .click({ position: { x: 4, y: 12 } });
             await browseChannel(page, "#off-grid").click();
             await page.getByText("No messages in this channel", { exact: true }).waitFor();
             await browseChannel(page, "Field test").click();
@@ -1294,9 +1332,10 @@ test("empty channels, empty evidence and missing URL channel remain distinct", a
         {},
         async (page) => {
             await page.getByText("No public channels available", { exact: true }).waitFor();
+            assert.equal(await page.getByText("All channels shown.").count(), 0);
         },
         "",
-        { emptyDirectory: true },
+        { completeDirectory: [] },
     );
 });
 
@@ -1419,8 +1458,12 @@ test("mobile drill-down, focus recovery, enlarged text and both themes", async (
                     const leftInset = moreBox.x - navBox.x;
                     const rightInset = navBox.x + navBox.width - moreBox.x - moreBox.width;
                     assert.ok(
-                        leftInset >= 0 && leftInset <= 21 && Math.abs(leftInset - rightInset) <= 1,
-                        "Paging spans the directory with matching side insets",
+                        Math.abs(leftInset) <= 1 && Math.abs(rightInset) <= 1,
+                        "Paging spans the full directory row",
+                    );
+                    assert.equal(
+                        await more.evaluate((button) => getComputedStyle(button).borderWidth),
+                        "0px",
                     );
                     assert.ok(
                         moreBox.height >= 44 && moreBox.height < 55,

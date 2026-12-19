@@ -18,7 +18,8 @@ public class NodeRegistryReadManager(IDbContextFactory<TrackingDbContext> databa
             node.Name,
             node.Role,
             node.SourceType.ToString(),
-            node.Location == null ? null : new NodeLocation(node.Location.Y, node.Location.X)
+            node.Location == null ? null : new NodeLocation(node.Location.Y, node.Location.X),
+            node.LatestAdvertPacket == null ? null : node.LatestAdvertPacket.PathPrefixWidth
         );
 
     public async Task<ImmutableArray<RegistryNode>> ReadPageAsync(

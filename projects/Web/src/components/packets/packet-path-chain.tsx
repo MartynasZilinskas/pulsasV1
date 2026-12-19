@@ -17,6 +17,7 @@ import {
 } from "@ui-sdk/react/tooltip";
 import { useState } from "react";
 import { PublicKey } from "../public-key";
+import { tooltipHoverDelay } from "../ui/tooltip-delay";
 import "../ui/badge.css";
 import "./packet-path-chain.css";
 
@@ -260,7 +261,7 @@ export function PacketPathChain({
                     </PopoverContent>
                 </Popover>
             )}
-            <Tooltip controller={tooltip} type="description">
+            <Tooltip controller={tooltip} type="description" delay={tooltipHoverDelay}>
                 <TooltipContent<string>
                     className="ks-badge-tooltip"
                     aria-label="Packet hop summary"

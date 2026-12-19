@@ -468,7 +468,7 @@ export function PacketTable({
 
     const table = (
         <div
-            className="packet-reception-table-scroll"
+            className="ks-data-scroll packet-reception-table-scroll"
             data-packet-table-scroll
             ref={scroller}
             tabIndex={0}
@@ -510,7 +510,7 @@ export function PacketTable({
             }}
         >
             <table
-                className="packet-reception-table"
+                className="ks-data-table packet-reception-table"
                 data-compact={compact || undefined}
                 aria-labelledby={caption}
                 aria-rowcount={rows.length ? rows.length + 1 : undefined}
@@ -799,7 +799,7 @@ function PacketTableEntry({
         <>
             {leading}
             <tr
-                className="packet-reception-row"
+                className="ks-data-row packet-reception-row"
                 data-reception-id={row.id}
                 data-row-index={index}
                 data-selected={selected ? "" : undefined}

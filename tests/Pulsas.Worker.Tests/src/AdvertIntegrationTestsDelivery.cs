@@ -1189,7 +1189,12 @@ public partial class AdvertIntegrationTestsDelivery(GeographyDatabase geographyD
             Assert.Equal(NodeRole.Repeater, node.Role);
             Assert.Equal(MeshNodeSourceType.ObservedAdvert, node.SourceType);
             Assert.Equal((long)receivedAt.ToUnixTimeSeconds(), node.AdvertMetadataTimestamp);
-            Assert.Null(node.LatestAdvertPacketId);
+            var packetId = await database
+                .MeshPacketReceptions.Where(row => row.Id == scenario.Receptions[round - 1])
+                .Select(row => row.PacketId)
+                .SingleAsync();
+            Assert.NotNull(packetId);
+            Assert.Equal(packetId, node.LatestAdvertPacketId);
             Assert.Null(node.LatestAdvertHeardAt);
         }
     }
@@ -1234,14 +1239,14 @@ public partial class AdvertIntegrationTestsDelivery(GeographyDatabase geographyD
         await database
             .MeshPacketReceptions.Where(row => receptions.Contains(row.Id))
             .ExecuteDeleteAsync();
-        await database.MeshPackets.Where(row => packetIds.Contains(row.Id)).ExecuteDeleteAsync();
-        await database
-            .PacketContents.Where(row => contentIds.Contains(row.Id))
-            .ExecuteDeleteAsync();
         foreach (var node in nodes)
         {
             await database.MeshNodes.Where(row => row.PublicKey == node).ExecuteDeleteAsync();
         }
+        await database.MeshPackets.Where(row => packetIds.Contains(row.Id)).ExecuteDeleteAsync();
+        await database
+            .PacketContents.Where(row => contentIds.Contains(row.Id))
+            .ExecuteDeleteAsync();
         await database.Observers.Where(row => row.PublicKey == observer).ExecuteDeleteAsync();
         await database.Brokers.Where(row => row.Endpoint == broker).ExecuteDeleteAsync();
     }

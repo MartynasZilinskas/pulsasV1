@@ -496,7 +496,7 @@ test("compact bottom navigation keeps visible labels, accessible names, and SDK 
     }
 });
 
-test("SDK agents can search Nodes without a gateway connection", async () => {
+test("SDK agents can search and filter Nodes without a gateway connection", async () => {
     await withShell(
         {},
         async (page) => {
@@ -504,13 +504,24 @@ test("SDK agents can search Nodes without a gateway connection", async () => {
             await assertSection(page, "Nodes");
             const result = await page.evaluate(async () => {
                 const { agent } = await import("/tests/app-agent.mjs");
+                const type = agent
+                    .snapshot()
+                    .find((entry) => entry.component === "select" && /type/i.test(entry.label));
+                if (!type) throw new Error("Node type filter not found");
                 return agent.act({
-                    steps: [{ ref: "Search nodes", action: "setValue", args: ["relay"] }],
+                    steps: [
+                        { ref: "Search nodes", action: "setValue", args: ["relay"] },
+                        { ref: type.ref, action: "setValue", args: ["REPEATER"] },
+                    ],
                 });
             });
             assert.equal(result.ok, true, result.error?.message);
             const input = page.getByRole("searchbox", { name: "Search nodes" });
             assert.equal(await input.inputValue(), "relay");
+            assert.match(
+                await page.getByRole("combobox", { name: /type/i }).innerText(),
+                /Repeater/,
+            );
         },
         true,
     );

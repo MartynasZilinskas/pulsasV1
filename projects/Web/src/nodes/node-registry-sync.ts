@@ -136,7 +136,11 @@ async function loadRegistry(run: RegistryRun) {
             const { edges, pageInfo } = page.meshNodes;
             const nodes = edges.map(({ node }) => node).filter((node) => !liveIds.has(node.id));
             for (const node of nodes) seenIds.add(node.id);
-            applyRegistryPage(nodes, pageInfo.hasNextPage ? undefined : seenIds);
+            applyRegistryPage(
+                nodes,
+                page.minimumAdvertPrefixBytes,
+                pageInfo.hasNextPage ? undefined : seenIds,
+            );
 
             if (!pageInfo.hasNextPage) return;
             if (!pageInfo.endCursor || pageInfo.endCursor === after)

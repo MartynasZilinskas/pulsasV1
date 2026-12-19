@@ -4,6 +4,7 @@ import {
     WorkspaceResizeHandle,
     workspaceGripWidth,
 } from "../../components/ui/workspace-resize-handle";
+import "./packet-split-layout.css";
 
 const splitLayoutStyle = { "--workspace-grip-width": `${workspaceGripWidth}px` } as CSSProperties;
 
@@ -14,10 +15,14 @@ function clamp(width: number, min: number, max: number) {
 export function PacketSplitLayout({
     filters,
     details,
+    detailsResizeLabel = "Resize reception details",
+    nodeOverview = false,
     children,
 }: {
     filters?: ReactNode;
     details?: ReactNode;
+    detailsResizeLabel?: string;
+    nodeOverview?: boolean;
     children: ReactNode;
 }) {
     const group = useRef<HTMLDivElement>(null);
@@ -54,7 +59,7 @@ export function PacketSplitLayout({
     const filterMin = hasFilters ? 14 * rem : 0;
     const detailMin = hasDetails ? 13.5 * rem : 0;
     const filterHeadroom = hasFilters ? 6 * rem : 0;
-    const detailHeadroom = hasDetails ? 9.5 * rem : 0;
+    const detailHeadroom = hasDetails ? (nodeOverview ? 30.5 : 9.5) * rem : 0;
     // Reserve a 34rem table at standard text size; enlarged text can scroll inside the table.
     const defaultSideSpace = (Number(hasFilters) + Number(hasDetails)) * 14.5 * rem;
     const centerMin = Math.max(0, Math.min(34 * Math.min(rem, 16), available - defaultSideSpace));
@@ -76,10 +81,9 @@ export function PacketSplitLayout({
         filterMin,
         filterMax,
     );
+    const defaultDetails = nodeOverview ? 400 : clamp(width * 0.19, 14.5 * rem, 17 * rem);
     const detailWidth = clamp(
-        preferred.details === undefined
-            ? clamp(width * 0.19, 14.5 * rem, 17 * rem)
-            : preferred.details * rem,
+        preferred.details === undefined ? defaultDetails : preferred.details * rem,
         detailMin,
         detailMax,
     );
@@ -167,7 +171,7 @@ export function PacketSplitLayout({
                 <WorkspaceResizeHandle
                     className="packets-split-handle"
                     data-packets-resize="details"
-                    aria-label="Resize reception details"
+                    aria-label={detailsResizeLabel}
                 />
             )}
             {canResize && (

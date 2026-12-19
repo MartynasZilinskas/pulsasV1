@@ -16,6 +16,7 @@ import {
 } from "../../generated/graphql";
 import { nodeRegistryStore } from "../../nodes/node-registry";
 import { nextPage, observerLabel, packetGraphQL, receptionRow } from "../../receptions/packet-data";
+import { pathPrefixBytes } from "../../receptions/path-prefix";
 
 type Candidate = {
     id: string;
@@ -83,7 +84,6 @@ const outcomes = {
     UNRESOLVED: "Unresolved",
     UNKNOWN: "Unknown",
 } as const;
-const widths = { ONE_BYTE: 1, TWO_BYTES: 2, THREE_BYTES: 3, RESERVED: null } as const;
 const pathStatus = {
     RESOLVED: "Resolved",
     PARTIAL: "Partial",
@@ -226,7 +226,7 @@ function packetPath(
     const direct =
         assessment?.pathKind === "DIRECT_REMAINING_ROUTE" ||
         (!assessment && (packet.routeType === "DIRECT" || packet.routeType === "TRANSPORT_DIRECT"));
-    const prefixWidth = widths[packet.pathPrefixWidth];
+    const prefixWidth = pathPrefixBytes[packet.pathPrefixWidth];
     const hops: Path["hops"] = assessment
         ? assessment.hops.map((hop) => ({
               id: String(hop.position),
