@@ -2,9 +2,10 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { chromium } from "playwright";
 import { createServer } from "vite";
+import { emptyPacketHistogram } from "./empty-packet-histogram.mjs";
 
 test(
-    "the app root retains the live registry and socket across route navigation",
+    "Nodes searches the shared registry and reflects live changes without resubscribing",
     { timeout: 30000 },
     async (t) => {
         const gateway = "http://127.0.0.1:5100";
@@ -50,6 +51,10 @@ test(
                 return route.fulfill({ json: { data: { meshPacketReceptions: empty } } });
             if (operationName === "PacketFilterOptions")
                 return route.fulfill({ json: { data: { observers: empty, regions: empty } } });
+            if (operationName === "PacketReceptionHistogram")
+                return route.fulfill({
+                    json: { data: { meshPacketReceptionHistogram: emptyPacketHistogram } },
+                });
             pages++;
             assert.match(query, /meshNodes/);
             return route.fulfill({
@@ -111,6 +116,13 @@ test(
 
         await page.getByRole("link", { name: "Nodes", exact: true }).click();
         await page.waitForURL(`${origin}/nodes`);
+        const main = page.getByRole("main");
+        await main.getByRole("heading", { name: "Nodes", level: 1 }).waitFor();
+        const search = main.getByRole("searchbox", { name: "Search nodes" });
+        const snapshot = main.getByText("Snapshot", { exact: true });
+        await snapshot.waitFor();
+        await search.fill("live");
+        await snapshot.waitFor({ state: "hidden" });
         assert.deepEqual(await readRegistry(), {
             name: "Snapshot",
             loadStatus: "complete",
@@ -121,13 +133,11 @@ test(
             JSON.stringify({
                 type: "next",
                 id,
-                payload: { data: { meshNodeChanged: { ...node, name: "Live" } } },
+                payload: { data: { meshNodeChanged: { ...node, name: "Live relay" } } },
             }),
         );
-        await page.waitForFunction(async () => {
-            const { getMeshNode } = await import("/src/nodes/node-registry.ts");
-            return getMeshNode("node-id")?.name === "Live";
-        });
+        await main.getByText("Live relay", { exact: true }).waitFor();
+        assert.equal((await readRegistry()).name, "Live relay");
 
         assert.equal(active[0].completed, undefined);
         assert.equal(subscriptions.filter((operation) => operation.id).length, 1);

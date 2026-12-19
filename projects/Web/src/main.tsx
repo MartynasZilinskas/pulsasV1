@@ -27,6 +27,7 @@ import { SectionPage } from "./routes/section-page";
 const MapPage = lazy(() => import("./routes/map/page"));
 const PacketsPage = lazy(() => import("./routes/packets/page"));
 const ChannelsPage = lazy(() => import("./routes/channels/page"));
+const NodesPage = lazy(() => import("./routes/nodes/page"));
 
 function ChannelsRoute() {
     const { channel } = useSearch({ from: "/app/channels" });
@@ -122,7 +123,12 @@ const map = createRoute({
 const nodes = createRoute({
     getParentRoute: () => appRoute,
     path: "/nodes",
-    component: () => <SectionPage section="Nodes" />,
+    component: () => (
+        <Suspense fallback={<LoadingState label="Loading nodes" />}>
+            <NodesPage />
+        </Suspense>
+    ),
+    errorComponent: RouteFailure,
 });
 const observers = createRoute({
     getParentRoute: () => appRoute,

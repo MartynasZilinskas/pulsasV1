@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
 import { chromium } from "playwright";
+import { emptyPacketHistogram } from "./empty-packet-histogram.mjs";
 
 const origin = `http://127.0.0.1:${process.env.PULSAS_WEB_TEST_PORT ?? 5173}`;
 const primarySections = ["Packets", "Channels", "Map", "Nodes"];
@@ -37,6 +38,10 @@ async function withShell(options, verify, useAgent = false) {
                 return route.fulfill({ json: { data: { meshPacketReceptions: empty } } });
             if (operationName === "PacketFilterOptions")
                 return route.fulfill({ json: { data: { observers: empty, regions: empty } } });
+            if (operationName === "PacketReceptionHistogram")
+                return route.fulfill({
+                    json: { data: { meshPacketReceptionHistogram: emptyPacketHistogram } },
+                });
             if (query.includes("meshChannels"))
                 return route.fulfill({ json: { data: { meshChannels: empty } } });
         }
@@ -88,6 +93,10 @@ async function assertSection(page, name) {
             .evaluate((node) => getComputedStyle(node).position === "fixed");
         assert.equal(await page.getByRole("contentinfo").isVisible(), !bottomNav);
         await page.getByRole("region", { name: `${name} workspace`, exact: true }).waitFor();
+        return;
+    }
+    if (name === "Nodes") {
+        await page.getByRole("main").getByRole("searchbox").waitFor();
         return;
     }
     assert.match(await page.getByRole("main").innerText(), /not built yet/);
@@ -337,11 +346,8 @@ test("small and enlarged-text layouts scroll content clear of the bottom navigat
     for (const width of [320, 768, 1024]) {
         await withShell({ viewport: { width, height: 600 } }, async (page) => {
             await assertNoOverflow(page);
-            await page
-                .getByRole("navigation")
-                .getByRole("link", { name: "Nodes", exact: true })
-                .click();
-            await assertSection(page, "Nodes");
+            await page.goto(`${origin}/observers`);
+            await assertSection(page, "Observers");
             await page.evaluate(() => {
                 document.documentElement.style.fontSize = "20px";
                 const content = document.querySelector(".app-section-message");
@@ -351,7 +357,7 @@ test("small and enlarged-text layouts scroll content clear of the bottom navigat
                 );
                 content.prepend(paragraph);
             });
-            const lastMessage = page.getByText("The Nodes view has no live data connection.", {
+            const lastMessage = page.getByText("The Observers view has no live data connection.", {
                 exact: true,
             });
             await lastMessage.scrollIntoViewIfNeeded();
@@ -488,6 +494,26 @@ test("compact bottom navigation keeps visible labels, accessible names, and SDK 
             true,
         );
     }
+});
+
+test("SDK agents can search Nodes without a gateway connection", async () => {
+    await withShell(
+        {},
+        async (page) => {
+            await page.getByRole("link", { name: "Nodes", exact: true }).click();
+            await assertSection(page, "Nodes");
+            const result = await page.evaluate(async () => {
+                const { agent } = await import("/tests/app-agent.mjs");
+                return agent.act({
+                    steps: [{ ref: "Search nodes", action: "setValue", args: ["relay"] }],
+                });
+            });
+            assert.equal(result.ok, true, result.error?.message);
+            const input = page.getByRole("searchbox", { name: "Search nodes" });
+            assert.equal(await input.inputValue(), "relay");
+        },
+        true,
+    );
 });
 
 test("SDK agents discover and operate shell navigation at desktop and mobile widths", async () => {

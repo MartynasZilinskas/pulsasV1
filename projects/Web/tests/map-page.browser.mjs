@@ -3439,6 +3439,15 @@ test("small node edge toggle hides the panel without moving or reframing the map
         const toggle = page.getByRole("button", { name: "Hide nodes", exact: true });
         const bounds = await toggle.boundingBox();
         const header = await page.locator(".map-active-header").boundingBox();
+        const panel = page.locator(".map-workspace-node-panel");
+        assert.equal(
+            await panel.evaluate((node) => getComputedStyle(node).borderTopRightRadius),
+            "0px",
+        );
+        assert.equal(
+            await toggle.evaluate((node) => getComputedStyle(node).borderLeftWidth),
+            "0px",
+        );
         assert.ok(bounds.width <= 32, "desktop edge tab stays narrow");
         assert.ok(
             Math.abs(bounds.height - header.height) < 1,
@@ -3449,6 +3458,9 @@ test("small node edge toggle hides the panel without moving or reframing the map
             .getByRole("listbox", { name: "Nodes in view", exact: true })
             .waitFor({ state: "hidden" });
         const show = page.getByRole("button", { name: "Show nodes", exact: true });
+        assert.ok(
+            await show.evaluate((node) => parseFloat(getComputedStyle(node).borderLeftWidth) > 0),
+        );
         assert.ok((await show.boundingBox()).x < 20);
         assert.ok(
             (await show.boundingBox()).height <= 32,
