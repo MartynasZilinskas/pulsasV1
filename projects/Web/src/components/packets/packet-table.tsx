@@ -16,11 +16,9 @@ import {
 import { flushSync } from "react-dom";
 import type { PacketGroup } from "../../receptions/packet-groups";
 import {
-    fitGroupColumns,
     GroupCells,
     GroupColumnHeading,
     groupColumns,
-    resetGroupColumns,
     stackedGroupColumns,
 } from "./packet-group-row";
 import { LucideGlyph, type LucideGlyphName } from "../ui/lucide-glyph";
@@ -70,6 +68,10 @@ export const packetFeedStatus = {
 >;
 
 const columns = ["Code", "Type", "Transport", "Summary", "Region", "Age"];
+const fittedColumns = [
+    ["--transport-content", ".ks-route-badge"],
+    ["--paths-content", ".packet-group-paths"],
+];
 export const rowHeight = 40;
 const overscan = 6;
 const loadAhead = 16 * rowHeight;
@@ -413,13 +415,28 @@ export function PacketTable({
     );
     useLayoutEffect(() => {
         const table = head.current?.closest("table");
-        if (!groups || !table) return;
-        return () => resetGroupColumns(table);
-    }, [groups, stacked, resetKey]);
+        if (compact || !table) return;
+        return () => {
+            for (const [property] of fittedColumns) table.style.removeProperty(property);
+        };
+    }, [compact, groups, stacked, resetKey]);
     useLayoutEffect(() => {
         const table = head.current?.closest("table");
-        if (groups && table) fitGroupColumns(table);
-    }, [groups, stacked, resetKey, rows, start, end]);
+        if (compact || !table) return;
+        const rem = parseFloat(getComputedStyle(document.documentElement).fontSize);
+        const widths = fittedColumns.map(([, selector]) => {
+            let width = 0;
+            for (const element of table.querySelectorAll(selector)) {
+                width = Math.max(width, element.getBoundingClientRect().width);
+            }
+            return Math.ceil(width) / rem;
+        });
+        // Keep the widest mounted values as virtualized rows scroll out of view.
+        for (const [index, [property]] of fittedColumns.entries()) {
+            const previous = parseFloat(table.style.getPropertyValue(property)) || 0;
+            if (widths[index] > previous) table.style.setProperty(property, `${widths[index]}rem`);
+        }
+    }, [compact, groups, stacked, resetKey, rows, start, end]);
     const focusedIndex =
         focusedId === null
             ? -1

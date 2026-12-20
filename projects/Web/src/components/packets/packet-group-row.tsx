@@ -10,32 +10,6 @@ const details = ["Summary", "Regions", "Obs", "Paths", "First heard"];
 export const groupColumns = ["Code", "Type", "Transport", ...details];
 export const stackedGroupColumns = ["Code", "Type / Transport", ...details];
 
-const fittedColumns = [
-    ["--transport-content", ".ks-route-badge"],
-    ["--observer-content", ".packet-group-observers"],
-    ["--paths-content", ".packet-group-paths"],
-];
-
-export function fitGroupColumns(table: HTMLTableElement) {
-    const rem = parseFloat(getComputedStyle(document.documentElement).fontSize);
-    const widths = fittedColumns.map(([, selector]) => {
-        let width = 0;
-        for (const element of table.querySelectorAll(selector)) {
-            width = Math.max(width, element.getBoundingClientRect().width);
-        }
-        return Math.ceil(width) / rem;
-    });
-    // Keep the widest mounted values as virtualized rows scroll out of view.
-    for (const [index, [property]] of fittedColumns.entries()) {
-        const previous = parseFloat(table.style.getPropertyValue(property)) || 0;
-        if (widths[index] > previous) table.style.setProperty(property, `${widths[index]}rem`);
-    }
-}
-
-export function resetGroupColumns(table: HTMLTableElement) {
-    for (const [property] of fittedColumns) table.style.removeProperty(property);
-}
-
 export function GroupColumnHeading({ title }: { title: string }) {
     const [primary, secondary] = title.split(" / ");
     return (

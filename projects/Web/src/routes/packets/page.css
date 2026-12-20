@@ -69,11 +69,6 @@
     min-block-size: 0;
     block-size: auto;
 }
-.packets-page .packet-reception-table .packet-reception-age {
-    display: block;
-    overflow: hidden;
-    text-overflow: ellipsis;
-}
 .packets-search-field .ks-traffic-hash-control {
     margin-block-end: 0;
 }
@@ -244,27 +239,8 @@
     .packets-page .packet-reception-table-scroll {
         container: packet-list / inline-size;
     }
-    .packets-page .packet-reception-table:not([data-groups]) {
-        --packet-cell-padding: 0.5rem;
-        min-inline-size: 34rem;
-    }
-    .packets-page .packet-reception-table :is(th, td) {
-        padding-inline: var(--packet-cell-padding);
-    }
-    .packets-page .packet-col-type {
-        inline-size: 6.5rem;
-    }
     .packets-page .packet-col-region {
         inline-size: 4rem;
-    }
-}
-@container packet-list (width < 45rem) {
-    .packets-page .packet-reception-table:not([data-groups]) {
-        --packet-cell-padding: 0.25rem;
-    }
-    .packets-page .packet-col-route {
-        /* Keep the summary readable alongside the full reception code. */
-        inline-size: clamp(7.5rem, 100cqi - 35.5rem, 9.5rem);
     }
 }
 @container packet-list (width < 38rem) {

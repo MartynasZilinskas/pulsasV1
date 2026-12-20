@@ -60,7 +60,7 @@ async function withIncomingPackets(width, touch, verify) {
         const page = await context.newPage();
         page.setDefaultTimeout(6000);
         page.on("pageerror", (error) => errors.push(error.message));
-        assert.equal((await page.goto(`${origin}/map`)).status(), 200);
+        assert.equal((await page.goto(`${origin}/map?packetMode=receptions`)).status(), 200);
         const table = page
             .getByRole("region", { name: "Reception list scroll area", exact: true })
             .getByRole("table", { name: "Packet receptions", exact: true });

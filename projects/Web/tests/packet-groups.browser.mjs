@@ -730,7 +730,7 @@ test("Groups use authoritative history, bounded evidence and shared reception se
     }
     const expanded = await transportSize();
     t.diagnostic(JSON.stringify({ compact, expanded }));
-    assert.ok(expanded.fits && expanded.width > compact.width);
+    assert.ok(!expanded.fits && expanded.width > compact.width);
     const checkColumns = async (stacked) => {
         const headers = [
             "Code",
@@ -756,7 +756,9 @@ test("Groups use authoritative history, bounded evidence and shared reception se
                     box.width > 0 &&
                     box.right <= cell.right &&
                     box.bottom <= cell.bottom &&
-                    el.scrollWidth <= el.clientWidth
+                    el.scrollWidth > el.clientWidth &&
+                    getComputedStyle(el).textOverflow === "ellipsis" &&
+                    el.title === el.textContent
                 );
             }),
         );

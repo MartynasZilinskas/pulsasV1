@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
 import { chromium } from "playwright";
 import { createServer } from "vite";
+import { emptyPacketHistogram } from "./empty-packet-histogram.mjs";
+import { mapReceptionResponse } from "./map-receptions.mjs";
 
 const gateway = "http://127.0.0.1:5100";
 const uuid = (number) => `feb00000-0000-4000-8000-${String(number).padStart(12, "0")}`;
@@ -129,6 +131,12 @@ async function open(t, mockHistory = () => connection([]), catalog = {}) {
                 break;
             case "InitialMapCenter":
                 data = { initialMapCenter: null };
+                break;
+            case "PacketGroupHistory":
+                data = { meshPacketGroups: connection(catalog.groups ?? []) };
+                break;
+            case "PacketGroupHistogram":
+                data = { meshPacketGroupHistogram: emptyPacketHistogram };
                 break;
             case "PacketReceptionHistogram": {
                 const from = variables.filter.arrivedFrom ?? range.from;
@@ -423,6 +431,103 @@ function deferred() {
     });
     return { promise, resolve };
 }
+
+test("Map and Packets share compact columns and only Summary grows", async (t) => {
+    const base = mapReceptionResponse("PacketGroup", {}).meshPacketGroupById;
+    const counts = {
+        ...base.summary,
+        routeTypes: ["TRANSPORT_DIRECT"],
+        receptionCount: 99,
+        observerCount: 98,
+        pathCount: 97,
+    };
+    const scopes = ["#kun", "#long"];
+    const groups = scopes.map((scopeName, index) => ({
+        ...base,
+        id: uuid(200 + index),
+        scopeName,
+        summary: counts,
+        full: index ? { ...counts, pathCount: 99 } : counts,
+    }));
+    const rows = scopes.map((scopeName, index) => {
+        const row = reception(uuid(300 + index));
+        return { ...row, packet: { ...row.packet, routeType: "TRANSPORT_DIRECT", scopeName } };
+    });
+    const { page } = await open(t, () => connection(rows), { groups });
+    const table = page.locator("[data-packet-table-scroll] table");
+    const widths = () =>
+        table
+            .getByRole("columnheader")
+            .evaluateAll((cells) =>
+                Object.fromEntries(
+                    cells.map((cell) => [cell.textContent, cell.getBoundingClientRect().width]),
+                ),
+            );
+    let standard;
+    for (const packetMode of ["groups", "receptions"]) {
+        for (const route of ["map", "packets"]) {
+            await page.setViewportSize({ width: 1440, height: 900 });
+            await page.goto(url(route, { packetMode }));
+            const time = packetMode === "groups" ? "First heard" : "Age";
+            await table.getByRole("columnheader", { name: time, exact: true }).waitFor();
+            await table.getByText("#kun", { exact: true }).waitFor();
+            await page.evaluate(() => document.fonts.ready.then(() => true));
+            for (const name of scopes) {
+                const scope = table.getByText(name, { exact: true });
+                const measured = await scope.evaluate((el) => ({
+                    truncated: el.scrollWidth > el.clientWidth,
+                    overflow: getComputedStyle(el).textOverflow,
+                    title: el.title,
+                    rowHeight: el.closest("tr").getBoundingClientRect().height,
+                    contained:
+                        el.getBoundingClientRect().right <=
+                        el.closest("td").getBoundingClientRect().right,
+                }));
+                assert.deepEqual(measured, {
+                    truncated: name !== "#kun",
+                    overflow: "ellipsis",
+                    title: name,
+                    rowHeight: 40,
+                    contained: true,
+                });
+            }
+            if (packetMode === "groups") {
+                for (const value of ["98", "97", "97/99"]) {
+                    const count = table.getByRole("cell", { name: value, exact: true }).first();
+                    assert.ok(
+                        await count
+                            .locator(":scope > span")
+                            .evaluate((el) => el.scrollWidth <= el.clientWidth),
+                        value,
+                    );
+                }
+            } else {
+                for (const name of ["Region", "Age"]) {
+                    const header = table.getByRole("columnheader", { name, exact: true });
+                    assert.ok(
+                        await header.evaluate((cell) => {
+                            const row = cell
+                                .closest("table")
+                                .querySelector("tr[data-reception-id]");
+                            return [cell, row.cells[cell.cellIndex]].every(
+                                (el) => getComputedStyle(el).textAlign === "center",
+                            );
+                        }),
+                        `${route} ${name} header and value are centered`,
+                    );
+                }
+            }
+            const before = await widths();
+            const shared = [before.Code, before.Type, before.Transport, before[time]];
+            standard ??= shared;
+            assert.deepEqual(shared, standard, `${route} ${packetMode}`);
+            await page.setViewportSize({ width: 1680, height: 900 });
+            const after = await widths();
+            assert.ok(after.Summary > before.Summary);
+            assert.deepEqual(after, { ...before, Summary: after.Summary });
+        }
+    }
+});
 
 test("the Packets Age column fits yesterday with both side panels open", async (t) => {
     const older = { ...reception(otherHearing), arrivedAt: "2023-01-01T14:00:00Z" };
