@@ -14,7 +14,9 @@ const sampleStatusLabels = {
 };
 
 export type TrafficList = {
+    mode?: "groups" | "receptions";
     rows: readonly (PacketTableRow | PacketTableStatusRow)[];
+    onProtectedRows?: (ids: ReadonlySet<string>) => void;
     referenceTime: string;
     resetKey: string;
     paginationKey?: number;
@@ -24,7 +26,7 @@ export type TrafficList = {
     isLoading?: boolean;
     error?: string;
     retry?: () => void;
-    loadMore: () => void;
+    loadMore: (() => void) | undefined;
     loadNewer?: () => void;
     isLoadingNewer?: boolean;
     anchorState?: "probing" | "miss" | "ready";
@@ -55,7 +57,9 @@ export function PacketTrafficReceptions({
     preserveScroll?: boolean;
 }) {
     const list = {
+        groups: traffic.mode === "groups",
         rows: traffic.rows,
+        onProtectedRows: traffic.onProtectedRows,
         referenceTime: traffic.referenceTime,
         resetKey: traffic.resetKey,
         historyReady: traffic.historyReady,
@@ -71,7 +75,15 @@ export function PacketTrafficReceptions({
         selectedId,
         onActivate,
         preserveScroll,
-        statusLabels: traffic.statusLabels ?? sampleStatusLabels,
+        statusLabels:
+            traffic.mode === "groups"
+                ? {
+                      live: "Live groups",
+                      paused: "Live groups paused",
+                      "history-gap": "Earlier live groups not retained",
+                      ...traffic.statusLabels,
+                  }
+                : (traffic.statusLabels ?? sampleStatusLabels),
         timeZone: trafficTimeZone,
         timeZoneLabel: trafficTimeZoneLabel,
     };

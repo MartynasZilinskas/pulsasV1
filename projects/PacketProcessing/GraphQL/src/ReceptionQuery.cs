@@ -31,6 +31,35 @@ public partial class ReceptionQuery
     )
     {
         const string collection = "meshPacketReceptions";
+        var page = HistoryPage(first, after, last, before, aroundReceptionId);
+        var (selection, scope) = HistorySelection(filter, search, grouped: false);
+        var result = await reads.ReadReceptionsAsync(
+            selection,
+            page.LookaheadLimit,
+            PositionOf(before ?? after, collection, scope, cursors),
+            last.HasValue,
+            aroundReceptionId is null
+                ? null
+                : LookupId(aroundReceptionId, "Expected a reception UUID."),
+            cancellationToken
+        );
+        var (edges, pageInfo) = page.Build(
+            result.Rows,
+            row => cursors.Encode(new(collection, scope, row.Id, Time: Format(row.ArrivedAt))),
+            (cursor, row) => new MeshPacketReceptionEdge(cursor, new(row)),
+            result.HasOppositePage
+        );
+        return new(edges, pageInfo);
+    }
+
+    private static ForwardPage HistoryPage(
+        int? first,
+        string? after,
+        int? last,
+        string? before,
+        string? aroundReceptionId
+    )
+    {
         if (
             (
                 aroundReceptionId is not null
@@ -45,34 +74,22 @@ public partial class ReceptionQuery
                 "Use first with after or aroundReceptionId, or last with before."
             );
         }
-        var backward = last.HasValue;
-        var page = new ForwardPage(last ?? first, backward);
+        return new(last ?? first, last.HasValue);
+    }
+
+    private static (ReceptionFilter Selection, string Scope) HistorySelection(
+        MeshPacketReceptionFilterInput? filter,
+        MeshPacketSearchInput? search,
+        bool grouped
+    )
+    {
         var normalized = ReceptionBrowserFilter.FromInput(filter);
         var term = search?.Normalize();
         var baseScope = normalized.EncodeScope();
         var scope = Fingerprint(
-            term is null ? baseScope : $"{baseScope}:{JsonSerializer.Serialize(term)}"
+            !grouped && term is null ? baseScope : $"{baseScope}:{JsonSerializer.Serialize(term)}"
         );
-        var result = await reads.ReadReceptionsAsync(
-            normalized.ToFilter() with
-            {
-                Search = term,
-            },
-            page.LookaheadLimit,
-            PositionOf(before ?? after, collection, scope, cursors),
-            backward,
-            aroundReceptionId is null
-                ? null
-                : LookupId(aroundReceptionId, "Expected a reception UUID."),
-            cancellationToken
-        );
-        var (edges, pageInfo) = page.Build(
-            result.Rows,
-            row => cursors.Encode(new(collection, scope, row.Id, Time: Format(row.ArrivedAt))),
-            (cursor, row) => new MeshPacketReceptionEdge(cursor, new(row)),
-            result.HasOppositePage
-        );
-        return new(edges, pageInfo);
+        return (normalized.ToFilter() with { Search = term }, scope);
     }
 
     [ListSize(
@@ -172,7 +189,7 @@ public partial class ReceptionQuery
         return reception is null ? new MeshPacketReceptionNotFoundError() : reception;
     }
 
-    private static Guid LookupId(string value, string errorMessage) =>
+    internal static Guid LookupId(string value, string errorMessage) =>
         Guid.TryParse(value, out var id) ? id : throw Error("INVALID_INPUT", errorMessage);
 
     internal static Position? PositionOf(

@@ -81,7 +81,8 @@ function ReceptionSubscription() {
     const eligible = useMatches({
         select: (matches) => {
             const route = presentedInvestigation(matches);
-            return Boolean(route && !route.search.from);
+            // A bounded table is frozen, but its selected group's full evidence is not.
+            return Boolean(route && (!route.search.from || route.search.group));
         },
     });
     useEffect(() => {

@@ -199,8 +199,6 @@ public class ReceptionGraphQLTests
         "PacketPathCandidates",
         "{\"id\":\"9224bdbf-7892-415a-8a25-72beb2f68cbc\",\"candidateOffset\":8,\"candidateCount\":8}"
     )]
-    [InlineData("PacketHearingPayload", "{\"id\":\"9224bdbf-7892-415a-8a25-72beb2f68cbc\"}")]
-    [InlineData("PacketOtherHearings", "{\"id\":\"9224bdbf-7892-415a-8a25-72beb2f68cbc\"}")]
     public async Task Packet_page_operations_execute_against_the_gateway_contract(
         string operation,
         string variables
@@ -210,12 +208,7 @@ public class ReceptionGraphQLTests
         var packet = row.Details!.Packet! with { ContentId = ReceptionId };
         var reads = new ReceptionReads { Details = row.Details with { Packet = packet } };
         var browser = new HistogramReads { Receptions = [row], Observers = [] };
-        var groups = new PayloadReads
-        {
-            Packet = packet with { Id = ReceptionId },
-            Payload = new(ReceptionId, (short)PacketType.Control, 0, 1, 1, At, At, packet),
-        };
-        await using var app = Build(Environments.Development, true, reads, browser, groups);
+        await using var app = Build(Environments.Development, true, reads, browser);
         var executor = await GetExecutorAsync(app, CancellationToken.None);
         var query = await ReadPacketOperationsAsync(CancellationToken.None);
         using var result = await ExecuteAsync(
@@ -230,14 +223,6 @@ public class ReceptionGraphQLTests
             result.RootElement.TryGetProperty("errors", out _),
             result.RootElement.ToString()
         );
-        if (operation == "PacketHearingPayload")
-        {
-            var sharedPayload = result
-                .RootElement.GetProperty("data")
-                .GetProperty("meshPacketById")
-                .GetProperty("sharedPayload");
-            Assert.Equal(ReceptionId, sharedPayload.GetProperty("id").GetGuid());
-        }
     }
 
     [Fact]

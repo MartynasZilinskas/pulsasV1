@@ -25,6 +25,25 @@ public partial class MeshPacketGroupReadManager(IDbContextFactory<TrackingDbCont
         return filter.Search is { } term ? ReceptionReadManager.ApplySearch(db, rows, term) : rows;
     }
 
+    public async Task<ImmutableHashSet<Guid>> ReadMatchingIdsAsync(
+        ReceptionFilter filter,
+        Guid[] ids,
+        CancellationToken cancellationToken
+    )
+    {
+        await using var db = await dbFactory.CreateDbContextAsync(cancellationToken);
+        var matches = Matching(db, filter);
+        return
+        [
+            .. await db
+                .PacketContents.Where(content =>
+                    ids.Contains(content.Id) && matches.Any(r => r.Packet!.ContentId == content.Id)
+                )
+                .Select(content => content.Id)
+                .ToArrayAsync(cancellationToken),
+        ];
+    }
+
     private record Arrival
     {
         public Guid Id { get; init; }

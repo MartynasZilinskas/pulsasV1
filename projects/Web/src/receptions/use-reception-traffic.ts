@@ -23,7 +23,7 @@ const statusLabels = {
     "history-gap": "Earlier live receptions not retained",
 };
 
-export function useReceptionTraffic() {
+export function useReceptionTraffic(enabled = true) {
     const { search } = useInvestigationSearch();
     const submission = useLocation({ select: (location) => location.state.packetSearchSubmission });
     const [referenceTime, setReferenceTime] = useState(() => new Date().toISOString());
@@ -43,10 +43,13 @@ export function useReceptionTraffic() {
         () => receptionHistoryFilter({ from, to, observerIds, regionCodes, packetTypes }),
         [from, to, observerIds, regionCodes, packetTypes],
     );
-    const history = useInfiniteQuery(receptionHistoryOptions(filter, term, submission));
+    const history = useInfiniteQuery({
+        ...receptionHistoryOptions(filter, term, submission),
+        enabled,
+    });
     const invalidCursor = isInvalidHistoryCursor(history.error);
-    const live = useStore(liveReceptions);
-    const markers = useStore(packetTimeline);
+    const live = useStore(liveReceptions, (state) => (enabled ? state : null));
+    const markers = useStore(packetTimeline, (state) => (enabled ? state : noMarkers));
     const historicalRows = useMemo(
         () => history.data?.pages.flatMap((page) => page.rows) ?? [],
         [history.data],
@@ -55,9 +58,9 @@ export function useReceptionTraffic() {
         () =>
             packetDisplayRows(
                 historicalRows,
-                bounded ? [] : live.receptions,
+                bounded || !live ? [] : live.receptions,
                 bounded ? noMarkers : markers,
-                !bounded && live.evicted,
+                !bounded && !!live?.evicted,
                 (row) => matchesPacketFilters(row, filter),
             ),
         [historicalRows, live, markers, bounded, filter],

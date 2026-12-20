@@ -173,6 +173,12 @@ test(
             }
             if (operationName === "PacketHistory")
                 return route.fulfill({ json: { data: { meshPacketReceptions: empty } } });
+            if (operationName === "PacketGroupHistory")
+                return route.fulfill({ json: { data: { meshPacketGroups: empty } } });
+            if (operationName === "PacketGroupHistogram")
+                return route.fulfill({
+                    json: { data: { meshPacketGroupHistogram: emptyPacketHistogram } },
+                });
             if (operationName === "PacketFilterOptions")
                 return route.fulfill({ json: { data: { observers: empty, regions: empty } } });
             if (operationName === "PacketReceptionHistogram")

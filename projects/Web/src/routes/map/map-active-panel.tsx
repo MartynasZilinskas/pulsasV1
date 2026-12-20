@@ -1,5 +1,5 @@
 import { Button } from "@ui-sdk/react/button";
-import { useLayoutEffect, useMemo, useRef, useState, type Ref } from "react";
+import { useLayoutEffect, useMemo, useRef, useState, type ReactNode, type Ref } from "react";
 import type { EvidenceAnchor } from "../../components/map/map-path-evidence";
 import { NodeAvatar } from "../../components/nodes/node-avatar";
 import { nodeRoles } from "../../components/nodes/node-role";
@@ -8,15 +8,18 @@ import { LoadingState, SectionError } from "../../components/ui/generic-states";
 import { PanelHeader } from "../../components/ui/panel";
 import type { MeshNodeRecord } from "../../nodes/node-registry";
 import { mapCoordinates } from "./map-data";
+import { MapGroupInspector, type MapPackets } from "./map-group-inspector";
 import { MapNodeFinder } from "./map-node-finder";
 import { MapNodeList } from "./map-node-list";
 import { MapVisibleNodes } from "./map-visible-nodes";
 import { PacketOverview } from "../packets/packet-overview";
+import { closeIcon } from "../packets/packet-filter-controls";
 
 export type ActiveMapContext =
     | { kind: "visible" }
     | { kind: "cluster"; ids: readonly string[]; pick: number }
     | { kind: "node"; id: string; record?: MeshNodeRecord; pending: boolean; retry?: () => void }
+    | { kind: "group"; id: string }
     | { kind: "reception"; id: string };
 
 export type LocatedMapAnchor = EvidenceAnchor & {
@@ -24,9 +27,12 @@ export type LocatedMapAnchor = EvidenceAnchor & {
 };
 
 type Props = {
+    hidden: boolean;
     anchors: readonly LocatedMapAnchor[];
     viewportIds: readonly string[] | null;
     active: ActiveMapContext;
+    packets: MapPackets;
+    onFit: () => void;
     headerRef?: Ref<HTMLElement>;
     onSelectNode: (id: string) => void;
     onSelectReception: (row: PacketTableRow) => void;
@@ -90,10 +96,71 @@ function ClusterNodes({
     );
 }
 
+export function MapPacketFilters({
+    headerRef,
+    reset,
+    onClose,
+    children,
+}: {
+    headerRef: Ref<HTMLElement>;
+    reset: ReactNode;
+    onClose: () => void;
+    children: ReactNode;
+}) {
+    const heading = useRef<HTMLHeadingElement>(null);
+    useLayoutEffect(() => {
+        heading.current?.focus({ preventScroll: true });
+    }, []);
+
+    return (
+        <section
+            id="map-packet-filters"
+            className="map-active-panel map-packet-filters"
+            aria-labelledby="map-packet-filters-heading"
+            onKeyDown={(event) => {
+                if (
+                    event.key !== "Escape" ||
+                    event.defaultPrevented ||
+                    event.nativeEvent.isComposing
+                )
+                    return;
+                event.preventDefault();
+                event.stopPropagation();
+                onClose();
+            }}
+        >
+            <PanelHeader
+                ref={headerRef}
+                className="map-active-header"
+                title={
+                    <h2 id="map-packet-filters-heading" ref={heading} tabIndex={-1}>
+                        Packet filters
+                    </h2>
+                }
+                middle={reset}
+                trailing={
+                    <Button
+                        className="map-preview-button map-active-action"
+                        aria-label="Close filters"
+                        title="Close filters"
+                        onClick={onClose}
+                    >
+                        {closeIcon}
+                    </Button>
+                }
+            />
+            <div className="packets-panel-scroll">{children}</div>
+        </section>
+    );
+}
+
 export function MapActivePanel({
+    hidden,
     anchors,
     viewportIds,
     active,
+    packets,
+    onFit,
     headerRef,
     onSelectNode,
     onSelectReception,
@@ -122,15 +189,18 @@ export function MapActivePanel({
             ? (node.role as keyof typeof nodeRoles)
             : "NONE";
     const receptionId = active.kind === "reception" ? active.id : null;
-    const title = receptionId
-        ? "Packet overview"
-        : active.kind === "node"
-          ? node?.name || node?.id || "Node overview"
-          : active.kind === "cluster"
-            ? "Cluster nodes"
-            : searching
-              ? "Find node"
-              : "Visible nodes";
+    const title =
+        active.kind === "group"
+            ? "Packet group"
+            : receptionId
+              ? "Packet overview"
+              : active.kind === "node"
+                ? node?.name || node?.id || "Node overview"
+                : active.kind === "cluster"
+                  ? "Cluster nodes"
+                  : searching
+                    ? "Find node"
+                    : "Visible nodes";
 
     useLayoutEffect(() => {
         if (receptionId && body.current) body.current.scrollTop = 0;
@@ -145,7 +215,7 @@ export function MapActivePanel({
         }
         if (
             receptionNavigation.current ||
-            ((active.kind === "node" || receptionId !== null) &&
+            ((active.kind === "node" || active.kind === "group" || receptionId !== null) &&
                 focusWasInside.current &&
                 (!panel.current?.contains(document.activeElement) ||
                     (restoringSelectionFocus.current &&
@@ -193,10 +263,14 @@ export function MapActivePanel({
                     </h2>
                 }
                 middle={
-                    count !== null && (
-                        <span className="map-active-count" aria-hidden="true">
-                            {count}
-                        </span>
+                    active.kind === "group" && packets.group ? (
+                        <code className="packet-group-alias">{packets.group.code}</code>
+                    ) : (
+                        count !== null && (
+                            <span className="map-active-count" aria-hidden="true">
+                                {count}
+                            </span>
+                        )
                     )
                 }
                 trailing={
@@ -259,6 +333,8 @@ export function MapActivePanel({
     return (
         <section
             className="map-active-panel"
+            hidden={hidden}
+            data-agent-hidden={hidden ? "" : undefined}
             data-visible-list={showingVisible ? "" : undefined}
             ref={panel}
             aria-label="What's active"
@@ -366,6 +442,14 @@ export function MapActivePanel({
                             description="This node is not available in the map registry."
                         />
                     ))}
+                {active.kind === "group" && (
+                    <MapGroupInspector
+                        key={active.id}
+                        packets={packets}
+                        onFit={onFit}
+                        onSelectReception={onSelectReception}
+                    />
+                )}
                 {active.kind === "reception" && (
                     <PacketOverview
                         key={active.id}

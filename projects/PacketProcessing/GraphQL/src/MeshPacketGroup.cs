@@ -35,23 +35,36 @@ public enum MeshPacketEvidenceScope
     Full,
 }
 
-public class MeshPacketGroup(HistoryRow row, ReceptionFilter filter, string fingerprint)
-    : IMeshPacketGroupRow,
-        IMeshPacketGroupByIdResult
+public class MeshPacketGroup(
+    Guid id,
+    ReceptionFilter filter,
+    string fingerprint,
+    HistoryRow? history = null
+) : IMeshPacketGroupRow, IMeshPacketGroupByIdResult
 {
-    private PacketRow Packet => row.First.Details!.Packet!;
+    private HistoryRow Row =>
+        history ?? throw new InvalidOperationException("Group history was not requested.");
+    private PacketRow Packet => Row.First.Details!.Packet!;
 
     [GraphQLType(typeof(NonNullType<IdType>))]
-    public Guid Id => row.Position.Id;
+    public Guid Id => id;
     public string DisplayAlias =>
-        row.DisplayAlias ?? throw new InvalidOperationException("Group code was not issued.");
+        Row.DisplayAlias ?? throw new InvalidOperationException("Group code was not issued.");
     public LegacyPacketType PayloadType => (LegacyPacketType)Packet.Type;
     public int PayloadVersion => Packet.PayloadVersion;
     public IPacketPayload? Payload => PacketPayloadProjection.Read(Packet);
 
+    [GraphQLDescription("Public transport scope of the first matching reception's packet.")]
+    public string? ScopeName => MeshPacket.PublicScopeName(Packet);
+
+    [GraphQLDescription(
+        "Unresolved transport scope code of the first matching reception's packet."
+    )]
+    public string? UnresolvedScopeCode => MeshPacket.UnresolvedCode(Packet);
+
     public MeshPacketGroupSummary GetSummary(
         MeshPacketEvidenceScope scope = MeshPacketEvidenceScope.Matching
-    ) => new(scope == MeshPacketEvidenceScope.Full ? row.Full! : row.Matching!);
+    ) => new(scope == MeshPacketEvidenceScope.Full ? Row.Full! : Row.Matching!);
 
     public MeshPacketGroupEvidence GetEvidence(
         MeshPacketEvidenceScope scope = MeshPacketEvidenceScope.Matching

@@ -124,6 +124,10 @@ public partial class MeshPacketGroupReadManager
     {
         await using var db = await dbFactory.CreateDbContextAsync(cancellationToken);
         var rows = WithPath(Evidence(db, page));
+        if (page.PathKey is { } path)
+        {
+            rows = rows.Where(r => r.Key == path);
+        }
         if (page.AfterKey is { } key)
         {
             rows = rows.Where(r => string.Compare(r.Key, key) > 0);
@@ -239,7 +243,8 @@ public partial class MeshPacketGroupReadManager
             rows = rows.Where(r => r.Key == path);
         }
 
-        var slice = rows;
+        // An exact lookup must still count repeats against the entire evidence scope.
+        var slice = page.ReceptionId is { } id ? rows.Where(r => r.Id == id) : rows;
         if (page.After is { } after)
         {
             slice = slice.Where(r =>

@@ -1,0 +1,175 @@
+.packets-view-overview.group-parent-link {
+    margin-inline-start: -0.375rem;
+}
+.packet-group-overview {
+    min-inline-size: 0;
+    overflow: auto;
+    overscroll-behavior: contain;
+    scrollbar-gutter: stable;
+    padding: 0.625rem var(--ks-reception-padding) 1rem;
+    font: 0.8125rem/1.4 var(--ks-sans);
+    font-variant-numeric: tabular-nums;
+    overflow-wrap: anywhere;
+}
+.packet-group-overview :is(h4, h5) {
+    margin: 0;
+    font: 650 0.8125rem/1.35 var(--ks-sans);
+}
+.packet-group-overview code {
+    font-family: var(--ks-mono);
+}
+.packet-group-overview .ks-route-badge {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.25rem;
+    max-inline-size: 100%;
+    color: var(--ks-muted);
+    font-size: 0.75rem;
+}
+.packet-group-overview .ks-glyph {
+    block-size: 0.875rem;
+    inline-size: 0.875rem;
+}
+.packet-group-overview .packets-segments {
+    margin-block-start: 0.625rem;
+    inline-size: 100%;
+}
+.group-meta,
+.group-page-state,
+.group-arrivals dt {
+    font-size: 0.75rem;
+    color: var(--ks-muted);
+}
+.packet-group-overview .packet-group-warning {
+    font-size: 0.75rem;
+    font-weight: 580;
+}
+.packet-group-overview .group-summary,
+.packet-group-overview .group-totals {
+    margin-block-start: 0.5rem;
+}
+.group-totals {
+    font-weight: 640;
+}
+.group-refresh {
+    display: inline-flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 0.375rem;
+    max-inline-size: 100%;
+    font-weight: 400;
+}
+:is(.group-totals, .reception-packet-note) .group-refresh {
+    margin-inline-start: 0.5rem;
+}
+.packets-results-count .group-refresh {
+    --packets-reception-target: 2rem;
+}
+@media (pointer: coarse) {
+    .packets-results-count .group-refresh {
+        --packets-reception-target: 2.75rem;
+    }
+}
+.group-arrivals {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    align-items: baseline;
+    gap: 0.125rem 0.625rem;
+    margin: 0.375rem 0 0;
+    font-size: 0.75rem;
+}
+.group-arrivals dd {
+    margin: 0;
+}
+.group-line,
+.group-page-state {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.125rem 0.375rem;
+    align-items: center;
+    justify-content: space-between;
+}
+.packet-group-overview .group-section-heading {
+    margin-block-start: 0.625rem;
+    padding-block: 0.375rem;
+    border-block-start: 1px solid var(--ks-rule);
+}
+.group-section-heading .packets-view-overview {
+    margin-inline-end: -0.375rem;
+}
+.group-evidence-link,
+.group-observer {
+    box-sizing: border-box;
+    inline-size: 100%;
+    border: 0;
+    border-block-start: 1px solid var(--ks-rule);
+    padding: 0.375rem 0.125rem;
+    background: transparent;
+    color: var(--ks-ink);
+    font: inherit;
+    text-align: start;
+}
+.group-evidence-link {
+    min-block-size: var(--packets-reception-target);
+    cursor: pointer;
+    overflow-wrap: anywhere;
+}
+.group-evidence-link:focus-visible {
+    outline: 2px solid var(--ks-focus);
+    outline-offset: -2px;
+}
+.group-evidence-link[aria-current],
+.group-evidence-link[data-open],
+.group-evidence-link:active {
+    background: var(--ks-accent-wash);
+    color: var(--ks-accent);
+}
+@media (hover: hover) {
+    .group-evidence-link:not([aria-current], [data-open]):hover {
+        background: var(--ks-ground);
+    }
+}
+.group-path {
+    display: grid;
+    grid-template-columns: 0.625rem minmax(0, 1fr) fit-content(40%);
+    align-items: baseline;
+    gap: 0.375rem;
+    font-size: 0.75rem;
+}
+.group-path::before {
+    content: "";
+    display: block;
+    inline-size: 0.375rem;
+    block-size: 0.375rem;
+    border: solid currentColor;
+    border-width: 0 1.5px 1.5px 0;
+    transform: translateY(-0.1rem) rotate(-45deg);
+}
+.group-path[data-open]::before {
+    transform: translate(0.125rem, -0.1rem) rotate(45deg);
+}
+.group-path-label,
+.group-reception {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0.125rem;
+}
+.group-path-label .group-meta {
+    font-weight: 400;
+}
+.group-reception {
+    border-inline-start: 2px solid var(--ks-rule);
+    padding-inline: 0.5rem 0.25rem;
+    font-size: 0.75rem;
+}
+.group-reception:is([data-wire-match], [aria-current]) {
+    border-inline-start-color: var(--ks-accent);
+}
+.group-page-state,
+.group-load {
+    margin-block: 0.375rem;
+}
+.group-load {
+    inline-size: 100%;
+}

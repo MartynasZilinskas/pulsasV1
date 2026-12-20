@@ -4,15 +4,136 @@ import { test } from "node:test";
 import { buildSchema, execute, parse, validate } from "graphql";
 import {
     LivePacketReceptionsDocument,
-    PacketOtherHearingsDocument,
+    GroupOverviewDocument,
+    GroupMapPageDocument,
+    GroupMapAssessmentsDocument,
+    PacketGroupDocument,
+    PacketGroupsByIdsDocument,
+    PacketGroupHistoryDocument,
+    PacketGroupHistogramDocument,
+    GroupReceptionsDocument,
+    GroupPathsDocument,
+    GroupRegionsDocument,
+    GroupObserversDocument,
     PacketReceptionOverviewDocument,
 } from "../src/generated/graphql.ts";
 import { receptionRow, readReceptionPage } from "../src/receptions/packet-data.ts";
 import { packetDisplayRows } from "../src/receptions/live-packet-receptions.ts";
+import { applyHearing, newerGroup, reconcileGroups } from "../src/receptions/packet-groups.ts";
+import { packetMode, validateInvestigationSearch } from "../src/receptions/investigation-search.ts";
 
 const schema = buildSchema(
     readFileSync(new URL("../graphql/gateway.graphql", import.meta.url), "utf8"),
 );
+
+test("live group deltas count only proven new arrivals and leave distinct evidence alone", () => {
+    const instant = (fraction) => `2026-12-01T12:00:00.${fraction}Z`;
+    const summary = {
+        receptionCount: 100,
+        firstArrivedAt: instant("1"),
+        lastArrivedAt: instant("2001"),
+        pathCount: 5,
+        observerCount: 4,
+        possibleRepeatCount: 7,
+    };
+    const row = {
+        id: "a",
+        arrivedAt: summary.firstArrivedAt,
+        group: { ...summary, full: summary, fullReceptionCount: 100 },
+    };
+    const event = {
+        id: "new",
+        sharedPayloadId: "a",
+        arrivedAt: instant("200101"),
+        observer: { id: "observer" },
+        packet: { __typename: "MeshPacket", routeType: "FLOOD", payload: null },
+    };
+    const selection = { filter: { observerIds: ["observer"] } };
+    const next = applyHearing(row, event, selection);
+    assert.equal(next.group.receptionCount, 101);
+    assert.equal(next.group.full.receptionCount, 101);
+    assert.equal(next.group.fullReceptionCount, 101);
+    assert.equal(next.group.lastArrivedAt, event.arrivedAt);
+    for (const key of ["pathCount", "observerCount", "possibleRepeatCount"])
+        assert.equal(next.group[key], summary[key]);
+    assert.deepEqual(applyHearing(next, event, selection), next);
+    const older = applyHearing(
+        next,
+        { ...event, id: "earlier", arrivedAt: instant("01") },
+        selection,
+    );
+    assert.equal(older.group.receptionCount, 101);
+    assert.equal(older.arrivedAt, instant("01"));
+    assert.equal(older.group.firstReceptionId, "earlier");
+    for (const filter of [
+        { filter: { observerIds: ["another"] } },
+        { filter: {}, search: { term: "text" } },
+    ]) {
+        const unverified = applyHearing(row, event, filter);
+        assert.equal(unverified.group.receptionCount, 100);
+        assert.equal(unverified.group.full.receptionCount, 101);
+    }
+    assert.ok(newerGroup(row, older));
+    assert.ok(newerGroup({ ...row, id: "b" }, row));
+    assert.ok(newerGroup({ ...row, group: undefined }, row));
+});
+
+test("displacement is bounded, protects the reading window and cannot override newer facts", () => {
+    const previous = Array.from({ length: 200 }, (_, i) => ({ id: String(i) }));
+    const protectedIds = new Set(["96", "97", "102", "199"]);
+    const latest = { id: "5", count: 19 };
+    const next = [latest, previous[5]];
+    const retained = reconcileGroups(previous, next, protectedIds);
+    assert.equal(retained.length, 32 + protectedIds.size + 1);
+    assert.ok([...protectedIds, "95", "98"].every((id) => retained.some((row) => row.id === id)));
+    assert.equal(
+        retained.find((row) => row.id === "5"),
+        latest,
+    );
+});
+
+test("group refresh replaces facts without moving retained rows or duplicating overlapping pages", () => {
+    const first = { id: "A" },
+        second = { id: "B" },
+        newer = { id: "C" },
+        older = { id: "D" };
+    const late = { id: "A", arrivedAt: "2026-11-18T10:00:00Z" };
+    const previous = [first, second];
+    assert.deepEqual(reconcileGroups(previous, [newer, second, second, late, older]), [
+        newer,
+        late,
+        second,
+        older,
+    ]);
+    assert.deepEqual(reconcileGroups(previous, [newer, second]), [newer, first, second]);
+    assert.deepEqual(reconcileGroups([], [second, late]), [second, late]);
+});
+
+test("legacy reception links and grouped selections use distinct, validated navigation state", () => {
+    const reception = "fea00000-0000-4000-8000-000000000001";
+    const group = "fea00000-0000-4000-8000-000000000010";
+    assert.equal(packetMode({}), "groups");
+    assert.equal(packetMode({ reception }), "receptions");
+    const selection = {
+        group,
+        reception,
+        path: "102:a1!b2!F1",
+        evidence: "all",
+        inspect: "reception",
+    };
+    const validated = validateInvestigationSearch(selection);
+    assert.equal(packetMode(validated), "groups");
+    assert.equal(validated.path, selection.path);
+    for (const invalid of [
+        { group, packetMode: "receptions" },
+        { group, node: reception },
+        { path: "x" },
+        { group, path: "\0" },
+        { group, inspect: "reception" },
+        { group, evidence: "wrong" },
+    ])
+        assert.throws(() => validateInvestigationSearch(invalid));
+});
 
 function reception(id, packet) {
     return { id, arrivedAt: "2026-11-18T12:00:00Z", observer: { id: "reporter" }, packet };
@@ -64,8 +185,18 @@ test("selected summary fields reach the real history and live row mappers", asyn
     assert.deepEqual(history.rows[1].summary, { role: "REPEATER", name: "Hilltop" });
     for (const document of [
         LivePacketReceptionsDocument,
+        GroupOverviewDocument,
+        GroupMapPageDocument,
+        GroupMapAssessmentsDocument,
         PacketReceptionOverviewDocument,
-        PacketOtherHearingsDocument,
+        PacketGroupDocument,
+        PacketGroupsByIdsDocument,
+        PacketGroupHistoryDocument,
+        PacketGroupHistogramDocument,
+        GroupReceptionsDocument,
+        GroupPathsDocument,
+        GroupRegionsDocument,
+        GroupObserversDocument,
     ]) {
         assert.deepEqual(validate(schema, document), []);
     }

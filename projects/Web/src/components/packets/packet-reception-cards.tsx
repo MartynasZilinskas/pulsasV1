@@ -1,6 +1,7 @@
 import { Button } from "@ui-sdk/react/button";
 import {
     Component,
+    useCallback,
     useId,
     useLayoutEffect,
     useMemo,
@@ -9,11 +10,12 @@ import {
     type RefObject,
 } from "react";
 import { createTimestampFormatter } from "../ui/timestamp-format";
+import { GroupCardContent } from "./packet-group-row";
 import { PacketSummaryContent } from "./packet-summary";
 import {
     PacketFeedStatusContent,
+    ReceptionAge,
     packetFeedStatus,
-    receptionAgeLabel,
     type PacketTableRow,
     type PacketTableStatusRow,
 } from "./packet-table";
@@ -103,6 +105,8 @@ class CardListScroll extends Component<CardListScrollProps, object, CardSnapshot
 
 export function PacketReceptionCards({
     rows,
+    groups = false,
+    onProtectedRows,
     referenceTime,
     timeZone,
     timeZoneLabel,
@@ -124,6 +128,8 @@ export function PacketReceptionCards({
     preserveScroll = false,
 }: {
     rows: readonly (PacketTableRow | PacketTableStatusRow)[];
+    groups?: boolean;
+    onProtectedRows?: (ids: ReadonlySet<string>) => void;
     referenceTime: string;
     timeZone: string;
     timeZoneLabel: string;
@@ -134,7 +140,7 @@ export function PacketReceptionCards({
     isLoading?: boolean;
     error?: string;
     retry?: () => void;
-    loadMore: () => void;
+    loadMore: (() => void) | undefined;
     loadNewer?: () => void;
     isLoadingNewer?: boolean;
     preserveTop?: boolean;
@@ -145,14 +151,76 @@ export function PacketReceptionCards({
     preserveScroll?: boolean;
 }) {
     const scroller = useRef<HTMLDivElement>(null);
+    const list = useRef<HTMLUListElement>(null);
+    const unit = groups ? "groups" : "receptions";
     const loadAction = useRef<HTMLButtonElement>(null);
     const prependSpacer = useRef<HTMLDivElement>(null);
     const touchStart = useRef<number | null>(null);
     const previousScrollTop = useRef(0);
+    const deferredScroll = useRef(false);
+    const canPage = hasMore && !isLoading && !isLoadingMore && !isLoadingNewer && !error;
+    const checkForOlder = useCallback(
+        (root: HTMLDivElement) => {
+            if (!canPage || loadAction.current === root.ownerDocument.activeElement) return;
+            if (root.scrollHeight - root.scrollTop - root.clientHeight > loadAhead) return;
+            if (loadMore) loadMore();
+            else deferredScroll.current = true;
+        },
+        [canPage, loadMore],
+    );
+    useLayoutEffect(() => {
+        deferredScroll.current = false;
+    }, [resetKey]);
+    useLayoutEffect(() => {
+        if (!deferredScroll.current || !loadMore || !scroller.current) return;
+        deferredScroll.current = false;
+        checkForOlder(scroller.current);
+    }, [checkForOlder, loadMore]);
+    const reportProtectedRows = useCallback(() => {
+        const root = scroller.current;
+        if (!onProtectedRows || !root) return;
+        const ids = new Set<string>();
+        const focused =
+            root.ownerDocument.activeElement?.closest<HTMLElement>("[data-reception-id]");
+        if (focused && root.contains(focused)) ids.add(focused.dataset.receptionId!);
+        const cards = list.current?.children;
+        if (cards && root.clientHeight) {
+            const frame = root.getBoundingClientRect();
+            // Cards have variable heights. Find the first nearby card without scanning history.
+            let first = 0;
+            let end = cards.length;
+            while (first < end) {
+                const mid = Math.floor((first + end) / 2);
+                if (cards[mid].getBoundingClientRect().bottom < frame.top - loadAhead)
+                    first = mid + 1;
+                else end = mid;
+            }
+            for (let index = first; index < cards.length; index++) {
+                const item = cards[index];
+                if (item.getBoundingClientRect().top > frame.bottom + loadAhead) break;
+                const card = item.querySelector<HTMLElement>("[data-reception-id]");
+                if (card) ids.add(card.dataset.receptionId!);
+            }
+        }
+        onProtectedRows(ids);
+    }, [onProtectedRows]);
     useLayoutEffect(() => {
         // CardListScroll restores the offset before this layout effect runs.
         previousScrollTop.current = scroller.current?.scrollTop ?? 0;
-    }, [rows, resetKey]);
+        reportProtectedRows();
+    }, [rows, resetKey, reportProtectedRows]);
+    const hasRows = rows.length > 0;
+    useLayoutEffect(() => {
+        const root = scroller.current;
+        if (!onProtectedRows || !root) return;
+        const resize = new ResizeObserver(reportProtectedRows);
+        resize.observe(root);
+        if (list.current) resize.observe(list.current);
+        return () => {
+            resize.disconnect();
+            onProtectedRows(new Set());
+        };
+    }, [hasRows, onProtectedRows, reportProtectedRows]);
     const timestamp = useMemo(() => createTimestampFormatter(timeZone), [timeZone]);
     const clock = useMemo(
         () =>
@@ -173,7 +241,9 @@ export function PacketReceptionCards({
             ref={scroller}
             tabIndex={0}
             role="region"
-            aria-label="Reception list scroll area"
+            aria-label={groups ? "Group list scroll area" : "Reception list scroll area"}
+            onFocusCapture={reportProtectedRows}
+            onBlurCapture={reportProtectedRows}
             onWheel={(event) => {
                 if (!event.ctrlKey && event.deltaY < 0 && event.currentTarget.scrollTop <= 0)
                     loadNewer?.();
@@ -207,28 +277,26 @@ export function PacketReceptionCards({
                 loadNewer();
             }}
             onScroll={(event) => {
+                reportProtectedRows();
                 const root = event.currentTarget;
                 const top = root.scrollTop;
                 const movedUp = top < previousScrollTop.current;
                 previousScrollTop.current = top;
+                deferredScroll.current = false;
                 if (movedUp && top <= loadAhead && loadNewer) {
                     loadNewer();
                     return;
                 }
-                const remaining = root.scrollHeight - top - root.clientHeight;
-                if (
-                    hasMore &&
-                    !isLoading &&
-                    !isLoadingMore &&
-                    !error &&
-                    loadAction.current !== root.ownerDocument.activeElement &&
-                    remaining <= loadAhead
-                )
-                    loadMore();
+                checkForOlder(root);
             }}
         >
-            {rows.length > 0 && (
-                <ul className="packet-reception-cards" role="list" aria-labelledby={heading}>
+            {hasRows && (
+                <ul
+                    ref={list}
+                    className="packet-reception-cards"
+                    role="list"
+                    aria-labelledby={heading}
+                >
                     {rows.map((row) =>
                         "status" in row ? (
                             <li
@@ -249,6 +317,7 @@ export function PacketReceptionCards({
                             <li key={`packet:${row.id}`}>
                                 <ReceptionCard
                                     row={row}
+                                    groups={groups}
                                     referenceTime={referenceTime}
                                     arrivalLabel={`${timestamp.format(Date.parse(row.arrivedAt))} (${timeZoneLabel})`}
                                     selected={row.id === selectedId}
@@ -260,7 +329,7 @@ export function PacketReceptionCards({
                 </ul>
             )}
             <span className="ks-visually-hidden" role="status">
-                {isLoadingNewer && "Loading newer receptions…"}
+                {isLoadingNewer && `Loading newer ${unit}…`}
             </span>
             {historyReady &&
                 !hasMore &&
@@ -268,7 +337,7 @@ export function PacketReceptionCards({
                 !error &&
                 !rows.some((row) => !("status" in row)) && (
                     <p className="packet-reception-cards-message" role="status">
-                        No receptions match the current filters.
+                        No {unit} match the current filters.
                     </p>
                 )}
             {((historyReady && rows.length > 0) || hasMore || isLoading || error) && (
@@ -287,25 +356,25 @@ export function PacketReceptionCards({
                             )}
                         </>
                     ) : isLoading ? (
-                        <span role="status">Loading receptions…</span>
+                        <span role="status">Loading {unit}…</span>
                     ) : (
                         <Button
                             ref={loadAction}
                             className="packet-reception-table-action"
-                            aria-label={hasMore ? "Load older receptions" : undefined}
-                            disabled={isLoadingMore || !hasMore}
+                            aria-label={hasMore ? `Load older ${unit}` : undefined}
+                            disabled={!canPage || !loadMore}
                             focusableWhenDisabled
                             onClick={loadMore}
                         >
                             {isLoadingMore
-                                ? "Loading older receptions…"
+                                ? `Loading older ${unit}…`
                                 : hasMore
-                                  ? "Load older receptions"
+                                  ? `Load older ${unit}`
                                   : "End of available history."}
                         </Button>
                     )}
                     <span className="ks-visually-hidden" role="status">
-                        {isLoadingMore && "Loading older receptions…"}
+                        {isLoadingMore && `Loading older ${unit}…`}
                     </span>
                 </div>
             )}
@@ -328,12 +397,14 @@ export function PacketReceptionCards({
 
 function ReceptionCard({
     row,
+    groups,
     referenceTime,
     arrivalLabel,
     selected,
     onActivate,
 }: {
     row: PacketTableRow;
+    groups: boolean;
     referenceTime: string;
     arrivalLabel: string;
     selected: boolean;
@@ -342,16 +413,32 @@ function ReceptionCard({
     const type = useId();
     const summary = useId();
     const transport = useId();
+    const age = (
+        <ReceptionAge
+            arrivedAt={row.arrivedAt}
+            referenceTime={referenceTime}
+            arrivalLabel={arrivalLabel}
+        />
+    );
     return (
         <Button
             className="packet-reception-card"
+            data-group-card={groups ? "" : undefined}
             data-reception-id={row.id}
             data-activatable=""
             aria-current={selected || undefined}
             aria-haspopup="dialog"
-            aria-label={`View reception details for ${row.code}, ${row.region}, ${arrivalLabel}`}
+            aria-label={
+                groups
+                    ? undefined
+                    : `View reception details for ${row.code}, ${row.region}, ${arrivalLabel}`
+            }
             aria-describedby={
-                row.summary ? `${type} ${summary} ${transport}` : `${type} ${transport}`
+                groups
+                    ? undefined
+                    : row.summary
+                      ? `${type} ${summary} ${transport}`
+                      : `${type} ${transport}`
             }
             onClick={(event) => {
                 // Mobile Safari does not focus buttons on tap, but the Drawer needs the opener.
@@ -359,30 +446,36 @@ function ReceptionCard({
                 onActivate(row);
             }}
         >
-            <span className="packet-reception-card-top">
-                <code className="packet-reception-code">{row.code}</code>
-                <span id={type}>
-                    <PacketTypeBadge code={row.packetType} passive />
-                </span>
-                <time dateTime={row.arrivedAt} className="packet-reception-age" aria-hidden="true">
-                    {receptionAgeLabel(row.arrivedAt, referenceTime)}
-                </time>
-            </span>
-            <span className="packet-reception-card-summary" id={summary}>
-                <PacketSummaryContent summary={row.summary} />
-            </span>
-            <span className="packet-reception-card-metadata">
-                <span id={transport}>
-                    <span className="ks-visually-hidden">Transport: </span>
-                    <RouteBadge
-                        route={row.route}
-                        scope={row.scope}
-                        unresolvedScopeCode={row.unresolvedScopeCode}
-                        passive
-                    />
-                </span>
-                <span aria-hidden="true">{row.region}</span>
-            </span>
+            {groups ? (
+                <GroupCardContent row={row} age={age} />
+            ) : (
+                <>
+                    <span className="packet-reception-card-top">
+                        <code className="packet-reception-code" title={row.code}>
+                            {row.code}
+                        </code>
+                        <span id={type}>
+                            <PacketTypeBadge code={row.packetType} passive />
+                        </span>
+                        {age}
+                    </span>
+                    <span className="packet-reception-card-summary" id={summary}>
+                        <PacketSummaryContent summary={row.summary} />
+                    </span>
+                    <span className="packet-reception-card-metadata">
+                        <span id={transport}>
+                            <span className="ks-visually-hidden">Transport: </span>
+                            <RouteBadge
+                                route={row.route}
+                                scope={row.scope}
+                                unresolvedScopeCode={row.unresolvedScopeCode}
+                                passive
+                            />
+                        </span>
+                        <span aria-hidden="true">{row.region}</span>
+                    </span>
+                </>
+            )}
             <svg
                 className="packet-reception-card-chevron"
                 aria-hidden="true"

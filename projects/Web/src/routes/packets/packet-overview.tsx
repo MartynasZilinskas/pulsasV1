@@ -6,8 +6,6 @@ import type { PacketTableRow } from "../../components/packets/packet-table";
 import { ReceptionPacketOverview } from "../../components/packets/reception-packet-overview";
 import { LoadingState, SectionError } from "../../components/ui/generic-states";
 import {
-    PacketHearingPayloadDocument,
-    PacketOtherHearingsDocument,
     PacketPathCandidatesDocument,
     PacketReceptionOverviewDocument,
     type PacketPathCandidatesQuery,
@@ -15,7 +13,10 @@ import {
     type PathCandidateReason,
 } from "../../generated/graphql";
 import { nodeRegistryStore } from "../../nodes/node-registry";
-import { nextPage, observerLabel, packetGraphQL, receptionRow } from "../../receptions/packet-data";
+import { observerLabel, packetGraphQL, receptionRow } from "../../receptions/packet-data";
+import { useInvestigationSearch } from "../../receptions/investigation-search";
+import { readGroup } from "../../receptions/packet-groups";
+import { ParentGroup } from "./group-overview";
 import { pathPrefixBytes } from "../../receptions/path-prefix";
 
 type Candidate = {
@@ -181,38 +182,39 @@ async function readCandidates(id: string, signal: AbortSignal) {
     }
 }
 
-async function readOtherHearings(packetId: string, receptionId: string, signal: AbortSignal) {
-    const client = packetGraphQL();
-    const { meshPacketById: packet } = await client.request({
-        document: PacketHearingPayloadDocument,
-        variables: { id: packetId },
-        signal,
+function ReceptionParent({ group, id }: { group: string; id: string }) {
+    const { updateSearch } = useInvestigationSearch();
+    const query = useQuery({
+        queryKey: ["packet-groups", group, "parent"],
+        queryFn: ({ signal }) => readGroup(group, { filter: {} }, signal),
+        retry: false,
     });
-    if (packet?.__typename !== "MeshPacket" || !packet.sharedPayload)
-        throw new Error("Related receptions are unavailable");
-
-    const otherHearings = new Map<string, Hearing>();
-    let after: string | null = null;
-    do {
-        const { meshPacketPayloadById: result } = await client.request({
-            document: PacketOtherHearingsDocument,
-            variables: { id: packet.sharedPayload.id, after },
-            signal,
-        });
-        if (result?.__typename !== "MeshPacketPayload")
-            throw new Error(result?.message ?? "Related receptions are unavailable");
-        for (const { node } of result.receptions.edges) {
-            if (node.id !== receptionId && !otherHearings.has(node.id)) {
-                otherHearings.set(node.id, {
-                    row: receptionRow(node),
-                    observer: observerLabel(node.observer),
-                    samePacket: node.packetId === packetId,
-                });
+    if (query.isPending) return <LoadingState label="Loading packet group" />;
+    if (!query.data)
+        return (
+            <SectionError
+                title="Group unavailable"
+                description="Couldn’t load the packet group."
+                onRetry={query.refetch}
+            />
+        );
+    return (
+        <ParentGroup
+            group={query.data.group}
+            refreshing={query.isFetching}
+            retryRefresh={query.isError ? () => void query.refetch() : undefined}
+            onView={() =>
+                updateSearch((current) => ({
+                    ...current,
+                    group,
+                    packetMode: "groups",
+                    reception: id,
+                    node: undefined,
+                    inspect: undefined,
+                }))
             }
-        }
-        after = nextPage(result.receptions.pageInfo, after);
-    } while (after !== null);
-    return [...otherHearings.values()];
+        />
+    );
 }
 
 function packetPath(
@@ -317,13 +319,6 @@ export function PacketOverview({
         staleTime: Infinity,
         retry: false,
     });
-    const otherHearings = useQuery({
-        queryKey: ["packet-other-hearings", id, packet?.id],
-        queryFn: ({ signal }) => readOtherHearings(packet!.id, id, signal),
-        enabled: packet !== null,
-        staleTime: Infinity,
-        retry: false,
-    });
     const focusedFallback = useRef<Element | null>(null);
     const trackFallback = useCallback((element: HTMLDivElement | null) => {
         if (!element) return;
@@ -374,13 +369,17 @@ export function PacketOverview({
                   ),
               }
             : null,
-        otherHearings: otherHearings.data,
     };
     return (
         <ReceptionPacketOverview
             overview={overview}
             onSelectReception={onSelectReception}
             fixture={false}
+            parentGroup={
+                reception.sharedPayloadId ? (
+                    <ReceptionParent group={reception.sharedPayloadId} id={id} />
+                ) : null
+            }
         />
     );
 }

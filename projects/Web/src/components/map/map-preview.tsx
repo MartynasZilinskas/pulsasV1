@@ -102,7 +102,7 @@ type MapPreviewProps = {
     scene: MapPreviewScene;
     selectedId: string | null;
     focusRequest: number;
-    routeFitRequest?: { getLeftInset: () => number };
+    routeFitRequest?: { getLeftInset: () => number; includeMarkers?: boolean };
     regional?: boolean;
     onPick: (ids: readonly string[]) => void;
     clusterPickRevision?: RefObject<number>;
@@ -208,7 +208,8 @@ function updateMarkers(
 }
 
 function fitBounds(map: MapLibre, bounds: LngLatBounds, leftInset = 0, duration = 0) {
-    const margin = Math.min(64, Math.floor((map.getContainer().clientWidth - leftInset) * 0.22));
+    const { clientWidth, clientHeight } = map.getContainer();
+    const margin = Math.min(64, Math.floor(Math.min(clientWidth - leftInset, clientHeight) * 0.22));
     const padding = { left: leftInset + margin, right: margin, top: margin, bottom: margin };
     map.fitBounds(bounds, { padding, maxZoom: 14.5, duration, linear: duration > 0 });
 }
@@ -1130,13 +1131,14 @@ export function MapPreview({
 
     useEffect(() => {
         if (!loadedMap || !routeFitRequest || lastRouteFit.current === routeFitRequest) return;
-        if (!scene.paths.length) return;
+        if (!scene.paths.length && !routeFitRequest.includeMarkers) return;
         const bounds = new LngLatBounds();
         for (const { coordinates } of scene.paths)
             for (const point of coordinates) bounds.extend([...point]);
         for (const { coordinates, confidence, presentation } of scene.markers)
             if (confidence && presentation !== "gap") bounds.extend([...coordinates]);
         lastRouteFit.current = routeFitRequest;
+        if (bounds.isEmpty()) return;
         initialCameraDone.current = true;
         fitBounds(loadedMap, bounds, routeFitRequest.getLeftInset(), selectionFocusDuration);
     }, [loadedMap, routeFitRequest, scene.paths, scene.markers]);

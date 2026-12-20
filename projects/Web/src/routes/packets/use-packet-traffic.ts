@@ -26,8 +26,8 @@ const typeOptions = [
     { value: "unavailable", label: "Unavailable", disabled: true },
 ];
 
-export function usePacketTraffic() {
-    const traffic = useReceptionTraffic();
+export function usePacketTraffic(groups = false) {
+    const traffic = useReceptionTraffic(!groups);
     const { search, updateSearch } = useInvestigationSearch();
     const { from, to, observerIds, regionCodes, packetTypes: types, packetSearch } = search;
     const [draft, setDraft] = useState({ committed: packetSearch, value: packetSearch ?? "" });
@@ -37,7 +37,33 @@ export function usePacketTraffic() {
         () => receptionHistoryFilter({ from, to, observerIds, regionCodes, packetTypes: types }),
         [from, to, observerIds, regionCodes, types],
     );
-    const histogram = usePacketHistogram(histogramFilter);
+    const histogram = usePacketHistogram(histogramFilter, groups);
+    const filters = usePacketFilters(traffic.range, true);
+    return {
+        ...traffic,
+        ...histogram,
+        ...filters,
+        searchActive: packetSearch !== undefined,
+        hashQuery: draft.value,
+        setHashQuery(value: string) {
+            setDraft({ committed: packetSearch, value });
+            if (!value && packetSearch !== undefined)
+                updateSearch((current) => ({ ...current, packetSearch: undefined }));
+        },
+        commitHashQuery(value: string) {
+            const term = value.trim();
+            if (term) parsePacketSearch(term);
+            updateSearch((current) => ({ ...current, packetSearch: term || undefined }), {
+                replace: term === packetSearch,
+                submitPacketSearch: Boolean(term),
+            });
+        },
+    };
+}
+
+export function usePacketFilters(range: HistogramRange | null, loadOptions: boolean) {
+    const { search, updateSearch } = useInvestigationSearch();
+    const { observerIds, regionCodes, packetTypes: types } = search;
     const filterValues: TrafficFilterValues = useMemo(
         () => ({
             packetType: Object.entries(packetTypes).flatMap(([code, [type]]) =>
@@ -55,6 +81,7 @@ export function usePacketTraffic() {
         isFetching,
     } = useQuery({
         queryKey: ["packet-reception-filter-options"],
+        enabled: loadOptions,
         queryFn: ({ signal }) => readPacketFilterOptions(signal),
         staleTime: 0,
         refetchOnWindowFocus: false,
@@ -83,16 +110,18 @@ export function usePacketTraffic() {
     );
 
     return {
-        ...traffic,
-        ...histogram,
+        range,
         setRange(next: HistogramRange | null) {
             updateSearch((current) => ({ ...current, from: next?.from, to: next?.to }));
         },
         resetFilters() {
-            updateSearch(({ reception, node, packetSearch }) => ({
-                reception,
-                node,
-                packetSearch,
+            updateSearch((current) => ({
+                ...current,
+                observerIds: undefined,
+                regionCodes: undefined,
+                packetTypes: undefined,
+                from: undefined,
+                to: undefined,
             }));
         },
         filterValues,
@@ -117,22 +146,7 @@ export function usePacketTraffic() {
             updateSearch((current) => ({ ...current, ...edit }));
         },
         activeFilterCount:
-            Number(traffic.range !== null) +
+            Number(range !== null) +
             Object.values(filterValues).filter((values) => values.length > 0).length,
-        searchActive: packetSearch !== undefined,
-        hashQuery: draft.value,
-        setHashQuery(value: string) {
-            setDraft({ committed: packetSearch, value });
-            if (!value && packetSearch !== undefined)
-                updateSearch((current) => ({ ...current, packetSearch: undefined }));
-        },
-        commitHashQuery(value: string) {
-            const term = value.trim();
-            if (term) parsePacketSearch(term);
-            updateSearch((current) => ({ ...current, packetSearch: term || undefined }), {
-                replace: term === packetSearch,
-                submitPacketSearch: Boolean(term),
-            });
-        },
     };
 }

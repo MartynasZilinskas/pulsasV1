@@ -1,5 +1,5 @@
-using System.Text.Json;
 using HotChocolate.CostAnalysis.Types;
+using HotChocolate.Resolvers;
 using Pulsas.PacketProcessing.Contracts.Paths;
 using static Pulsas.PacketProcessing.Contracts.Paths.IMeshPacketGroupReadManager;
 using static Pulsas.PacketProcessing.Contracts.Paths.IReceptionBrowserManager;
@@ -34,22 +34,8 @@ public partial class ReceptionQuery
     )
     {
         const string collection = "meshPacketGroups";
-        if (
-            (
-                aroundReceptionId != null
-                && (first == null || last != null || before != null || after != null)
-            )
-            || (last != null && (first != null || after != null))
-            || (before != null && last == null)
-        )
-        {
-            throw Error(
-                "INVALID_INPUT",
-                "Use first with after or aroundReceptionId, or last with before."
-            );
-        }
-        var (selection, scope) = GroupSelection(filter, search);
-        var page = new ForwardPage(last ?? first, last.HasValue);
+        var page = HistoryPage(first, after, last, before, aroundReceptionId);
+        var (selection, scope) = HistorySelection(filter, search, grouped: true);
         var cursor = (before ?? after) is { } value
             ? cursors.Decode(value, collection, scope)
             : null;
@@ -87,7 +73,7 @@ public partial class ReceptionQuery
                 new MeshPacketGroupEdge(
                     key,
                     row.Position.Kind == 0
-                        ? new MeshPacketGroup(row, selection, scope)
+                        ? new MeshPacketGroup(row.Position.Id, selection, scope, row)
                         : new MeshPacketReception(row.First)
                 ),
             history.HasOppositePage
@@ -100,36 +86,69 @@ public partial class ReceptionQuery
         [GraphQLType(typeof(NonNullType<IdType>))] string id,
         MeshPacketReceptionFilterInput? filter,
         MeshPacketSearchInput? search,
+        IResolverContext context,
         [Service] GroupByIdDataLoader groups,
         CancellationToken cancellationToken
     )
     {
-        var (selection, scope) = GroupSelection(filter, search);
+        var (selection, scope) = HistorySelection(filter, search, grouped: true);
         var group = await groups.LoadAsync(
-            new GroupLookup(LookupId(id, "Expected a shared payload UUID."), selection, scope),
+            new GroupLookup(
+                LookupId(id, "Expected a shared payload UUID."),
+                selection,
+                scope,
+                context.IsSelected(HistoryFields)
+            ),
             cancellationToken
         );
         return group is null ? new MeshPacketGroupNotFoundError() : group;
     }
 
-    private static (ReceptionFilter Selection, string Scope) GroupSelection(
+    private const int GroupBatchSize = 32;
+
+    [Cost(MeshPacketPayload.ReadCost)]
+    [ListSize(AssumedSize = GroupBatchSize)]
+    [GraphQLDescription(
+        "Returns each matching group once for up to 32 shared payload IDs. Missing or excluded groups are omitted."
+    )]
+    public async Task<IReadOnlyList<MeshPacketGroup>> GetMeshPacketGroupsByIdsAsync(
+        [GraphQLType(typeof(NonNullType<ListType<NonNullType<IdType>>>))] IReadOnlyList<string> ids,
         MeshPacketReceptionFilterInput? filter,
-        MeshPacketSearchInput? search
+        MeshPacketSearchInput? search,
+        [Service] GroupByIdDataLoader groups,
+        CancellationToken cancellationToken
     )
     {
-        var normalized = ReceptionBrowserFilter.FromInput(filter);
-        var term = search?.Normalize();
-        return (
-            normalized.ToFilter() with
-            {
-                Search = term,
-            },
-            Fingerprint($"{normalized.EncodeScope()}:{JsonSerializer.Serialize(term)}")
-        );
+        if (ids.Count > GroupBatchSize)
+        {
+            throw Error("INVALID_INPUT", "At most 32 shared payload IDs are supported.");
+        }
+        var (selection, scope) = HistorySelection(filter, search, grouped: true);
+        var keys = ids.Select(value => LookupId(value, "Expected a shared payload UUID."))
+            .Distinct()
+            .Select(id => new GroupLookup(id, selection, scope, true))
+            .ToArray();
+        if (keys.Length == 0)
+        {
+            return [];
+        }
+        var results = await groups.LoadAsync(keys, cancellationToken);
+        return [.. results.OfType<MeshPacketGroup>()];
     }
+
+    private static readonly HashSet<string> HistoryFields =
+    [
+        "summary",
+        "displayAlias",
+        "payloadType",
+        "payloadVersion",
+        "payload",
+        "scopeName",
+        "unresolvedScopeCode",
+    ];
 }
 
-public record GroupLookup(Guid Id, ReceptionFilter Filter, string Scope);
+public record GroupLookup(Guid Id, ReceptionFilter Filter, string Scope, bool NeedsHistory);
 
 internal static class MeshPacketGroupLoaders
 {
@@ -141,9 +160,22 @@ internal static class MeshPacketGroupLoaders
     )
     {
         var result = new Dictionary<GroupLookup, MeshPacketGroup>();
-        foreach (var batch in keys.GroupBy(k => k.Scope))
+        foreach (var batch in keys.GroupBy(k => (k.Scope, k.NeedsHistory)))
         {
             var ids = batch.Select(k => k.Id).Distinct().ToArray();
+            if (!batch.Key.NeedsHistory)
+            {
+                var matching = await reads.ReadMatchingIdsAsync(
+                    batch.First().Filter,
+                    ids,
+                    cancellationToken
+                );
+                foreach (var key in batch.Where(k => matching.Contains(k.Id)))
+                {
+                    result[key] = new(key.Id, key.Filter, key.Scope);
+                }
+                continue;
+            }
             var history = await reads.ReadHistoryAsync(
                 new(batch.First().Filter, ids.Length, GroupIds: ids),
                 cancellationToken
@@ -153,7 +185,7 @@ internal static class MeshPacketGroupLoaders
             {
                 if (rows.TryGetValue(key.Id, out var row))
                 {
-                    result[key] = new(row, key.Filter, key.Scope);
+                    result[key] = new(key.Id, key.Filter, key.Scope, row);
                 }
             }
         }

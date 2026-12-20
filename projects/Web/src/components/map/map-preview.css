@@ -150,8 +150,8 @@
     margin: 0;
     padding: 0 24px 0 0;
     border-radius: 0;
-    background: #fff;
-    color: #232a30;
+    background: var(--map-crosshair-halo);
+    color: var(--map-crosshair);
 }
 
 .map-preview-canvas .maplibregl-ctrl-attrib.maplibregl-compact[open] {
@@ -187,12 +187,28 @@
 }
 
 .map-preview-canvas .maplibregl-ctrl-attrib a {
-    color: #232a30;
+    color: inherit;
     text-decoration: underline;
 }
 .map-preview-canvas .maplibregl-ctrl-attrib :is(a, summary):focus-visible {
-    outline: 2px solid #2857a4;
+    outline: 2px solid var(--map-canvas-focus);
     outline-offset: -2px;
+}
+.map-preview[data-map-theme="dark"] .maplibregl-ctrl-attrib .maplibregl-ctrl-attrib-button {
+    background-color: transparent;
+    background-size: 0;
+}
+.map-preview[data-map-theme="dark"] .maplibregl-ctrl-attrib-button::before {
+    /* Invert MapLibre's glyph without inverting the summary's focus ring. */
+    content: "";
+    position: absolute;
+    inset: 0;
+    background: inherit;
+    background-size: 20px;
+    filter: invert(1);
+}
+.map-preview[data-map-theme="dark"] .maplibregl-ctrl-attrib a:hover {
+    color: var(--map-canvas-focus);
 }
 
 .map-preview-status:not(:empty) {

@@ -2195,7 +2195,11 @@ test("keyboard activates exact duplicate-code receptions and continues through v
         assert.deepEqual(await dateTimes(details), ["2026-11-20T13:59:49.285Z"]);
         await page.keyboard.press("Escape");
         await details.waitFor({ state: "hidden" });
-        assert.equal(await selected.count(), 0);
+        assert.equal(
+            await selected.getAttribute("data-reception-id"),
+            "reception-95-83",
+            "Hiding the inspector retains the selection",
+        );
         assert.ok(await duplicateRows.first().evaluate((node) => node === document.activeElement));
 
         await page.keyboard.press("ArrowDown");

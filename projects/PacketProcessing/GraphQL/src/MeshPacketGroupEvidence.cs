@@ -21,11 +21,20 @@ public class MeshPacketGroupEvidence(
         int? first,
         string? after,
         ReceptionBrowserCursor cursors,
-        string? pathKey = null
+        string? pathKey = null,
+        Guid? receptionId = null
     )
     {
+        if (pathKey is { Length: 0 or > 200 } || pathKey?.Contains('\0') == true)
+        {
+            throw Error("INVALID_INPUT", "Invalid path key.");
+        }
         var page = new ForwardPage(first);
-        var signature = Fingerprint($"{id}:{fingerprint}:{scope}:{pathKey}");
+        var signature = Fingerprint(
+            receptionId == null
+                ? $"{id}:{fingerprint}:{scope}:{pathKey}"
+                : $"{id}:{fingerprint}:{scope}:{pathKey}:reception:{receptionId}"
+        );
         var cursor = after == null ? null : cursors.Decode(after, collection, signature);
         var position =
             cursor == null
@@ -43,7 +52,8 @@ public class MeshPacketGroupEvidence(
                 page.LookaheadLimit,
                 cursor?.PathKey ?? cursor?.RegionCode,
                 position,
-                pathKey
+                pathKey,
+                receptionId
             ),
             signature
         );
@@ -58,6 +68,7 @@ public class MeshPacketGroupEvidence(
         RequireOneSlicingArgument = false
     )]
     public async Task<MeshPacketGroupPathConnection> GetPathsAsync(
+        [GraphQLType(typeof(IdType))] string? key,
         int? first,
         [GraphQLType(typeof(CursorType))] string? after,
         [Service] GroupPathsDataLoader pages,
@@ -66,7 +77,11 @@ public class MeshPacketGroupEvidence(
     )
     {
         const string collection = "groupPaths";
-        var (page, request, signature) = Slice(collection, first, after, cursors);
+        if (key != null && after != null)
+        {
+            throw Error("INVALID_INPUT", "An exact path lookup cannot use after.");
+        }
+        var (page, request, signature) = Slice(collection, first, after, cursors, key);
         var rows = await pages.LoadRequiredAsync(request, cancellationToken);
         var (edges, info) = page.Build(
             rows,
@@ -86,6 +101,7 @@ public class MeshPacketGroupEvidence(
         RequireOneSlicingArgument = false
     )]
     public async Task<MeshPacketGroupReceptionConnection> GetReceptionsAsync(
+        [GraphQLType(typeof(IdType))] string? receptionId,
         [GraphQLType(typeof(IdType))] string? pathKey,
         int? first,
         [GraphQLType(typeof(CursorType))] string? after,
@@ -95,11 +111,20 @@ public class MeshPacketGroupEvidence(
     )
     {
         const string collection = "groupReceptions";
-        if (pathKey is { Length: 0 or > 200 } || pathKey?.Contains('\0') == true)
+        if (receptionId != null && after != null)
         {
-            throw Error("INVALID_INPUT", "Invalid path key.");
+            throw Error("INVALID_INPUT", "An exact reception lookup cannot use after.");
         }
-        var (page, request, signature) = Slice(collection, first, after, cursors, pathKey);
+        var (page, request, signature) = Slice(
+            collection,
+            first,
+            after,
+            cursors,
+            pathKey,
+            receptionId == null
+                ? null
+                : ReceptionQuery.LookupId(receptionId, "Expected a reception UUID.")
+        );
         var rows = await pages.LoadRequiredAsync(request, cancellationToken);
         var (edges, info) = page.Build(
             rows,

@@ -9,7 +9,7 @@ import {
 } from "@ui-sdk/react/accordion";
 import { Button } from "@ui-sdk/react/button";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "@ui-sdk/react/collapsible";
-import { useId } from "react";
+import { useId, type ReactNode } from "react";
 import type { PacketOverviewData } from "../../routes/packets/packet-overview";
 import { PacketTypeBadge } from "./packet-type-badge";
 import type { PacketTableRow } from "./packet-table";
@@ -201,10 +201,12 @@ function PacketPath({ path }: { path: ExactPacket["path"] }) {
 export function ReceptionPacketOverview({
     overview,
     onSelectReception,
+    parentGroup,
     fixture = true,
 }: {
     overview: PacketOverviewData;
     onSelectReception: (row: PacketTableRow) => void;
+    parentGroup?: ReactNode;
     fixture?: boolean;
 }) {
     const { reception, packet, otherHearings } = overview;
@@ -293,54 +295,62 @@ export function ReceptionPacketOverview({
                         </dl>
                     </>
                 ) : (
-                    <p className="reception-packet-note">Packet not decoded.</p>
+                    <p className="reception-packet-note">
+                        {parentGroup !== undefined && typeof row.summary === "string" && row.summary
+                            ? row.summary
+                            : "Packet not decoded."}
+                    </p>
                 )}
             </section>
             {packet && <PacketPath path={packet.path} />}
-            <section className="reception-packet-section" aria-label="Other hearings">
-                <h3>Other hearings</h3>
-                {hearings?.length === 0 && <p className="reception-packet-note">None.</p>}
-                {!!hearings?.length && (
-                    <>
-                        <Collapsible>
-                            <CollapsibleTrigger className="reception-packet-hearings-toggle">
-                                Browse {hearings.length} hearings
-                            </CollapsibleTrigger>
-                            <CollapsiblePanel>
-                                <ul className="reception-packet-hearings">
-                                    {hearings.map((hearing) => (
-                                        <li key={hearing.row.id}>
-                                            <Button
-                                                className="reception-packet-hearing"
-                                                aria-label={`Open hearing at ${hearing.observer}: ${hearing.row.code}, ${hearing.row.arrivedAt}`}
-                                                aria-describedby={`${hearingContext}-${hearing.row.id}`}
-                                                onClick={() => onSelectReception(hearing.row)}
-                                            >
-                                                <span className="reception-packet-hearing-title">
-                                                    {hearing.observer}
-                                                    <span aria-hidden="true">→</span>
-                                                </span>{" "}
-                                                <code>{hearing.row.code}</code>
-                                            </Button>
-                                            <p
-                                                className="reception-packet-hearing-context"
-                                                id={`${hearingContext}-${hearing.row.id}`}
-                                            >
-                                                {hearing.samePacket
-                                                    ? "Same exact packet"
-                                                    : "Different packet · shared payload"}
-                                                <br />
-                                                {hearing.row.region} ·{" "}
-                                                <Time value={hearing.row.arrivedAt} />
-                                            </p>
-                                        </li>
-                                    ))}
-                                </ul>
-                            </CollapsiblePanel>
-                        </Collapsible>
-                    </>
-                )}
-            </section>
+            {parentGroup !== undefined ? (
+                parentGroup
+            ) : (
+                <section className="reception-packet-section" aria-label="Other hearings">
+                    <h3>Other hearings</h3>
+                    {hearings?.length === 0 && <p className="reception-packet-note">None.</p>}
+                    {!!hearings?.length && (
+                        <>
+                            <Collapsible>
+                                <CollapsibleTrigger className="reception-packet-hearings-toggle">
+                                    Browse {hearings.length} hearings
+                                </CollapsibleTrigger>
+                                <CollapsiblePanel>
+                                    <ul className="reception-packet-hearings">
+                                        {hearings.map((hearing) => (
+                                            <li key={hearing.row.id}>
+                                                <Button
+                                                    className="reception-packet-hearing"
+                                                    aria-label={`Open hearing at ${hearing.observer}: ${hearing.row.code}, ${hearing.row.arrivedAt}`}
+                                                    aria-describedby={`${hearingContext}-${hearing.row.id}`}
+                                                    onClick={() => onSelectReception(hearing.row)}
+                                                >
+                                                    <span className="reception-packet-hearing-title">
+                                                        {hearing.observer}
+                                                        <span aria-hidden="true">→</span>
+                                                    </span>{" "}
+                                                    <code>{hearing.row.code}</code>
+                                                </Button>
+                                                <p
+                                                    className="reception-packet-hearing-context"
+                                                    id={`${hearingContext}-${hearing.row.id}`}
+                                                >
+                                                    {hearing.samePacket
+                                                        ? "Same exact packet"
+                                                        : "Different packet · shared payload"}
+                                                    <br />
+                                                    {hearing.row.region} ·{" "}
+                                                    <Time value={hearing.row.arrivedAt} />
+                                                </p>
+                                            </li>
+                                        ))}
+                                    </ul>
+                                </CollapsiblePanel>
+                            </Collapsible>
+                        </>
+                    )}
+                </section>
+            )}
         </section>
     );
 }

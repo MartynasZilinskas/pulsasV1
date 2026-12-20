@@ -193,7 +193,7 @@ test("the Packets histogram refreshes its own rolling tail and zooms to the samp
         return result;
     };
 
-    await page.goto(`${origin}/packets`);
+    await page.goto(`${origin}/packets?packetMode=receptions`);
     const bins = page.locator("[data-histogram-bucket]");
     const starts = () =>
         bins.evaluateAll((nodes) => nodes.map((node) => node.dataset.histogramBucket));
@@ -204,7 +204,7 @@ test("the Packets histogram refreshes its own rolling tail and zooms to the samp
     );
     const toolbar = page.locator(".packets-toolbar");
     const toolbarCenters = () =>
-        toolbar.locator("input, button:visible").evaluateAll((controls) =>
+        toolbar.locator('input[type="search"], button:visible').evaluateAll((controls) =>
             controls.map((control) => {
                 const { y, height } = control.getBoundingClientRect();
                 return { center: y + height / 2, height };
@@ -400,11 +400,15 @@ test("the Packets histogram refreshes its own rolling tail and zooms to the samp
     await routeBadge("group-text").getByText("#baltics", { exact: true }).waitFor();
     const period = page.getByRole("combobox", { name: "Histogram period" });
     assert.equal(await period.innerText(), "Last 24h");
-    const [search, ...actions] = await toolbarCenters();
-    assert.ok(actions.length >= 3);
-    assert.ok(actions.every(({ center }) => center > search.center + 20));
-    assert.ok(actions.every(({ center }) => Math.abs(center - actions[0].center) < 1));
-    assert.ok(actions.every(({ height }) => height === search.height));
+    await assertEventually(async () => {
+        const [groups, receptions, search, ...actions] = await toolbarCenters();
+        assert.equal(groups.center, receptions.center);
+        assert.ok(actions.length >= 3);
+        assert.ok(search.center > groups.center + 20);
+        assert.ok(actions.every(({ center }) => center > search.center + 20));
+        assert.ok(actions.every(({ center }) => Math.abs(center - actions[0].center) < 1));
+        assert.ok(actions.every(({ height }) => height === search.height));
+    });
     await period.press("ArrowDown");
     await page.getByRole("option", { name: "Last 7d", exact: true }).click();
     await page.setViewportSize({ width: 1440, height: 900 });
@@ -647,13 +651,19 @@ test(
                     };
                     break;
                 }
+                case "PacketGroupHistory":
+                    data = { meshPacketGroups: connection([]) };
+                    break;
+                case "PacketGroupHistogram":
                 case "PacketReceptionHistogram": {
                     const {
                         arrivedFrom = "2026-11-20T14:00:00Z",
                         arrivedTo = "2026-11-20T14:15:00Z",
                     } = variables.filter;
                     data = {
-                        meshPacketReceptionHistogram: {
+                        [operationName === "PacketGroupHistogram"
+                            ? "meshPacketGroupHistogram"
+                            : "meshPacketReceptionHistogram"]: {
                             from: arrivedFrom,
                             to: arrivedTo,
                             sampledAt: null,
@@ -678,6 +688,7 @@ test(
                     data = {
                         meshPacketReceptionById: {
                             ...reception(id),
+                            sharedPayloadId: id === "history-12" ? uuid("parent") : null,
                             __typename: "MeshPacketReception",
                             broker: { name: "broker" },
                             heardAt: null,
@@ -754,30 +765,11 @@ test(
                         },
                     };
                     break;
-                case "PacketHearingPayload":
+                case "PacketGroup":
                     await relatedHold;
-                    if (variables.id === "different-packet")
-                        return route.fulfill({
-                            json: { errors: [{ message: "Related lookup failed" }] },
-                        });
-                    data = {
-                        meshPacketById: {
-                            __typename: "MeshPacket",
-                            sharedPayload: { id: "shared-payload" },
-                        },
-                    };
-                    break;
-                case "PacketOtherHearings":
-                    data = {
-                        meshPacketPayloadById: {
-                            __typename: "MeshPacketPayload",
-                            receptions: connection([
-                                { ...reception("history-12"), packetId: "exact-packet" },
-                                { ...reception("other-hearing"), packetId: "different-packet" },
-                            ]),
-                        },
-                    };
-                    break;
+                    return route.fulfill({
+                        json: { errors: [{ message: "Related lookup failed" }] },
+                    });
                 default:
                     throw new Error(`Unexpected operation ${operationName}`);
             }
@@ -833,7 +825,7 @@ test(
                 liveActivityStore.getState().setActivityPaused(value);
             }, paused);
 
-        await page.goto(`${origin}/packets`);
+        await page.goto(`${origin}/packets?packetMode=receptions`);
         await row("history-0").waitFor();
         await waitForOperation(1);
         const catalogEmpty = page.getByText("No options available.", { exact: true });
@@ -876,9 +868,7 @@ test(
             await page.getByRole("button", { name: /Pause|Resume|Reconnect live updates/ }).count(),
             0,
         );
-        assert.ok(
-            await page.getByRole("searchbox", { name: /Search by packet code/ }).isDisabled(),
-        );
+        assert.ok(await page.getByRole("searchbox", { name: /^Search packets/ }).isEnabled());
         await openFilter(page, "Packet type");
         const typeOptions = page.getByRole("group", { name: "Packet type options", exact: true });
         const typeList = typeOptions.locator(".ks-searchable-multi-select-scroll");
@@ -907,7 +897,11 @@ test(
         assert.ok(
             requests
                 .filter(({ operationName }) => operationName === "PacketHistory")
-                .every(({ query }) => !/pathAssessment|sharedPayload|pathHops/.test(query)),
+                .every(
+                    ({ query }) =>
+                        /sharedPayloadId/.test(query) &&
+                        !/pathAssessment|\bsharedPayload\b|pathHops/.test(query),
+                ),
         );
         await page.locator("[data-packet-table-scroll]").evaluate((scroller) => {
             scroller.scrollTop = 200;
@@ -983,6 +977,8 @@ test(
         const ackResult = await resultsAnnouncement.locator("span").elementHandle();
         await page.getByRole("checkbox", { name: "KUN", exact: true }).click();
         await page.waitForFunction((previous) => !previous.isConnected, ackResult);
+        // The old announcement clears before the new filter's history resolves.
+        await resultsAnnouncement.locator("span").waitFor({ state: "attached" });
         assert.equal(await resultsAnnouncement.textContent(), "2 receptions loaded");
         await page.getByRole("checkbox", { name: "KUN", exact: true }).click();
         await page.getByRole("checkbox", { name: "Ack", exact: true }).click();
@@ -1157,24 +1153,11 @@ test(
         assert.equal(first.candidateOffset, 0);
         assert.equal(second.candidateOffset, first.candidateCount);
         assert.equal(second.candidateCount, first.candidateCount);
-        await page.getByRole("button", { name: "Browse 1 hearings" }).click();
-        await page.getByText(/Different packet · shared payload/).waitFor();
-        await page.getByRole("button", { name: /Open hearing at/ }).click();
-        await page.locator(`[data-overview-reception="${uuid("other-hearing")}"]`).waitFor();
-        await assertEventually(() =>
-            assert.ok(
-                requests.some(
-                    ({ operationName, variables }) =>
-                        operationName === "PacketHearingPayload" &&
-                        variables.id === "different-packet",
-                ),
-            ),
-        );
+        await page.getByText("Group unavailable", { exact: true }).waitFor();
         await page
             .getByRole("region", { name: "Exact packet" })
             .getByText("WirePacketCode")
             .waitFor();
-        await page.getByRole("button", { name: /Inspect prefix 1: ab, Unknown/i }).waitFor();
         await page.getByRole("button", { name: "Back to reception details" }).click();
         await page
             .getByRole("region", { name: "Reception details", exact: true })
@@ -1220,6 +1203,10 @@ test(
         });
         await page.getByRole("link", { name: "Packets", exact: true }).click();
         await waitForOperation(5);
+        await page
+            .locator('[aria-label="Packet view"]')
+            .getByRole("radio", { name: "Receptions" })
+            .click();
         addLive(reception("before-operation-error"));
         await row("before-operation-error").waitFor();
         const failed = activeLive()[0];
@@ -1243,6 +1230,10 @@ test(
         await page.setViewportSize({ width: 390, height: 844 });
         await page.getByRole("link", { name: "Packets", exact: true }).click();
         await waitForOperation(7);
+        await page
+            .locator('[aria-label="Packet view"]')
+            .getByRole("radio", { name: "Receptions" })
+            .click();
         await row("history-12").evaluate((card) => card.scrollIntoView({ block: "center" }));
         const mobileTop = await position("history-12");
         addLive(reception("mobile-live"));

@@ -142,46 +142,6 @@ query PacketPathCandidates($id: ID!, $candidateOffset: Int!, $candidateCount: In
     }
 }
 
-query PacketHearingPayload($id: ID!) {
-    meshPacketById(id: $id) {
-        __typename
-        ... on MeshPacketNotFoundError {
-            message
-        }
-        ... on MeshPacket {
-            sharedPayload {
-                id
-            }
-        }
-    }
-}
-
-query PacketOtherHearings($id: ID!, $after: Cursor) {
-    meshPacketPayloadById(id: $id) {
-        __typename
-        ... on MeshPacketPayloadNotFoundError {
-            message
-        }
-        ... on MeshPacketPayload {
-            receptions(first: 32, after: $after) {
-                edges {
-                    node {
-                        ...LiveReception
-                        packetId
-                        observer {
-                            name
-                            publicKey
-                        }
-                    }
-                }
-                pageInfo {
-                    hasNextPage
-                    endCursor
-                }
-            }
-        }
-    }
-}
 query PacketReceptionHistogram(
     $window: MeshPacketReceptionHistogramWindow!
     $filter: MeshPacketReceptionFilterInput!

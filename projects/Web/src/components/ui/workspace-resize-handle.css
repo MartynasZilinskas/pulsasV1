@@ -1,40 +1,76 @@
 .workspace-resize-handle {
+    --workspace-divider: var(--ks-rule);
+    --workspace-grip: var(--ks-chrome);
+    position: relative;
     inline-size: var(--workspace-grip-width);
     display: grid;
     place-items: center;
-    background: var(--ks-chrome);
     color: var(--ks-muted);
     cursor: col-resize;
 }
+.workspace-resize-handle::after {
+    content: "";
+    position: absolute;
+    background: var(--workspace-divider);
+    pointer-events: none;
+}
+.workspace-resize-handle[data-orientation="horizontal"]::after {
+    inset-block: 0;
+    inset-inline-start: 50%;
+    inline-size: 1px;
+}
 .workspace-resize-handle > svg {
+    z-index: 1;
     display: block;
     inline-size: 6px;
     block-size: 18px;
     pointer-events: none;
 }
+.workspace-resize-handle[data-orientation="horizontal"] > svg {
+    box-sizing: content-box;
+    padding: 3px 1px;
+    border-radius: 3px;
+    background: var(--workspace-grip);
+}
+.workspace-resize-handle[data-orientation="vertical"] {
+    inline-size: auto;
+    min-block-size: 0;
+    grid-template-rows: minmax(0, 1fr);
+    cursor: row-resize;
+}
+.workspace-resize-handle[data-orientation="vertical"] > svg {
+    rotate: 90deg;
+}
 .workspace-resize-handle:is([data-hovering], :focus-visible) {
-    background: var(--ks-accent-wash);
+    --workspace-divider: var(--ks-accent);
+    --workspace-grip: var(--ks-accent-wash);
     color: var(--ks-accent);
 }
 .workspace-resize-handle[data-dragging] {
-    background: var(--ks-action);
+    --workspace-divider: var(--ks-accent);
+    --workspace-grip: var(--ks-action);
     color: var(--ks-on-accent);
 }
 .workspace-resize-handle:focus-visible {
+    outline: none;
+}
+.workspace-resize-handle[data-orientation="horizontal"]:focus-visible > svg {
     outline: 1px solid var(--ks-focus);
     outline-offset: -1px;
 }
 @media (forced-colors: active) {
     .workspace-resize-handle {
+        --workspace-divider: ButtonText;
+        --workspace-grip: Canvas;
         forced-color-adjust: none;
-        background: Canvas;
         color: ButtonText;
     }
     .workspace-resize-handle:is([data-hovering], [data-dragging], :focus-visible) {
-        background: Highlight;
+        --workspace-divider: Highlight;
+        --workspace-grip: Highlight;
         color: HighlightText;
     }
-    .workspace-resize-handle:focus-visible {
+    .workspace-resize-handle[data-orientation="horizontal"]:focus-visible > svg {
         outline-color: HighlightText;
     }
 }

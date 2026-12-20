@@ -11,6 +11,7 @@ import { parsePacketSearch } from "./packet-search.ts";
 declare module "@tanstack/react-router" {
     interface HistoryState {
         packetSearchSubmission?: string;
+        inspectedReception?: string;
     }
 }
 
@@ -32,6 +33,22 @@ export type InvestigationSearch = {
     reception?: string;
     node?: string;
     packetSearch?: string;
+    packetMode?: "groups" | "receptions";
+    group?: string;
+    path?: string;
+    evidence?: "all";
+    inspect?: "reception";
+};
+
+export function packetMode(search: InvestigationSearch) {
+    return search.packetMode ?? (search.reception && !search.group ? "receptions" : "groups");
+}
+
+export const clearGroup = {
+    group: undefined,
+    path: undefined,
+    evidence: undefined,
+    inspect: undefined,
 };
 
 export const investigationRoutes = { map: "/app/map", packets: "/app/packets" } as const;
@@ -61,8 +78,27 @@ export function investigationSearchParams({
     reception,
     node,
     packetSearch,
+    packetMode,
+    group,
+    path,
+    evidence,
+    inspect,
 }: InvestigationSearch) {
-    return { observerIds, regionCodes, packetTypes, from, to, reception, node, packetSearch };
+    return {
+        observerIds,
+        regionCodes,
+        packetTypes,
+        from,
+        to,
+        reception,
+        node,
+        packetSearch,
+        packetMode,
+        group,
+        path,
+        evidence,
+        inspect,
+    };
 }
 
 const uuid = /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i;
@@ -120,6 +156,24 @@ export function validateInvestigationSearch(input: Record<string, unknown>): Inv
     const reception =
         input.reception === undefined ? undefined : parseUuid(input.reception, "reception");
     const node = input.node === undefined ? undefined : parseUuid(input.node, "node");
+    const group = input.group === undefined ? undefined : parseUuid(input.group, "group");
+    const { packetMode, path, evidence, inspect } = input;
+    if (packetMode !== undefined && packetMode !== "groups" && packetMode !== "receptions")
+        throw new Error("Invalid packet mode.");
+    if (
+        path !== undefined &&
+        (!group ||
+            typeof path !== "string" ||
+            !path.length ||
+            path.length > 200 ||
+            path.includes("\0"))
+    )
+        throw new Error("Invalid packet path.");
+    if (evidence !== undefined && (!group || evidence !== "all"))
+        throw new Error("Invalid evidence scope.");
+    if (inspect !== undefined && (!group || !reception || inspect !== "reception"))
+        throw new Error("Invalid reception selection.");
+    if (group && (node || packetMode === "receptions")) throw new Error("Invalid group selection.");
     if (reception && node) throw new Error("Select either a reception or a node, not both.");
     const packetSearch = input.packetSearch;
     if (packetSearch !== undefined) {
@@ -143,6 +197,11 @@ export function validateInvestigationSearch(input: Record<string, unknown>): Inv
         reception,
         node,
         packetSearch,
+        packetMode,
+        group,
+        path,
+        evidence,
+        inspect,
     };
 }
 
@@ -166,6 +225,10 @@ export function useInvestigationSearch() {
                 to: route.routeId === investigationRoutes.map ? "/map" : "/packets",
                 search: { ...search, ...investigationSearchParams(next) },
                 state: (previous) => ({
+                    inspectedReception:
+                        next.group && next.group === search.group
+                            ? (next.reception ?? search.reception ?? previous.inspectedReception)
+                            : undefined,
                     packetSearchSubmission: next.packetSearch
                         ? (submission ?? previous.packetSearchSubmission)
                         : undefined,

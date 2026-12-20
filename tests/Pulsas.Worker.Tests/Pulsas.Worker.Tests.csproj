@@ -10,6 +10,11 @@
       CopyToOutputDirectory="PreserveNewest"
     />
     <None
+      Include="../../projects/Web/src/receptions/packet-groups.graphql"
+      Link="fixtures/graphql/packet-groups.graphql"
+      CopyToOutputDirectory="PreserveNewest"
+    />
+    <None
       Include="../../projects/Web/src/routes/packets/packet-receptions.graphql"
       Link="fixtures/graphql/packet-receptions.graphql"
       CopyToOutputDirectory="PreserveNewest"

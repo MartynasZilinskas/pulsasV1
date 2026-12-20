@@ -9,6 +9,11 @@ namespace Pulsas.PacketProcessing.Contracts.Paths;
 public interface IMeshPacketGroupReadManager
 {
     Task<History> ReadHistoryAsync(HistoryRequest request, CancellationToken cancellationToken);
+    Task<ImmutableHashSet<Guid>> ReadMatchingIdsAsync(
+        ReceptionFilter filter,
+        Guid[] ids,
+        CancellationToken cancellationToken
+    );
     Task<ImmutableArray<HistogramCount>> ReadHistogramAsync(
         ReceptionFilter filter,
         Instant from,
@@ -76,7 +81,8 @@ public interface IMeshPacketGroupReadManager
         int Limit,
         string? AfterKey,
         Position? After,
-        string? PathKey = null
+        string? PathKey = null,
+        Guid? ReceptionId = null
     );
 
     public record PathRow(

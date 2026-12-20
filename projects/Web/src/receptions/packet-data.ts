@@ -11,6 +11,7 @@ import {
     type MeshPacketType,
     type LiveReceptionFragment,
     type PacketFilterOptionsQuery,
+    type PacketSummaryFieldsFragment,
     type RouteType,
 } from "../generated/graphql.ts";
 
@@ -37,7 +38,7 @@ export const packetTypes = {
     "0x0F": ["RAW_CUSTOM", "Raw custom"],
 } as const satisfies Record<PacketTypeCode, readonly [MeshPacketType, string]>;
 
-const routes = {
+export const routes = {
     DIRECT: "direct",
     FLOOD: "flood",
     TRANSPORT_DIRECT: "transportDirect",
@@ -63,15 +64,17 @@ export function matchesPacketFilters(row: PacketTableRow, filter: MeshPacketRece
     );
 }
 
+// GraphQL instants can differ below millisecond precision.
+export function sortableInstant(value: string) {
+    return value.replace(
+        /(?:\.(\d{1,9}))?Z$/,
+        (_, fraction?: string) => `.${(fraction ?? "").padEnd(9, "0")}Z`,
+    );
+}
+
 export function matchesArrivalRange(arrivedAt: string, from: string, to: string) {
-    // Keep the precision of GraphQL instants when comparing against millisecond-precision UI bounds.
-    const sortable = (value: string) =>
-        value.replace(
-            /(?:\.(\d{1,9}))?Z$/,
-            (_, fraction?: string) => `.${(fraction ?? "").padEnd(9, "0")}Z`,
-        );
-    const at = sortable(arrivedAt);
-    return at >= sortable(from) && at < sortable(to);
+    const at = sortableInstant(arrivedAt);
+    return at >= sortableInstant(from) && at < sortableInstant(to);
 }
 
 function packetTypeCode(type: number): PacketTypeCode | undefined {
@@ -89,9 +92,7 @@ function tagLabel(tag: unknown): string {
     return typeof tag === "number" || typeof tag === "string" ? `Tag ${tag}` : "";
 }
 
-function packetSummary(packet: LiveReceptionFragment["packet"]): PacketSummary {
-    if (packet.__typename === "MeshPacketDecodeError") return packet.message;
-    const { payload } = packet;
+export function payloadSummary(payload: PacketSummaryFieldsFragment | null): PacketSummary {
     switch (payload?.__typename) {
         case "AdvertPayload": {
             const role = payload.role;
@@ -162,6 +163,7 @@ export function receptionRow(node: LiveReceptionFragment): PacketReception {
 
     return {
         id: node.id,
+        sharedPayloadId: node.sharedPayloadId,
         arrivedAt: node.arrivedAt,
         observerId: node.observer?.id ?? null,
         regionCode: node.region?.code ?? null,
@@ -172,7 +174,10 @@ export function receptionRow(node: LiveReceptionFragment): PacketReception {
         scope: packet?.scopeName ?? undefined,
         unresolvedScopeCode: packet?.unresolvedScopeCode ?? undefined,
         scopeUnavailable: !packet,
-        summary: packetSummary(node.packet),
+        summary:
+            node.packet.__typename === "MeshPacketDecodeError"
+                ? node.packet.message
+                : payloadSummary(node.packet.payload),
     };
 }
 

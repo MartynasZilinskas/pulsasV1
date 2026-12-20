@@ -1,13 +1,4 @@
-import { isISODate } from "@ui-sdk/core/date";
 import { Button } from "@ui-sdk/react/button";
-import {
-    Calendar,
-    CalendarGrid,
-    CalendarHeading,
-    CalendarNext,
-    CalendarPrevious,
-    type CalendarValue,
-} from "@ui-sdk/react/calendar";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "@ui-sdk/react/collapsible";
 import {
     Drawer,
@@ -16,19 +7,9 @@ import {
     DrawerContent,
     DrawerDescription,
     DrawerTitle,
-    DrawerTrigger,
-    createDrawerController,
 } from "@ui-sdk/react/drawer";
-import { Field, FieldDescription, FieldError, FieldLabel } from "@ui-sdk/react/field";
+import { Field, FieldLabel } from "@ui-sdk/react/field";
 import { Input, InputClear, InputGroup } from "@ui-sdk/react/input";
-import {
-    Popover,
-    PopoverClose,
-    PopoverContent,
-    PopoverDescription,
-    PopoverTitle,
-    PopoverTrigger,
-} from "@ui-sdk/react/popover";
 import {
     Select,
     SelectContent,
@@ -47,27 +28,25 @@ import {
     useState,
     useSyncExternalStore,
     type FocusEvent,
-    type FormEvent,
     type KeyboardEvent,
     type ReactNode,
     type Ref,
 } from "react";
-import { flushSync } from "react-dom";
 import { PacketSummaryContent } from "../../components/packets/packet-summary";
 import type { PacketTableRow } from "../../components/packets/packet-table";
-import { PacketTypeBadge, type PacketTypeCode } from "../../components/packets/packet-type-badge";
+import { PacketTypeBadge } from "../../components/packets/packet-type-badge";
+import { PacketViewSwitch } from "../../components/packets/packet-view-switch";
 import { RouteBadge } from "../../components/packets/route-badge";
 import { LucideGlyph } from "../../components/ui/lucide-glyph";
 import { Panel, PanelActionBar, PanelHeader } from "../../components/ui/panel";
-import { SearchableMultiSelect } from "../../components/ui/searchable-multi-select";
 import {
     TimeHistogram,
     type HistogramBucket,
-    type HistogramRange,
     type HistogramSeries,
 } from "../../components/ui/time-histogram";
 import { createTimestampFormatter } from "../../components/ui/timestamp-format";
 import { PacketSplitLayout } from "./packet-split-layout";
+import { GroupRefresh } from "./group-overview";
 import {
     PacketTrafficReceptions,
     trafficTimeZone as timeZone,
@@ -75,12 +54,12 @@ import {
     type TrafficList,
 } from "./packet-traffic-receptions";
 import {
-    formatArrivalDateTime,
-    isIncreasingArrivalRange,
-    parseArrivalTime,
-    withArrivalDate,
-} from "./arrival-time-range";
-import type { TrafficFilterGroup } from "./use-packet-traffic";
+    closeIcon,
+    packetsDrawerPhysics,
+    RangeSummary,
+    usePacketFilterControls,
+    type PacketFilterData,
+} from "./packet-filter-controls";
 import { packetHistogramPresets, type PacketHistogramPreset } from "./use-packet-histogram";
 import "./packet-traffic-workspace.css";
 
@@ -88,40 +67,45 @@ const count = new Intl.NumberFormat();
 const histogramPeriods = (Object.keys(packetHistogramPresets) as PacketHistogramPreset[]).map(
     (value) => ({ value, label: packetHistogramPresets[value] }),
 );
-const offsetFormatter = new Intl.DateTimeFormat("en", { timeZone, timeZoneName: "shortOffset" });
 const timestamp = createTimestampFormatter(timeZone);
 const inlineDetailsQuery = "(min-width: 64rem)";
 const phoneQuery = "(width < 48rem)";
 const detailsTitle = "Reception details";
 const detailsHint = "Use the Up and Down arrow keys to browse loaded receptions.";
 
-export type PacketTrafficWorkspaceData = TrafficList & {
-    buckets: readonly HistogramBucket[];
-    series: readonly HistogramSeries[];
-    loadedReceptions: number;
-    range: HistogramRange | null;
-    setRange: (range: HistogramRange | null) => void;
-    histogram?: {
-        preset: PacketHistogramPreset;
-        setPreset: (preset: PacketHistogramPreset) => void;
-        sampledAt?: string;
-        loading: boolean;
-        failed: boolean;
-        canRetry: boolean;
-        retry: () => void;
+export type PacketTrafficWorkspaceData = TrafficList &
+    PacketFilterData & {
+        setMode?: (mode: "groups" | "receptions") => void;
+        modeCheck?: { failed: boolean; retry: () => void; cancel: () => void };
+        retryRefresh?: () => void;
+        previousView?: {
+            list: TrafficList & { loadedReceptions: number };
+            selectedId?: string;
+        };
+        previousHistogram?: {
+            mode: "groups" | "receptions";
+            buckets: readonly HistogramBucket[];
+            sampledAt?: string;
+        };
+        buckets: readonly HistogramBucket[];
+        series: readonly HistogramSeries[];
+        loadedReceptions: number;
+        histogram?: {
+            preset: PacketHistogramPreset;
+            setPreset: (preset: PacketHistogramPreset) => void;
+            sampledAt?: string;
+            loading: boolean;
+            failed: boolean;
+            canRetry: boolean;
+            retry: () => void;
+        };
+        matchesReception: (row: PacketTableRow) => boolean;
+        searchUnavailable?: boolean;
+        searchActive?: boolean;
+        hashQuery: string;
+        setHashQuery: (query: string) => void;
+        commitHashQuery?: (query: string) => void;
     };
-    filterGroups: readonly TrafficFilterGroup[];
-    filterValues: Readonly<Record<TrafficFilterGroup["key"], readonly string[]>>;
-    setFilterValues: (key: TrafficFilterGroup["key"], values: readonly string[]) => false | void;
-    activeFilterCount: number;
-    matchesReception: (row: PacketTableRow) => boolean;
-    searchUnavailable?: boolean;
-    searchActive?: boolean;
-    hashQuery: string;
-    setHashQuery: (query: string) => void;
-    commitHashQuery?: (query: string) => void;
-    resetFilters?: () => void;
-};
 
 type RenderOverview = (
     row: PacketTableRow,
@@ -130,20 +114,6 @@ type RenderOverview = (
     onFallbackFocusLost: () => void,
 ) => ReactNode;
 
-const packetsDrawerPhysics = { response: 0.07 };
-const closeIcon = (
-    <svg
-        aria-hidden="true"
-        focusable="false"
-        viewBox="0 0 24 24"
-        fill="none"
-        stroke="currentColor"
-        strokeWidth="2"
-        strokeLinecap="round"
-    >
-        <path d="m6 6 12 12M6 18 18 6" />
-    </svg>
-);
 const minimizeIcon = (
     <svg
         aria-hidden="true"
@@ -183,276 +153,6 @@ function subscribeToTrafficLayout(notify: () => void) {
 function trafficLayout() {
     if (window.matchMedia(inlineDetailsQuery).matches) return "inspector";
     return window.matchMedia(phoneQuery).matches ? "phone" : "compact";
-}
-
-function RangeSummary({ range }: { range: HistogramRange }) {
-    const values = rangeValues(range);
-    const [fromDay] = values.from.split(" ");
-    const [toDay, toTime] = values.to.split(" ");
-    const offset = (instant: string) =>
-        offsetFormatter
-            .formatToParts(Date.parse(instant))
-            .find(({ type }) => type === "timeZoneName")?.value;
-    const fromOffset = offset(range.from);
-    const toOffset = offset(range.to);
-    const showOffsets = fromOffset !== toOffset;
-    return (
-        <>
-            <time dateTime={range.from}>
-                {values.from}
-                {showOffsets && ` ${fromOffset}`}
-            </time>
-            {" – "}
-            <time dateTime={range.to}>
-                {fromDay === toDay ? toTime : values.to}
-                {showOffsets && ` ${toOffset}`}
-            </time>
-        </>
-    );
-}
-
-function rangeValues(range: HistogramRange | null): HistogramRange {
-    const format = (instant: string) => formatArrivalDateTime(instant, timeZone);
-    return range ? { from: format(range.from), to: format(range.to) } : { from: "", to: "" };
-}
-
-function ArrivalRangeSummary({ range }: { range: HistogramRange | null }) {
-    const values = rangeValues(range);
-    const offset = (instant: string) =>
-        offsetFormatter
-            .formatToParts(Date.parse(instant))
-            .find(({ type }) => type === "timeZoneName")?.value;
-    const fromOffset = range ? offset(range.from) : undefined;
-    const toOffset = range ? offset(range.to) : undefined;
-    return (
-        <span className="ks-arrival-summary">
-            {!range && <span className="ks-arrival-all-times">All times</span>}
-            {(["from", "to"] as const).map((bound) => {
-                const [date, time] = values[bound].split(" ");
-                const boundOffset = bound === "from" ? fromOffset : toOffset;
-                return (
-                    <span
-                        className="ks-arrival-endpoint"
-                        key={bound}
-                        data-empty={!range ? "" : undefined}
-                    >
-                        <span>{bound === "from" ? "From" : "To"}</span>
-                        <time dateTime={range?.[bound]}>
-                            <span>{date || "0000-00-00"}</span>{" "}
-                            <span>
-                                {time || "00:00:00"}
-                                {fromOffset !== toOffset && ` ${boundOffset}`}
-                            </span>
-                        </time>
-                    </span>
-                );
-            })}
-        </span>
-    );
-}
-
-function arrivalDate(value: string) {
-    const date = value.trim().split(/[ T]/, 1)[0];
-    return isISODate(date) ? date : undefined;
-}
-
-function readBound(value: string): { instant: string } | { message: string } {
-    if (!value.trim()) return { message: "Enter a date and time." };
-    if (isISODate(value.trim())) return { message: "Enter a time after the date." };
-    const result = parseArrivalTime(value, timeZone);
-    if ("instant" in result) return result;
-    switch (result.error) {
-        case "invalid":
-            return { message: "Enter a valid date and time." };
-        case "nonexistent":
-            return { message: "This time is skipped when the clocks change. Choose another time." };
-        case "ambiguous":
-            return {
-                message: "This time occurs twice when the clocks change. Choose another time.",
-            };
-    }
-}
-
-function validateArrivalRange(
-    edits: Partial<HistogramRange>,
-    range: HistogramRange | null,
-    applied: HistogramRange,
-) {
-    const withSeconds = (value: string) => {
-        const local = value.trim().replace("T", " ");
-        return /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/.test(local) ? `${local}:00` : local;
-    };
-    const read = (bound: keyof HistogramRange) => {
-        const draft = edits[bound];
-        return range && (draft === undefined || withSeconds(draft) === withSeconds(applied[bound]))
-            ? { instant: range[bound] }
-            : readBound(draft ?? applied[bound]);
-    };
-    const from = read("from");
-    const to = read("to");
-    if ("message" in from || "message" in to)
-        return {
-            fromError: "message" in from ? from.message : undefined,
-            toError: "message" in to ? to.message : undefined,
-        };
-    if (!isIncreasingArrivalRange(from.instant, to.instant))
-        return { toError: "To must be later than From." };
-    return { range: { from: from.instant, to: to.instant } };
-}
-
-function ArrivalCalendar({
-    dates,
-    month,
-    onDatesChange,
-}: {
-    dates: CalendarValue<"range">;
-    month: string;
-    onDatesChange: (from: string, to: string) => void;
-}) {
-    return (
-        <Calendar
-            className="ks-arrival-calendar"
-            aria-label="Arrival dates"
-            mode="range"
-            value={dates}
-            defaultMonth={month}
-            locale="lt-LT"
-            timeZone={timeZone}
-            weekdayFormat="short"
-            fixedWeeks
-            onValueChange={(next) => {
-                if (Array.isArray(next) && next[0] && next[1]) onDatesChange(next[0], next[1]);
-            }}
-        >
-            <div className="ks-arrival-month">
-                <CalendarPrevious className="ks-arrival-month-step" type="button">
-                    <svg
-                        aria-hidden="true"
-                        viewBox="0 0 16 16"
-                        fill="none"
-                        stroke="currentColor"
-                        strokeWidth="1.5"
-                    >
-                        <path d="m10 4-4 4 4 4" />
-                    </svg>
-                </CalendarPrevious>
-                <CalendarHeading className="ks-arrival-month-title" lang="lt-LT" render={<h3 />} />
-                <CalendarNext className="ks-arrival-month-step" type="button">
-                    <svg
-                        aria-hidden="true"
-                        viewBox="0 0 16 16"
-                        fill="none"
-                        stroke="currentColor"
-                        strokeWidth="1.5"
-                    >
-                        <path d="m6 4 4 4-4 4" />
-                    </svg>
-                </CalendarNext>
-            </div>
-            <CalendarGrid lang="lt-LT" />
-            <p className="ks-arrival-note">
-                Pick two dates. For a single-day range, pick the same date twice.
-            </p>
-        </Calendar>
-    );
-}
-
-function TrafficFilterSection({
-    group,
-    values,
-    onValuesChange,
-    validationRevision,
-}: {
-    group: TrafficFilterGroup;
-    values: readonly string[];
-    onValuesChange: (values: readonly string[]) => false | void;
-    validationRevision: number;
-}) {
-    const selectionStatus = useId();
-    const [rejection, setRejection] = useState<{
-        values: readonly string[];
-        revision: number;
-        validationRevision: number;
-    }>();
-    const rejected =
-        rejection?.values === values && rejection.validationRevision === validationRevision;
-
-    return (
-        <Collapsible
-            className="ks-traffic-filter-section"
-            data-filter-group={group.key}
-            disabled={group.disabled}
-        >
-            <CollapsibleTrigger
-                className="ks-traffic-filter-heading"
-                aria-describedby={values.length ? selectionStatus : undefined}
-            >
-                <span>{group.label}</span>
-                {values.length > 0 && (
-                    <span
-                        className="ks-traffic-filter-selected"
-                        id={selectionStatus}
-                        aria-hidden="true"
-                    >
-                        {count.format(values.length)} selected
-                    </span>
-                )}
-                <svg
-                    className="ks-traffic-filter-chevron"
-                    aria-hidden="true"
-                    focusable="false"
-                    viewBox="0 0 16 16"
-                    fill="none"
-                    stroke="currentColor"
-                    strokeWidth="1.5"
-                >
-                    <path d="m4 6 4 4 4-4" />
-                </svg>
-            </CollapsibleTrigger>
-            <CollapsiblePanel className="ks-traffic-filter-options">
-                <SearchableMultiSelect
-                    label={`${group.label} options`}
-                    searchLabel={`Search ${group.label.toLowerCase()}`}
-                    options={group.options}
-                    optionsReady={group.optionsReady}
-                    disabled={group.disabled}
-                    value={values}
-                    onValueChange={(next) => {
-                        if (onValuesChange(next) === false)
-                            setRejection((previous) => ({
-                                values,
-                                revision: (previous?.revision ?? 0) + 1,
-                                validationRevision,
-                            }));
-                        else setRejection(undefined);
-                    }}
-                    renderOptionLabel={
-                        group.key === "packetType"
-                            ? ({ value }) => (
-                                  <PacketTypeBadge
-                                      code={
-                                          value === "unavailable"
-                                              ? undefined
-                                              : (value as PacketTypeCode)
-                                      }
-                                      passive
-                                  />
-                              )
-                            : undefined
-                    }
-                />
-                <Field name={`${group.key}-filter`} invalid={rejected || undefined}>
-                    <div role="status" aria-atomic="true">
-                        {rejected && (
-                            <FieldError key={rejection.revision} className="ks-arrival-error" match>
-                                Too many selections. Remove an option and try again.
-                            </FieldError>
-                        )}
-                    </div>
-                </Field>
-            </CollapsiblePanel>
-        </Collapsible>
-    );
 }
 
 function receptionReturnTarget(workspace: HTMLElement | null, id?: string) {
@@ -545,6 +245,8 @@ function ReceptionFacts({ row }: { row: PacketTableRow }) {
 
 function ReceptionDetails({
     drawer,
+    groups,
+    detailReception,
     open,
     title,
     hint,
@@ -562,6 +264,8 @@ function ReceptionDetails({
     close,
 }: {
     drawer: boolean;
+    groups: boolean;
+    detailReception?: boolean;
     open: boolean;
     title: string;
     hint: string;
@@ -581,7 +285,10 @@ function ReceptionDetails({
     const Title = drawer ? DrawerTitle : "h3";
     const Hint = drawer ? DrawerDescription : "p";
     const HeaderAction = drawer ? DrawerClose : Button;
-    const previousOverview = useRef(overviewId);
+    const groupOverview = groups && !detailReception && Boolean(row?.group);
+    const backLabel = detailReception ? "Back to group overview" : "Back to reception details";
+    const view = detailReception ? "reception" : overviewId;
+    const previousOverview = useRef(view);
     const heading = useRef<HTMLHeadingElement>(null);
     const viewOverview = useRef<HTMLButtonElement>(null);
     const focusOverviewHeading = useCallback(() => {
@@ -589,23 +296,26 @@ function ReceptionDetails({
     }, []);
 
     useLayoutEffect(() => {
-        if (previousOverview.current === overviewId) return;
-        previousOverview.current = overviewId;
+        if (previousOverview.current === view) return;
+        previousOverview.current = view;
         if (!open) return;
-        if (overviewId) focusOverviewHeading();
+        const active = heading.current?.ownerDocument.activeElement;
+        if (active?.closest(".packets-segments")) return;
+        if (groups && active?.closest("[data-packet-table-scroll]")) return;
+        if (view || groups) focusOverviewHeading();
         else viewOverview.current?.focus({ preventScroll: true });
-    }, [focusOverviewHeading, open, overviewId]);
+    }, [focusOverviewHeading, open, view, groups]);
 
     return (
         <>
             <PanelHeader
                 className="packets-reception-header"
                 leading={
-                    overviewId && (
+                    view && (
                         <Button
                             className="ks-reception-step packets-reception-back"
-                            aria-label="Back to reception details"
-                            title="Back to reception details"
+                            aria-label={backLabel}
+                            title={backLabel}
                             onClick={onBack}
                             data-drawer-no-drag=""
                         >
@@ -614,8 +324,19 @@ function ReceptionDetails({
                     )
                 }
                 title={
-                    <Title id={title} ref={heading} tabIndex={-1}>
-                        {overviewId ? "Packet overview" : detailsTitle}
+                    <Title
+                        id={title}
+                        ref={heading}
+                        tabIndex={-1}
+                        data-group-title={groupOverview ? "" : undefined}
+                    >
+                        {detailReception
+                            ? "Reception details"
+                            : groupOverview
+                              ? "Group overview"
+                              : groups || overviewId
+                                ? "Packet overview"
+                                : detailsTitle}
                     </Title>
                 }
                 trailing={
@@ -630,7 +351,9 @@ function ReceptionDetails({
                         </HeaderAction>
                         <HeaderAction
                             className="ks-reception-header-action"
-                            aria-label="Close reception details"
+                            aria-label={
+                                groupOverview ? "Close group overview" : "Close reception details"
+                            }
                             onClick={drawer ? undefined : close}
                             value={drawer ? "clear-reception" : undefined}
                         >
@@ -640,12 +363,58 @@ function ReceptionDetails({
                 }
             />
             <Hint id={hint} className="ks-visually-hidden">
-                {overviewId
-                    ? "Use Back to reception details to return to the selected hearing."
-                    : detailsHint}
+                {detailReception
+                    ? "Use Back to group overview to return to the selected group."
+                    : groups
+                      ? "Use the Up and Down arrow keys on the browse controls to browse loaded groups."
+                      : overviewId
+                        ? "Use Back to reception details to return to the selected hearing."
+                        : detailsHint}
             </Hint>
-            {overviewId ? (
-                <div className="packets-reception-overview" key={overviewId} data-drawer-no-drag="">
+            {!view && (
+                <PanelActionBar className="ks-reception-browse" data-drawer-no-drag="">
+                    <Button
+                        className="ks-reception-step packets-reception-arrow"
+                        aria-label="Previous"
+                        aria-keyshortcuts="ArrowUp"
+                        title={groups ? "Previous group (↑)" : "Previous reception (↑)"}
+                        disabled={!previous}
+                        focusableWhenDisabled
+                        onClick={previous}
+                    >
+                        {browseArrow}
+                    </Button>
+                    <Button
+                        className="ks-reception-step packets-reception-arrow packets-reception-arrow-down"
+                        aria-label="Next"
+                        aria-keyshortcuts="ArrowDown"
+                        title={groups ? "Next group (↓)" : "Next reception (↓)"}
+                        disabled={!next}
+                        focusableWhenDisabled
+                        onClick={next}
+                    >
+                        {browseArrow}
+                    </Button>
+                    {groups ? (
+                        row?.group && (
+                            <code className="packet-group-alias">{row.group.displayAlias}</code>
+                        )
+                    ) : (
+                        <Button
+                            className="ks-reception-step packets-view-overview"
+                            ref={viewOverview}
+                            disabled={!row}
+                            onClick={onOverview}
+                        >
+                            <span>Full overview</span>
+                            <LucideGlyph name="arrow-up-right" />
+                        </Button>
+                    )}
+                </PanelActionBar>
+            )}
+            {groups && filterNote && <p className="ks-reception-filter-note">{filterNote}</p>}
+            {groups || overviewId ? (
+                <div className="packets-reception-overview" key={row?.id} data-drawer-no-drag="">
                     {row
                         ? renderOverview(
                               row,
@@ -656,7 +425,15 @@ function ReceptionDetails({
                                       ref={ref}
                                       data-drawer-no-drag=""
                                   >
-                                      <ReceptionFacts row={row} />
+                                      {row.group ? (
+                                          !status && (
+                                              <p className="ks-reception-filter-note" role="status">
+                                                  Loading reception details…
+                                              </p>
+                                          )
+                                      ) : (
+                                          <ReceptionFacts row={row} />
+                                      )}
                                       {status}
                                   </div>
                               ),
@@ -665,45 +442,10 @@ function ReceptionDetails({
                         : unresolvedDetails}
                 </div>
             ) : (
-                <>
-                    <PanelActionBar className="ks-reception-browse" data-drawer-no-drag="">
-                        <Button
-                            className="ks-reception-step packets-reception-arrow"
-                            aria-label="Previous"
-                            aria-keyshortcuts="ArrowUp"
-                            title="Previous reception (↑)"
-                            disabled={!previous}
-                            focusableWhenDisabled
-                            onClick={previous}
-                        >
-                            {browseArrow}
-                        </Button>
-                        <Button
-                            className="ks-reception-step packets-reception-arrow packets-reception-arrow-down"
-                            aria-label="Next"
-                            aria-keyshortcuts="ArrowDown"
-                            title="Next reception (↓)"
-                            disabled={!next}
-                            focusableWhenDisabled
-                            onClick={next}
-                        >
-                            {browseArrow}
-                        </Button>
-                        <Button
-                            className="ks-reception-step packets-view-overview"
-                            ref={viewOverview}
-                            disabled={!row}
-                            onClick={onOverview}
-                        >
-                            <span>Full overview</span>
-                            <LucideGlyph name="arrow-up-right" />
-                        </Button>
-                    </PanelActionBar>
-                    <div className="ks-reception-details-scroll">
-                        {filterNote && <p className="ks-reception-filter-note">{filterNote}</p>}
-                        {row ? <ReceptionFacts row={row} /> : unresolvedDetails}
-                    </div>
-                </>
+                <div className="ks-reception-details-scroll">
+                    {filterNote && <p className="ks-reception-filter-note">{filterNote}</p>}
+                    {row ? <ReceptionFacts row={row} /> : unresolvedDetails}
+                </div>
             )}
         </>
     );
@@ -715,6 +457,7 @@ function HistogramControls({
     search,
     period,
     histogram,
+    histogramPending,
     showBrushHint,
     children,
     detailsAction,
@@ -724,6 +467,7 @@ function HistogramControls({
     search: ReactNode;
     period: ReactNode;
     histogram: ReactNode;
+    histogramPending: boolean;
     showBrushHint: boolean;
     children: ReactNode;
     detailsAction?: ReactNode;
@@ -748,8 +492,12 @@ function HistogramControls({
                 </div>
                 {visible && period}
             </div>
-            <CollapsiblePanel className="packets-histogram-panel">
-                <div className="packets-histogram-body">
+            <CollapsiblePanel className="packets-histogram-panel" aria-busy={histogramPending}>
+                <div
+                    className="packets-histogram-body"
+                    inert={histogramPending}
+                    data-agent-hidden={histogramPending ? "" : undefined}
+                >
                     {histogram}
                     {showBrushHint && (
                         <p className="ks-traffic-brush-hint">Click or drag to select a range</p>
@@ -760,19 +508,20 @@ function HistogramControls({
     );
 }
 
-function receptionCountLabel(loaded: number) {
-    return `${count.format(loaded)} ${loaded === 1 ? "reception" : "receptions"} loaded`;
+function receptionCountLabel(loaded: number, groups: boolean) {
+    return `${count.format(loaded)} ${groups ? "group" : "reception"}${loaded === 1 ? "" : "s"} loaded`;
 }
 
 function receptionSelectionLabel(row: PacketTableRow, index: number, loaded: number) {
     if (index >= 0)
-        return `Reception ${index + 1} of ${loaded}: ${row.code}, ${row.region}, ${timestamp.format(Date.parse(row.arrivedAt))}`;
+        return `${row.group ? "Group" : "Reception"} ${index + 1} of ${loaded}: ${row.code}, ${row.region}, ${timestamp.format(Date.parse(row.arrivedAt))}`;
 }
 
 type ResultsSurface = "workspace" | "filters" | "details";
 
 function useReceptionResultsStatus(
     {
+        mode,
         resetKey,
         historyReady = true,
         paginationKey,
@@ -789,6 +538,7 @@ function useReceptionResultsStatus(
         filterPending: boolean;
     }>(null);
     const [announcement, setAnnouncement] = useState<{
+        resetKey: string;
         surface: ResultsSurface;
         count: number;
         revision: number;
@@ -817,6 +567,7 @@ function useReceptionResultsStatus(
             (filterChanged || (pageCompleted && previous.loadedReceptions !== loadedReceptions))
         ) {
             setAnnouncement((last) => ({
+                resetKey,
                 surface,
                 count: loadedReceptions,
                 revision: (last?.revision ?? 0) + 1,
@@ -830,12 +581,16 @@ function useReceptionResultsStatus(
         <div
             className="ks-visually-hidden"
             role="status"
-            aria-label="Reception results"
+            aria-label={mode === "groups" ? "Group results" : "Reception results"}
             aria-atomic="true"
         >
-            {at === surface && announcement?.surface === at && (
-                <span key={announcement.revision}>{receptionCountLabel(announcement.count)}</span>
-            )}
+            {at === surface &&
+                announcement?.surface === at &&
+                announcement.resetKey === resetKey && (
+                    <span key={announcement.revision}>
+                        {receptionCountLabel(announcement.count, mode === "groups")}
+                    </span>
+                )}
         </div>
     );
 }
@@ -849,6 +604,9 @@ export function PacketTrafficWorkspace({
     renderOverview: RenderOverview;
     selection?: {
         id?: string;
+        detailReception?: boolean;
+        onBackToGroup?: () => void;
+        onReopen?: () => void;
         row?: PacketTableRow;
         unresolvedDetails?: ReactNode;
         historyNavigation: number;
@@ -857,10 +615,11 @@ export function PacketTrafficWorkspace({
     };
 }) {
     const heading = useId();
-    const rangeStatus = useId();
-    const activeFilterStatus = useId();
     const filtersId = useId();
     const resultsHeading = useId();
+    const modeStatus = useId();
+    const groupsOption = useRef<HTMLButtonElement>(null);
+    const receptionsOption = useRef<HTMLButtonElement>(null);
     const detailsId = useId();
     const title = useId();
     const hint = useId();
@@ -871,14 +630,6 @@ export function PacketTrafficWorkspace({
     const inspector = useRef<HTMLElement>(null);
     const receptionDrawer = useRef<HTMLDivElement>(null);
     const filtersToggle = useRef<HTMLButtonElement>(null);
-    const resetButton = useRef<HTMLButtonElement>(null);
-    const trackResetButton = useCallback((button: HTMLButtonElement | null) => {
-        const previous = resetButton.current;
-        resetButton.current = button;
-        if (!button && previous?.ownerDocument.activeElement === previous) {
-            filtersToggle.current?.focus({ preventScroll: true });
-        }
-    }, []);
     const resizeFocus = useRef<{
         area: "filters" | "details" | "details-splitter" | "list";
         id?: string;
@@ -925,23 +676,18 @@ export function PacketTrafficWorkspace({
     );
     const inline = layout === "inspector";
     const cards = layout === "phone";
+    const groups = traffic.mode === "groups";
     const detailsButton = useRef<HTMLButtonElement>(null);
-    const editTrigger = useRef<HTMLButtonElement>(null);
-    const fromInput = useRef<HTMLInputElement>(null);
-    const toInput = useRef<HTMLInputElement>(null);
     const {
+        modeCheck,
+        previousView,
+        previousHistogram,
         buckets,
         series,
         loadedReceptions,
         rows,
         range,
-        setRange,
-        referenceTime,
         histogram: histogramState,
-        filterGroups,
-        filterValues,
-        setFilterValues,
-        activeFilterCount,
         matchesReception,
         searchUnavailable,
         searchActive,
@@ -951,34 +697,33 @@ export function PacketTrafficWorkspace({
         resetKey,
         historyReady = true,
     } = traffic;
-    const [railVisible, setRailVisible] = useState(true);
     const [filterDrawerOpen, setFilterDrawerOpen] = useState(false);
-    const [filterDrawer] = useState(() => createDrawerController());
-    const filtersVisible = inline ? railVisible : filterDrawerOpen;
     const [histogramVisible, setHistogramVisible] = useState(true);
-    const filterRail = inline && filtersVisible;
-    const [editorOpen, setEditorOpen] = useState(false);
-    const [filterValidationRevision, setFilterValidationRevision] = useState(0);
-    const [edits, setEdits] = useState<Partial<HistogramRange>>({});
-    const [submitted, setSubmitted] = useState(false);
     const [fixtureRow, setFixtureRow] = useState<PacketTableRow>();
     const receptionId = selection ? selection.id : fixtureRow?.id;
     const historyNavigation = selection?.historyNavigation ?? 0;
     const [presentation, setPresentation] = useState({
+        mode: traffic.mode,
         receptionId,
         historyNavigation,
         dismissed: false,
         overview: false,
     });
     const overviewNavigation = useRef<string>(null);
+    const modeChanged = presentation.mode !== traffic.mode;
     if (
+        modeChanged ||
         presentation.receptionId !== receptionId ||
         presentation.historyNavigation !== historyNavigation
     ) {
         setPresentation({
+            mode: traffic.mode,
             receptionId,
             historyNavigation,
-            dismissed: false,
+            dismissed:
+                modeChanged &&
+                presentation.historyNavigation === historyNavigation &&
+                presentation.dismissed,
             overview:
                 presentation.historyNavigation === historyNavigation &&
                 overviewNavigation.current !== null &&
@@ -993,38 +738,27 @@ export function PacketTrafficWorkspace({
     );
     const detailsFocus = useRef(false);
     const selectedId = presentation.dismissed ? undefined : receptionId;
-    const overviewId = presentation.overview ? selectedId : undefined;
-    const appliedValues = useMemo(() => rangeValues(range), [range]);
-    const values = useMemo(() => ({ ...appliedValues, ...edits }), [appliedValues, edits]);
-    const fromDate = arrivalDate(values.from);
-    const toDate = arrivalDate(values.to);
-    const calendarDates: CalendarValue<"range"> =
-        fromDate && toDate && fromDate <= toDate ? [fromDate, toDate] : null;
-    const referenceMonth = formatArrivalDateTime(referenceTime, timeZone).slice(0, 7);
-    const validation = useMemo(
-        () => validateArrivalRange(edits, range, appliedValues),
-        [edits, range, appliedValues],
-    );
-    const fromError = submitted ? validation.fromError : undefined;
-    const toError = submitted ? validation.toError : undefined;
+    const overviewId = !groups && presentation.overview ? selectedId : undefined;
     const receptions = useMemo(
         () => rows.filter((row): row is PacketTableRow => !("status" in row)),
         [rows],
     );
     const receptionIndex = receptionId ? receptions.findIndex(({ id }) => id === receptionId) : -1;
-    const retainedReception = receptionId
-        ? (receptions[receptionIndex] ?? (selection ? selection.row : fixtureRow))
-        : undefined;
+    const retainedReception = selection
+        ? selection.row
+        : (receptions[receptionIndex] ?? fixtureRow);
     const selectedIndex = selectedId ? receptionIndex : -1;
     const selected = selectedId ? retainedReception : undefined;
     const previous = selectedIndex > 0 ? receptions[selectedIndex - 1] : undefined;
     const next = selectedIndex >= 0 ? receptions[selectedIndex + 1] : undefined;
-    const outsideCurrentFilter = selected && !matchesReception(selected);
+    const outsideCurrentFilter = !previousView && selected && !matchesReception(selected);
     const filterNote =
         outsideCurrentFilter && !traffic.anchorState
             ? "Outside the current filter"
             : selected && historyReady && selectedIndex < 0 && traffic.anchorState !== "probing"
-              ? "Not in the loaded receptions"
+              ? groups
+                  ? "Not in the loaded groups"
+                  : "Not in the loaded receptions"
               : undefined;
     // Keep the announced position fixed as live rows arrive or history is appended.
     const [announcedSelection, setAnnouncedSelection] = useState<{
@@ -1046,12 +780,15 @@ export function PacketTrafficWorkspace({
         traffic,
         inline ? "workspace" : filterDrawerOpen ? "filters" : selectedId ? "details" : "workspace",
     );
-    const showActiveFilterCount = activeFilterCount > 0;
-    const filterToggleDescription = showActiveFilterCount
-        ? range
-            ? `${activeFilterStatus} ${rangeStatus}`
-            : activeFilterStatus
-        : undefined;
+    const filters = usePacketFilterControls(traffic, traffic.referenceTime, {
+        layout: inline ? "inline" : "compact",
+        open: filterDrawerOpen,
+        setOpen: setFilterDrawerOpen,
+        status: renderResultsStatus("filters"),
+        triggerRef: filtersToggle,
+        drawerBodyRef: filterDrawerBody,
+        railId: filtersId,
+    });
 
     useLayoutEffect(() => {
         const target = resizeFocus.current;
@@ -1086,16 +823,6 @@ export function PacketTrafficWorkspace({
                 : inspector.current;
         replacement?.focus({ preventScroll: true });
     }, [layout, inline]);
-
-    useLayoutEffect(() => {
-        if (!inline || !filterDrawerOpen) return;
-        setRailVisible(true);
-        setFilterDrawerOpen(false);
-    }, [inline, filterDrawerOpen]);
-
-    useLayoutEffect(() => {
-        setEditorOpen(false);
-    }, [inline]);
 
     useLayoutEffect(() => {
         if (!detailsFocus.current) return;
@@ -1163,67 +890,18 @@ export function PacketTrafficWorkspace({
         selectedIndex,
     ]);
 
-    function updateDraft(bound: keyof HistogramRange, value: string) {
-        setEdits((current) => ({ ...current, [bound]: value }));
-    }
-
-    function updateDraftDates(from: string, to: string) {
-        setEdits((current) => {
-            const draft = { ...appliedValues, ...current };
-            return {
-                from: withArrivalDate(draft.from, from, "00:00"),
-                to: withArrivalDate(draft.to, to, "23:59:59"),
-            };
-        });
-    }
-
-    function resetDraft() {
-        setEdits({});
-        setSubmitted(false);
-    }
-
-    function applyRange(event: FormEvent<HTMLFormElement>) {
-        event.preventDefault();
-        if (!validation.range) {
-            flushSync(() => setSubmitted(true));
-            const invalid = validation.fromError ? fromInput : toInput;
-            invalid.current?.focus();
-            return;
-        }
-        if (validation.range.from === range?.from && validation.range.to === range?.to) {
-            resetDraft();
-            setEditorOpen(false);
-        } else {
-            commitRange(validation.range);
-        }
-    }
-
-    function commitRange(next: HistogramRange | null) {
-        setRange(next);
-        resetDraft();
-        setEditorOpen(false);
-    }
-
-    function clearFilters() {
-        setFilterValidationRevision((revision) => revision + 1);
-        if (traffic.resetFilters) traffic.resetFilters();
-        else {
-            for (const group of filterGroups) setFilterValues(group.key, []);
-            setRange(null);
-        }
-        resetDraft();
-        setEditorOpen(false);
-    }
-
     function commitReception(row: PacketTableRow, replace: boolean) {
         if (selection) {
-            if (row.id !== receptionId) selection.onChange(row, replace);
+            if (row.id !== receptionId || selection.detailReception)
+                selection.onChange(row, replace);
         } else {
             setFixtureRow(row);
         }
     }
 
     function selectReception(row: PacketTableRow) {
+        if (previousView) return;
+        if (presentation.dismissed && row.id === receptionId) selection?.onReopen?.();
         detailsOpener.current = { id: row.id, historyNavigation };
         overviewNavigation.current = null;
         setPresentation((current) => ({ ...current, dismissed: false, overview: false }));
@@ -1235,6 +913,7 @@ export function PacketTrafficWorkspace({
     }
 
     function reopenDetails() {
+        selection?.onReopen?.();
         const opener = detailsOpener.current;
         detailsOpener.current = {
             id: opener?.historyNavigation === historyNavigation ? opener.id : receptionId,
@@ -1263,6 +942,11 @@ export function PacketTrafficWorkspace({
     }
 
     function backToReception() {
+        if (selection?.detailReception) {
+            if (selection.onBackToGroup) selection.onBackToGroup();
+            else if (selected) selection.onChange(selected, false);
+            return;
+        }
         setPresentation((current) => ({ ...current, overview: false }));
     }
 
@@ -1320,7 +1004,14 @@ export function PacketTrafficWorkspace({
             closeDetails(false);
             return;
         }
-        if (overviewId) return;
+        if (
+            overviewId ||
+            selection?.detailReception ||
+            (groups &&
+                event.target instanceof Element &&
+                event.target.closest(".packets-reception-overview"))
+        )
+            return;
         const row =
             event.key === "ArrowUp" ? previous : event.key === "ArrowDown" ? next : undefined;
         if (row) {
@@ -1360,62 +1051,6 @@ export function PacketTrafficWorkspace({
         event.preventDefault();
         hideDetails();
     }
-
-    const filterIcon = (
-        <svg
-            aria-hidden="true"
-            focusable="false"
-            viewBox="0 0 16 16"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="1.25"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-        >
-            <rect x="1.5" y="2.5" width="13" height="11" rx="2" />
-            <path d="M5.5 2.5v11" />
-            <path d={filtersVisible ? "m10.5 6-2 2 2 2" : "m8.5 6 2 2-2 2"} />
-        </svg>
-    );
-    const filterToggleLabel = (
-        <>
-            {filterIcon} Filters
-            {showActiveFilterCount && (
-                <span className="packets-filter-count" aria-hidden="true">
-                    {count.format(activeFilterCount)}
-                </span>
-            )}
-        </>
-    );
-    const filterToggle = inline ? (
-        <Button
-            className="ks-traffic-filter-toggle"
-            ref={filtersToggle}
-            aria-expanded={filtersVisible}
-            aria-label={filtersVisible ? "Hide filters" : "Show filters"}
-            aria-controls={filtersVisible ? filtersId : undefined}
-            aria-describedby={filterToggleDescription}
-            onClick={() => {
-                setRailVisible(!railVisible);
-                if (railVisible) {
-                    setEditorOpen(false);
-                    resetDraft();
-                }
-            }}
-        >
-            {filterToggleLabel}
-        </Button>
-    ) : (
-        <DrawerTrigger
-            controller={filterDrawer}
-            className="ks-traffic-filter-toggle"
-            ref={filtersToggle}
-            aria-label="Show filters"
-            aria-describedby={filterToggleDescription}
-        >
-            {filterToggleLabel}
-        </DrawerTrigger>
-    );
 
     const packetSearch = (
         <InputGroup className="ks-traffic-hash-control">
@@ -1470,143 +1105,6 @@ export function PacketTrafficWorkspace({
         </InputGroup>
     );
 
-    const filterFields = (
-        <>
-            <div className="ks-arrival-filter">
-                <div className="ks-arrival-field packets-arrival-field">
-                    <Popover
-                        presentation="auto"
-                        open={editorOpen}
-                        onOpenChange={(open, { reason }) => {
-                            setEditorOpen(open);
-                            if (
-                                !open &&
-                                (reason === "close-press" ||
-                                    reason === "escape-key" ||
-                                    reason === "trigger-press")
-                            )
-                                resetDraft();
-                        }}
-                    >
-                        <PopoverTrigger className="ks-arrival-trigger" ref={editTrigger}>
-                            <span className="ks-arrival-label">
-                                <svg
-                                    className="packets-arrival-edit-icon"
-                                    aria-hidden="true"
-                                    focusable="false"
-                                    viewBox="0 0 24 24"
-                                    fill="none"
-                                    stroke="currentColor"
-                                    strokeWidth="2"
-                                    strokeLinecap="round"
-                                    strokeLinejoin="round"
-                                >
-                                    <rect x="3" y="5" width="18" height="16" rx="2" />
-                                    <path d="M8 3v4m8-4v4M3 10h18m-12 5h6" />
-                                </svg>
-                                <span className="packets-arrival-caption">
-                                    <span className="ks-visually-hidden">Edit </span>Arrival time{" "}
-                                    <span className="packets-arrival-zone">· {timeZoneLabel}</span>
-                                </span>
-                            </span>
-                            <ArrivalRangeSummary range={range} />
-                        </PopoverTrigger>
-                        <PopoverContent
-                            className="ks-arrival-editor"
-                            align="start"
-                            side={filterRail ? "end" : "bottom"}
-                            sideOffset={5}
-                            collisionPadding={8}
-                            initialFocus={() => fromInput.current}
-                        >
-                            <PopoverTitle>Arrival time</PopoverTitle>
-                            <PopoverDescription className="ks-arrival-note">
-                                {timeZone} · YYYY-MM-DD HH:mm (24-hour; seconds optional). The
-                                calendar fills missing times. You can edit them.
-                            </PopoverDescription>
-                            <form className="ks-arrival-form" onSubmit={applyRange} noValidate>
-                                <Field
-                                    name="from"
-                                    className="ks-arrival-bound"
-                                    invalid={fromError ? true : undefined}
-                                >
-                                    <FieldLabel>From</FieldLabel>
-                                    <Input
-                                        ref={fromInput}
-                                        required
-                                        spellCheck={false}
-                                        autoComplete="off"
-                                        value={values.from}
-                                        onValueChange={(value) => updateDraft("from", value)}
-                                    />
-                                    {fromError && (
-                                        <FieldError className="ks-arrival-error" match>
-                                            {fromError}
-                                        </FieldError>
-                                    )}
-                                </Field>
-                                <Field
-                                    name="to"
-                                    className="ks-arrival-bound"
-                                    invalid={toError ? true : undefined}
-                                >
-                                    <FieldLabel>To</FieldLabel>
-                                    <Input
-                                        ref={toInput}
-                                        required
-                                        spellCheck={false}
-                                        autoComplete="off"
-                                        value={values.to}
-                                        onValueChange={(value) => updateDraft("to", value)}
-                                    />
-                                    <FieldDescription className="ks-arrival-note">
-                                        Receptions at the To time are excluded.
-                                    </FieldDescription>
-                                    {toError && (
-                                        <FieldError className="ks-arrival-error" match>
-                                            {toError}
-                                        </FieldError>
-                                    )}
-                                </Field>
-                                <ArrivalCalendar
-                                    dates={calendarDates}
-                                    month={(fromDate ?? toDate)?.slice(0, 7) ?? referenceMonth}
-                                    onDatesChange={updateDraftDates}
-                                />
-                                <div className="ks-arrival-actions">
-                                    <PopoverClose className="ks-traffic-clear">Cancel</PopoverClose>
-                                    <Button className="ks-arrival-apply" type="submit">
-                                        Apply range
-                                    </Button>
-                                </div>
-                            </form>
-                        </PopoverContent>
-                    </Popover>
-                    <Button
-                        className="ks-arrival-clear"
-                        aria-label="Clear arrival time"
-                        disabled={!range}
-                        onClick={() => {
-                            commitRange(null);
-                            editTrigger.current?.focus();
-                        }}
-                    >
-                        {closeIcon}
-                    </Button>
-                </div>
-            </div>
-            {filterGroups.map((group) => (
-                <TrafficFilterSection
-                    key={group.key}
-                    group={group}
-                    values={filterValues[group.key] ?? []}
-                    onValuesChange={(values) => setFilterValues(group.key, values)}
-                    validationRevision={filterValidationRevision}
-                />
-            ))}
-        </>
-    );
-
     const period = histogramState && !range && (
         <div className="packets-toolbar-period">
             <div role="group" aria-label="Histogram period" className="packets-histogram-presets">
@@ -1655,35 +1153,45 @@ export function PacketTrafficWorkspace({
         </div>
     );
 
+    const displayedList = previousView?.list ?? traffic;
+    const listGroups = displayedList.mode === "groups";
+    const listCount = previousView?.list.loadedReceptions ?? loadedReceptions;
+    const browseInPlace = inline && selectedId && !previousView;
+    const histogramGroups = previousHistogram ? previousHistogram.mode === "groups" : groups;
+    const histogramFailed = !previousHistogram && histogramState?.failed;
     const histogram = (
         <>
             {searchActive && (
                 <p className="ks-traffic-brush-hint">Histogram is not filtered by packet search.</p>
             )}
             <TimeHistogram
-                buckets={buckets}
+                buckets={previousHistogram?.buckets ?? buckets}
                 series={series}
                 measure={
-                    histogramState ? "Receptions over time" : "All sample receptions over time"
+                    histogramGroups
+                        ? "Groups over time"
+                        : histogramState
+                          ? "Receptions over time"
+                          : "All sample receptions over time"
                 }
-                unit="receptions"
+                unit={histogramGroups ? "groups" : "receptions"}
                 timeZone={timeZone}
                 timeZoneLabel={timeZoneLabel}
                 floatingInspection
-                sampledAt={histogramState?.sampledAt}
-                loading={histogramState?.loading}
-                emptyContent={histogramState?.failed ? null : undefined}
-                draftRange={
-                    editorOpen && (edits.from !== undefined || edits.to !== undefined)
-                        ? validation.range
-                        : null
+                sampledAt={
+                    previousHistogram ? previousHistogram.sampledAt : histogramState?.sampledAt
                 }
+                loading={histogramState?.loading}
+                emptyContent={histogramFailed ? null : undefined}
+                draftRange={filters.draftRange}
                 appliedRange={range}
-                onRangeZoom={commitRange}
+                onRangeZoom={(next) => {
+                    if (!previousHistogram) filters.commitRange(next);
+                }}
                 renderRangeSummary={(selection) => <RangeSummary range={selection} />}
-                rangeFocusFallback={() => editTrigger.current ?? filtersToggle.current}
+                rangeFocusFallback={filters.rangeFocusFallback}
             />
-            {histogramState?.failed && (
+            {histogramFailed && (
                 <div className="packets-histogram-error">
                     <span role="status">Histogram could not be loaded.</span>
                     <Button
@@ -1726,7 +1234,7 @@ export function PacketTrafficWorkspace({
         </Button>
     );
 
-    const pageFilterRail = filterRail ? (
+    const pageFilterRail = filters.railFields ? (
         <Panel
             className="packets-filter-rail"
             id={filtersId}
@@ -1741,58 +1249,20 @@ export function PacketTrafficWorkspace({
                 role="group"
                 aria-label="Filter options"
             >
-                {filterFields}
+                {filters.railFields}
             </div>
         </Panel>
     ) : undefined;
 
-    const pageFilterDrawer = !inline && (
-        <Drawer
-            controller={filterDrawer}
-            side="left"
-            modal
-            closeOnOutsidePress
-            physics={packetsDrawerPhysics}
-            open={filterDrawerOpen}
-            onOpenChange={(open) => {
-                setFilterDrawerOpen(open);
-                if (!open) {
-                    setEditorOpen(false);
-                    resetDraft();
-                }
-            }}
-        >
-            <DrawerBackdrop className="ks-reception-drawer-backdrop" />
-            <DrawerContent
-                className="ks-reception-details ks-reception-drawer packets-drawer packets-filters-drawer"
-                render={<Panel />}
-                initialFocus="content"
-                finalFocus={() => filtersToggle.current}
-            >
-                <PanelHeader
-                    title={<DrawerTitle>Packet filters</DrawerTitle>}
-                    trailing={
-                        <DrawerClose
-                            className="ks-reception-header-action"
-                            aria-label="Close filters"
-                            data-drawer-no-drag=""
-                        >
-                            {closeIcon}
-                        </DrawerClose>
-                    }
-                />
-                {renderResultsStatus("filters")}
-                <div
-                    className="packets-panel-scroll packets-drawer-scroll"
-                    ref={filterDrawerBody}
-                    data-drawer-no-drag=""
-                >
-                    {filterFields}
-                </div>
-            </DrawerContent>
-        </Drawer>
-    );
-
+    const modeMessage = modeCheck
+        ? modeCheck.failed
+            ? "Couldn’t verify which reception to show."
+            : "Checking which reception to show…"
+        : previousView
+          ? `Loading ${traffic.mode}…`
+          : previousHistogram && histogramVisible
+            ? "Updating histogram…"
+            : null;
     const receptionList = (
         <div className="ks-traffic-list" onKeyDownCapture={onReceptionSpace} onKeyDown={onListKeys}>
             <div className="ks-traffic-overview">
@@ -1800,72 +1270,113 @@ export function PacketTrafficWorkspace({
                     visible={histogramVisible}
                     onVisibilityChange={setHistogramVisible}
                     search={
-                        <Field
-                            name="packetCode"
-                            className="packets-search-field"
-                            disabled={searchUnavailable}
-                        >
-                            <FieldLabel className="ks-visually-hidden">
-                                {commitHashQuery
-                                    ? "Search packets by code, public key, name, or message. Press Enter to search."
-                                    : "Search by packet code"}
-                            </FieldLabel>
-                            {packetSearch}
-                        </Field>
+                        <>
+                            {traffic.mode && traffic.setMode && (
+                                <PacketViewSwitch
+                                    mode={traffic.mode}
+                                    onModeChange={traffic.setMode}
+                                    checkStatusId={modeCheck ? modeStatus : undefined}
+                                    groupsRef={groupsOption}
+                                    receptionsRef={receptionsOption}
+                                />
+                            )}
+                            <Field
+                                name="packetCode"
+                                className="packets-search-field"
+                                disabled={searchUnavailable}
+                            >
+                                <FieldLabel className="ks-visually-hidden">
+                                    {commitHashQuery
+                                        ? "Search packets by code, public key, name, or message. Press Enter to search."
+                                        : "Search by packet code"}
+                                </FieldLabel>
+                                {packetSearch}
+                            </Field>
+                        </>
                     }
                     period={period}
                     histogram={histogram}
+                    histogramPending={Boolean(previousHistogram)}
                     showBrushHint={!histogramState}
                     detailsAction={detailsAction}
                 >
-                    <div className="packets-toolbar-filters">
-                        {filterToggle}
-                        {showActiveFilterCount && (
-                            <Button
-                                className="ks-traffic-clear"
-                                ref={trackResetButton}
-                                onClick={clearFilters}
-                            >
-                                Clear filters
-                            </Button>
-                        )}
-                    </div>
-                    {showActiveFilterCount && (
-                        <span id={activeFilterStatus} hidden>
-                            {count.format(activeFilterCount)} active{" "}
-                            {activeFilterCount === 1 ? "filter" : "filters"}
-                        </span>
-                    )}
-                    <p className="ks-visually-hidden" role="status" aria-label="Active time range">
-                        <span id={rangeStatus}>
-                            {range ? <RangeSummary range={range} /> : "All times"}
-                        </span>
-                    </p>
+                    {filters.toolbar}
                 </HistogramControls>
             </div>
             <h2 className="ks-visually-hidden" id={resultsHeading}>
-                Packet receptions
+                Packet {listGroups ? "groups" : "receptions"}
             </h2>
-            <p className="packets-results-count ks-traffic-count">
-                {receptionCountLabel(loadedReceptions)}
+            <p
+                className="packets-results-count ks-traffic-count"
+                data-mode-check={modeCheck || traffic.retryRefresh ? "" : undefined}
+            >
+                {receptionCountLabel(listCount, listGroups)}
+                <span
+                    id={modeStatus}
+                    role="status"
+                    aria-label="Packet view update"
+                    className="packets-switch-status"
+                >
+                    {modeMessage}
+                </span>
+                {!modeCheck &&
+                    !previousView &&
+                    (!selected?.group || selection?.detailReception) && (
+                        <GroupRefresh retry={traffic.retryRefresh} />
+                    )}
+                {modeCheck?.failed && (
+                    <span className="packets-mode-check-actions">
+                        <Button
+                            className="ks-traffic-clear"
+                            aria-label="Retry reception check"
+                            aria-describedby={modeStatus}
+                            onClick={() => {
+                                receptionsOption.current?.focus({ preventScroll: true });
+                                modeCheck.retry();
+                            }}
+                        >
+                            Retry
+                        </Button>
+                        <Button
+                            className="ks-traffic-clear"
+                            aria-label="Cancel reception check"
+                            aria-describedby={modeStatus}
+                            onClick={() => {
+                                groupsOption.current?.focus({ preventScroll: true });
+                                modeCheck.cancel();
+                            }}
+                        >
+                            Cancel
+                        </Button>
+                    </span>
+                )}
             </p>
-            <PacketTrafficReceptions
-                traffic={traffic}
-                selectedId={receptionId}
-                onActivate={selectReception}
-                heading={cards ? resultsHeading : undefined}
-                opensDialog={!inline}
-                passiveCells
-                preserveScroll
-                onNavigate={inline && selectedId ? (row) => browseReception(row, true) : undefined}
-                selectionControls={inline && selectedId ? detailsId : undefined}
-            />
+            <div className="packets-results" aria-busy={Boolean(previousView)}>
+                <div
+                    inert={Boolean(previousView)}
+                    data-agent-hidden={previousView ? "" : undefined}
+                >
+                    <PacketTrafficReceptions
+                        traffic={displayedList}
+                        selectedId={previousView ? previousView.selectedId : receptionId}
+                        onActivate={selectReception}
+                        heading={cards ? resultsHeading : undefined}
+                        opensDialog={!inline}
+                        passiveCells
+                        preserveScroll
+                        onNavigate={browseInPlace ? (row) => browseReception(row, true) : undefined}
+                        selectionControls={browseInPlace ? detailsId : undefined}
+                    />
+                </div>
+            </div>
         </div>
     );
 
     const receptionDetails = (
         <ReceptionDetails
             drawer={!inline}
+            groups={groups}
+            detailReception={selection?.detailReception}
             open={Boolean(selectedId)}
             title={title}
             hint={hint}
@@ -1887,7 +1398,7 @@ export function PacketTrafficWorkspace({
         <div
             className="ks-visually-hidden"
             role="status"
-            aria-label="Selected reception"
+            aria-label={selected?.group ? "Selected group" : "Selected reception"}
             aria-atomic="true"
         >
             {selectionAnnouncement && (
@@ -1920,12 +1431,16 @@ export function PacketTrafficWorkspace({
             <h2 className="ks-visually-hidden" id={heading}>
                 Packet traffic
             </h2>
-            <PacketSplitLayout filters={pageFilterRail} details={receptionInspector}>
+            <PacketSplitLayout
+                filters={pageFilterRail}
+                details={receptionInspector}
+                detailsResizeLabel={selected?.group ? "Resize group overview" : undefined}
+            >
                 <div className="ks-traffic-workspace" ref={workspace}>
                     {receptionList}
                 </div>
             </PacketSplitLayout>
-            {pageFilterDrawer}
+            {filters.drawer}
             {inline && selectedReceptionStatus}
             {renderResultsStatus("workspace")}
             {!inline && (

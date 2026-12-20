@@ -28,6 +28,16 @@ public record MeshPacket(
     public string? DisplayAlias { get; init; }
     public string? UnresolvedScopeCode { get; init; }
 
+    internal static string? PublicScopeName(PacketRow row) =>
+        row.ResolvedScopeName is { } name && name.StartsWith('#') ? name : null;
+
+    internal static string? UnresolvedCode(PacketRow row) =>
+        PublicScopeName(row) is null
+        && row.TransportCodes is [var first, var second, _, _]
+        && (first != 0 || second != 0)
+            ? Convert.ToHexString(row.TransportCodes.AsSpan(0, 2))
+            : null;
+
     internal static IPacketResult From(PacketRow? row)
     {
         return row is not null
@@ -49,13 +59,8 @@ public record MeshPacket(
         )
         {
             DisplayAlias = row.DisplayAlias,
-            ScopeName = row.ResolvedScopeName is { } name && name.StartsWith('#') ? name : null,
-            UnresolvedScopeCode =
-                row.ResolvedScopeName?.StartsWith('#') != true
-                && row.TransportCodes is [var first, var second, _, _]
-                && (first != 0 || second != 0)
-                    ? Convert.ToHexString(row.TransportCodes.AsSpan(0, 2))
-                    : null,
+            ScopeName = PublicScopeName(row),
+            UnresolvedScopeCode = UnresolvedCode(row),
         };
 }
 

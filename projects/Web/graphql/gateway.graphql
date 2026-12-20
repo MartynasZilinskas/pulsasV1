@@ -107,6 +107,14 @@ type Query {
     filter: MeshPacketReceptionFilterInput
     search: MeshPacketSearchInput
   ): MeshPacketGroupByIdResult @cost(weight: "9001")
+  "Returns each matching group once for up to 32 shared payload IDs. Missing or excluded groups are omitted."
+  meshPacketGroupsByIds(
+    ids: [ID!]!
+    filter: MeshPacketReceptionFilterInput
+    search: MeshPacketSearchInput
+  ): [MeshPacketGroup!]!
+    @cost(weight: "9001")
+    @listSize(assumedSize: 32, requireOneSlicingArgument: false)
   "Shared encoded payloads with retained receptions, newest first arrival first. First defaults to 20 (range 1–100); after is scoped to this feed."
   meshPacketPayloads(first: Int, after: Cursor): MeshPacketPayloadConnection!
     @cost(weight: "9001")
@@ -492,6 +500,10 @@ type MeshPacketGroup {
   payloadType: MeshPacketType!
   payloadVersion: Int!
   payload: PacketPayload
+  "Public transport scope of the first matching reception's packet."
+  scopeName: String
+  "Unresolved transport scope code of the first matching reception's packet."
+  unresolvedScopeCode: String
 }
 
 type MeshPacketGroupConnection {
@@ -505,7 +517,7 @@ type MeshPacketGroupEdge {
 }
 
 type MeshPacketGroupEvidence {
-  paths(first: Int, after: Cursor): MeshPacketGroupPathConnection!
+  paths(key: ID, first: Int, after: Cursor): MeshPacketGroupPathConnection!
     @cost(weight: "5000")
     @listSize(
       assumedSize: 100
@@ -514,7 +526,7 @@ type MeshPacketGroupEvidence {
       sizedFields: ["edges"]
       requireOneSlicingArgument: false
     )
-  receptions(pathKey: ID, first: Int, after: Cursor): MeshPacketGroupReceptionConnection!
+  receptions(receptionId: ID, pathKey: ID, first: Int, after: Cursor): MeshPacketGroupReceptionConnection!
     @cost(weight: "5000")
     @listSize(
       assumedSize: 100

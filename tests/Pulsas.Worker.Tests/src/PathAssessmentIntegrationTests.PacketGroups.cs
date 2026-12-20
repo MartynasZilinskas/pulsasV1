@@ -7,6 +7,7 @@ using Pulsas.MeshCore.Packets;
 using Pulsas.PacketProcessing.Contracts.Paths;
 using Pulsas.PacketProcessing.Core.Paths;
 using Pulsas.Persistence.Packets;
+using Pulsas.Persistence.Scopes;
 using Xunit;
 using static Pulsas.PacketProcessing.Contracts.Paths.IMeshPacketGroupReadManager;
 using static Pulsas.PacketProcessing.Contracts.Paths.IReceptionBrowserManager;
@@ -83,6 +84,55 @@ public partial class PathAssessmentIntegrationTests
             .GetProperty("receptions");
         Assert.Equal(20, page.GetProperty("edges").GetArrayLength());
         Assert.True(page.GetProperty("pageInfo").GetProperty("hasNextPage").GetBoolean());
+        var ids = edges
+            .EnumerateArray()
+            .Select(e => e.GetProperty("node").GetProperty("id").GetGuid())
+            .ToArray();
+        var batch = new { ids = ids.Append(ids[0]).Append(Guid.NewGuid()).ToArray() };
+        const string summaries = """
+            query ($ids:[ID!]!) {
+              meshPacketGroupsByIds(ids:$ids) { id summary { receptionCount } }
+            }
+            """;
+        times.Clear();
+        var refreshed = await PostGraphqlQueryAsync(client, summaries, batch, token);
+        Assert.False(refreshed.TryGetProperty("errors", out _), refreshed.ToString());
+        var rows = refreshed.GetProperty("data").GetProperty("meshPacketGroupsByIds");
+        Assert.Equal(ids.Length, rows.GetArrayLength());
+        Assert.All(rows.EnumerateArray(), row =>
+            Assert.Equal(2000, row.GetProperty("summary").GetProperty("receptionCount").GetInt64())
+        );
+        output.WriteLine($"Batch of {batch.ids.Length} IDs: {times.Count} reads");
+        Assert.InRange(times.Count, 1, 13);
+        var tooMany = await PostGraphqlQueryAsync(
+            client,
+            summaries,
+            new { ids = Enumerable.Repeat(ids[0], 33) },
+            token
+        );
+        Assert.Equal(
+            "INVALID_INPUT",
+            tooMany
+                .GetProperty("errors")[0]
+                .GetProperty("extensions")
+                .GetProperty("code")
+                .GetString()
+        );
+        var nested = await PostGraphqlQueryAsync(
+            client,
+            """
+            query ($ids:[ID!]!) {
+              meshPacketGroupsByIds(ids:$ids) { evidence { paths(first:1) { edges { node { key } } } } }
+            }
+            """,
+            batch,
+            token
+        );
+        Assert.Contains(
+            "cost",
+            nested.GetProperty("errors")[0].GetProperty("message").GetString()!,
+            StringComparison.OrdinalIgnoreCase
+        );
     }
 
     [PgmqFact]
@@ -286,7 +336,13 @@ public partial class PathAssessmentIntegrationTests
         )
         {
             var raw = PacketCodec.Encode(
-                PacketCodec.Create(RouteType.Flood, PacketType.RawCustom, [1, 2], prefixes)
+                PacketCodec.Create(
+                    RouteType.TransportFlood,
+                    PacketType.RawCustom,
+                    [1, 2],
+                    prefixes,
+                    transportCodes: [0xBE, 0xEF, 0x12, 0x34]
+                )
             );
             for (var i = 0; i < count; i++)
             {
@@ -372,7 +428,19 @@ public partial class PathAssessmentIntegrationTests
         await ReceiveAsync(database, observer, [1], standalone, at.AddSeconds(15), token);
         await ProcessLiveWorkAsync(database, database.Options.IngestionQueue, token);
 
-        await using var gateway = BuildTrafficGateway(database, new TrafficReadInterceptor());
+        await using (var db = database.CreateDbContext())
+        {
+            var firstPacket = await db
+                .MeshPacketReceptions.Where(r => r.Id == ids[0])
+                .Select(r => r.Packet!)
+                .SingleAsync(token);
+            firstPacket.Scope = new TransportScope { Id = Guid.CreateVersion7(), Name = "#lt" };
+            firstPacket.ScopeResolutionStatus = ScopeResolutionStatus.Matched;
+            await db.SaveChangesAsync(token);
+        }
+
+        var commands = new TrafficReadInterceptor();
+        await using var gateway = BuildTrafficGateway(database, commands);
         gateway.Urls.Add("http://127.0.0.1:0");
         await gateway.StartAsync(token);
         using var client = new HttpClient(new HttpClientHandler { UseProxy = false })
@@ -383,7 +451,7 @@ public partial class PathAssessmentIntegrationTests
             query ($after: Cursor, $before: Cursor, $first: Int, $last: Int, $around: ID, $search: MeshPacketSearchInput) {
               meshPacketGroups(first:$first,after:$after,last:$last,before:$before,aroundReceptionId:$around,search:$search) {
                 edges { cursor node { __typename ... on MeshPacketReception { id sharedPayloadId }
-                  ... on MeshPacketGroup { id displayAlias summary { receptionCount pathCount firstReceptionId routeTypes firstRegionCodes } }
+                  ... on MeshPacketGroup { id displayAlias scopeName unresolvedScopeCode summary { receptionCount pathCount firstReceptionId routeTypes firstRegionCodes } }
                 } }
                 pageInfo { hasPreviousPage hasNextPage }
               }
@@ -410,6 +478,30 @@ public partial class PathAssessmentIntegrationTests
                 .GetGuid()
         );
         Assert.Equal(id, next[1].GetProperty("node").GetProperty("id").GetGuid());
+        Assert.Equal("#lt", next[1].GetProperty("node").GetProperty("scopeName").GetString());
+        Assert.Null(next[1].GetProperty("node").GetProperty("unresolvedScopeCode").GetString());
+        Assert.Null(next[0].GetProperty("node").GetProperty("scopeName").GetString());
+        Assert.Null(next[0].GetProperty("node").GetProperty("unresolvedScopeCode").GetString());
+        var later = (
+            await Read(
+                """
+                query ($id: ID!, $from: Instant!) {
+                  meshPacketGroupById(id:$id,filter:{arrivedFrom:$from}) {
+                    ... on MeshPacketGroup { scopeName unresolvedScopeCode }
+                  }
+                }
+                """,
+                new
+                {
+                    id,
+                    from = NodaTime.Text.InstantPattern.ExtendedIso.Format(
+                        from + Duration.FromSeconds(5)
+                    ),
+                }
+            )
+        ).GetProperty("meshPacketGroupById");
+        Assert.Null(later.GetProperty("scopeName").GetString());
+        Assert.Equal("BEEF", later.GetProperty("unresolvedScopeCode").GetString());
         var previous = (
             await Read(
                 history,
@@ -485,6 +577,165 @@ public partial class PathAssessmentIntegrationTests
         Assert.Equal(ids[1], continued.GetProperty("node").GetProperty("id").GetGuid());
         Assert.True(continued.GetProperty("possibleRepeat").GetBoolean());
         Assert.Equal(4, continued.GetProperty("observerPathReceptionCount").GetInt64());
+        const string locate = """
+            query ($id:ID!, $term:String!, $key:ID!, $rx:ID!, $after:Cursor) {
+              meshPacketGroupById(id:$id, search:{term:$term}) { ... on MeshPacketGroup {
+                evidence {
+                  paths(first:1,key:$key,after:$after) { edges { node { key } } }
+                  receptions(first:1,receptionId:$rx,after:$after) { edges { pathKey } }
+                }
+                all:evidence(scope:FULL) {
+                  paths(first:1,key:$key) { edges { node { key } } }
+                  receptions(first:1,receptionId:$rx,pathKey:$key) {
+                    edges { pathKey possibleRepeat observerPathReceptionCount matchesSelection node { id } }
+                  }
+                }
+              } }
+            }
+            """;
+        var key = paths[3].Key;
+        var rx = ids[6];
+        const string visible = """
+            query ($id:ID!, $term:String!) {
+              meshPacketGroupById(id:$id, search:{term:$term}) {
+                __typename
+                ... on MeshPacketGroup { id all:evidence(scope:FULL) { paths(first:1) { edges { node { key } } } } }
+              }
+            }
+            """;
+        var beforeLookup = commands.Count;
+        var hidden = (await Read(visible, new { id, term = "G-ZZZZZZZZZZZZZZZZ" })).GetProperty(
+            "meshPacketGroupById"
+        );
+        Assert.Equal("MeshPacketGroupNotFoundError", hidden.GetProperty("__typename").GetString());
+        Assert.Equal(1, commands.Count - beforeLookup);
+        beforeLookup = commands.Count;
+        var matching = (await Read(visible, new { id, term })).GetProperty("meshPacketGroupById");
+        Assert.Equal(id, matching.GetProperty("id").GetGuid());
+        Assert.Single(
+            matching.GetProperty("all").GetProperty("paths").GetProperty("edges").EnumerateArray()
+        );
+        Assert.InRange(commands.Count - beforeLookup, 2, 4);
+        // Exercise the Web documents at their actual page sizes and gateway cost limits.
+        var directory = Path.Combine(AppContext.BaseDirectory, "fixtures", "graphql");
+        var query =
+            await File.ReadAllTextAsync(Path.Combine(directory, "live-receptions.graphql"), token)
+            + "\n"
+            + await File.ReadAllTextAsync(Path.Combine(directory, "packet-groups.graphql"), token);
+        foreach (
+            var operationName in new[]
+            {
+                "PacketGroupHistory",
+                "PacketGroupsByIds",
+                "PacketGroup",
+                "GroupOverview",
+                "GroupMapPage",
+                "GroupMapAssessments",
+                "GroupPaths",
+                "GroupReceptions",
+                "GroupRegions",
+                "GroupObservers",
+                "PacketGroupHistogram",
+            }
+        )
+        {
+            var variables = new
+            {
+                id = operationName == "GroupMapAssessments" ? rx : id,
+                ids = new[] { id, id, Guid.NewGuid() },
+                second = ids[1],
+                pair = true,
+                filter = new { },
+                scope = "FULL",
+                window = "ROLLING_DAY",
+                reception = rx,
+            };
+            using var response = await client.PostAsJsonAsync(
+                "/graphql",
+                new
+                {
+                    query,
+                    operationName,
+                    variables,
+                },
+                token
+            );
+            var json = await response.Content.ReadFromJsonAsync<JsonElement>(token);
+            Assert.False(json.TryGetProperty("errors", out _), $"{operationName}: {json}");
+            if (operationName == "PacketGroupsByIds")
+            {
+                Assert.Single(
+                    json.GetProperty("data").GetProperty("meshPacketGroupsByIds").EnumerateArray()
+                );
+            }
+            if (operationName == "GroupReceptions")
+            {
+                var match = json.GetProperty("data")
+                    .GetProperty("meshPacketGroupById")
+                    .GetProperty("evidence")
+                    .GetProperty("receptions")
+                    .GetProperty("edges")[0];
+                Assert.Equal(rx, match.GetProperty("node").GetProperty("id").GetGuid());
+                Assert.Equal(key, match.GetProperty("pathKey").GetString());
+            }
+        }
+        var located = (
+            await Read(
+                locate,
+                new
+                {
+                    id,
+                    term,
+                    key,
+                    rx,
+                }
+            )
+        ).GetProperty("meshPacketGroupById");
+        foreach (var field in new[] { "paths", "receptions" })
+        {
+            Assert.Empty(
+                located
+                    .GetProperty("evidence")
+                    .GetProperty(field)
+                    .GetProperty("edges")
+                    .EnumerateArray()
+            );
+        }
+        var all = located.GetProperty("all");
+        Assert.Equal(
+            key,
+            all.GetProperty("paths")
+                .GetProperty("edges")[0]
+                .GetProperty("node")
+                .GetProperty("key")
+                .GetString()
+        );
+        var selected = Assert.Single(
+            all.GetProperty("receptions").GetProperty("edges").EnumerateArray()
+        );
+        Assert.Equal(rx, selected.GetProperty("node").GetProperty("id").GetGuid());
+        Assert.True(selected.GetProperty("possibleRepeat").GetBoolean());
+        Assert.False(selected.GetProperty("matchesSelection").GetBoolean());
+        Assert.Equal(3, selected.GetProperty("observerPathReceptionCount").GetInt64());
+        var invalid = await PostGraphqlQueryAsync(
+            client,
+            locate,
+            new
+            {
+                id,
+                term,
+                key,
+                rx,
+                after,
+            },
+            token
+        );
+        Assert.All(invalid.GetProperty("errors").EnumerateArray(), error =>
+            Assert.Equal(
+                "INVALID_INPUT",
+                error.GetProperty("extensions").GetProperty("code").GetString()
+            )
+        );
         var wrong = await PostGraphqlQueryAsync(
             client,
             overview,

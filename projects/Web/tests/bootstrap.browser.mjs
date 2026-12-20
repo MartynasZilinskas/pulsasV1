@@ -22,7 +22,14 @@ test("the local Web application starts without a backend and the showcase route 
             const target = new URL(request.url());
             if (target.origin === url && target.pathname === "/graphql") {
                 const { operationName } = request.postDataJSON();
-                if (["PacketHistory", "PacketFilterOptions"].includes(operationName))
+                if (
+                    [
+                        "PacketHistory",
+                        "PacketGroupHistory",
+                        "PacketGroupHistogram",
+                        "PacketFilterOptions",
+                    ].includes(operationName)
+                )
                     return route.fulfill({ status: 503, body: "Gateway unavailable" });
             }
             if (

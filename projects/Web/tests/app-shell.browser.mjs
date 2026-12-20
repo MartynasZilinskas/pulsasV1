@@ -36,6 +36,12 @@ async function withShell(options, verify, useAgent = false) {
                 return route.fulfill({ json: { data: { meshNodes: empty } } });
             if (operationName === "PacketHistory")
                 return route.fulfill({ json: { data: { meshPacketReceptions: empty } } });
+            if (operationName === "PacketGroupHistory")
+                return route.fulfill({ json: { data: { meshPacketGroups: empty } } });
+            if (operationName === "PacketGroupHistogram")
+                return route.fulfill({
+                    json: { data: { meshPacketGroupHistogram: emptyPacketHistogram } },
+                });
             if (operationName === "PacketFilterOptions")
                 return route.fulfill({ json: { data: { observers: empty, regions: empty } } });
             if (operationName === "PacketReceptionHistogram")
@@ -84,7 +90,10 @@ async function assertSection(page, name) {
     if (name === "Map") {
         assert.equal(await page.getByRole("contentinfo").count(), 0);
         await page.getByRole("region", { name: "Map workspace", exact: true }).waitFor();
-        assert.match(await page.getByRole("main").innerText(), /fixture/i);
+        await page
+            .getByRole("main")
+            .getByRole("heading", { name: "Packets", level: 2, exact: true, includeHidden: true })
+            .waitFor({ state: "attached" });
         return;
     }
     if (name === "Packets" || name === "Channels") {
@@ -546,11 +555,8 @@ test("SDK agents discover and operate shell navigation at desktop and mobile wid
                 for (const label of ["Pulsas home", "Skip to content", ...primarySections]) {
                     assert.ok(labels.includes(label), `${label} is missing from the SDK snapshot`);
                 }
-                const search = page.getByRole("searchbox", {
-                    name: "Search by packet code",
-                    exact: true,
-                });
-                assert.ok(await search.isDisabled());
+                const search = page.getByRole("searchbox", { name: /^Search packets/ });
+                assert.ok(await search.isEnabled());
                 if (width === 1440) {
                     assert.ok(!labels.includes("More"), "More must not be discoverable on desktop");
                     for (const label of overflowSections)
@@ -582,7 +588,7 @@ test("SDK agents discover and operate shell navigation at desktop and mobile wid
                         "With the desktop filters hidden, there is no splitter to operate",
                     );
                     assert.ok(await search.isVisible());
-                    assert.ok(await search.isDisabled());
+                    assert.ok(await search.isEnabled());
                     await showFilters.press("Enter");
                     assert.ok(
                         await toggle.evaluate((node) => node === document.activeElement),
@@ -638,13 +644,13 @@ test("SDK agents discover and operate shell navigation at desktop and mobile wid
                         .getByRole("main")
                         .evaluate((node) => node === document.activeElement),
                 );
-                assert.ok(await search.isDisabled());
+                assert.ok(await search.isEnabled());
                 assert.ok(
-                    !(await visibleSnapshot()).some(
+                    (await visibleSnapshot()).some(
                         ({ label, actions }) =>
-                            label === "Search by packet code" && actions.length > 0,
+                            label.startsWith("Search packets") && actions.length > 0,
                     ),
-                    "Disabled packet code search must not offer SDK actions",
+                    "Packet search must offer SDK actions",
                 );
             },
             true,

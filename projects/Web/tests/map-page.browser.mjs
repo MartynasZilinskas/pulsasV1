@@ -88,6 +88,8 @@ async function withMap(options, verify, prepare, data = {}) {
         if (target.origin === "https://tiles.openfreemap.org") return route.abort();
         if (target.origin === origin && target.pathname === "/graphql") {
             const { operationName, variables, query } = route.request().postDataJSON();
+            const grouped = data.readGroup?.(operationName, variables);
+            if (grouped) return route.fulfill({ json: grouped });
             if (operationName === "PacketHistory" && data.readHistory)
                 return route.fulfill({
                     json: { data: { meshPacketReceptions: await data.readHistory(variables) } },
@@ -135,7 +137,7 @@ async function withMap(options, verify, prepare, data = {}) {
     });
     try {
         await prepare?.(page);
-        const search = data.search ? `&${new URLSearchParams(data.search)}` : "";
+        const search = `&${new URLSearchParams({ packetMode: "receptions", ...data.search })}`;
         assert.equal((await page.goto(`${origin}/map?mapDiagnostics${search}`)).status(), 200);
         await page.getByRole("heading", { name: "Map", exact: true, level: 1 }).waitFor();
         await page.getByRole("region", { name: "Map workspace", exact: true }).waitFor();
@@ -194,6 +196,581 @@ const readCamera = (page) =>
 const localCenter = coordinates(23.9036, 54.8985);
 const localRelay = node(1, "Local relay", localCenter);
 const remoteRelay = node(3, "Remote relay", coordinates(-21.94, 64.15));
+
+async function assertThreeRowDock(page) {
+    const scroller = page.locator(".map-workspace-packets [data-packet-table-scroll]");
+    await scroller.locator("[data-reception-id]").first().waitFor();
+    const { available, row } = await scroller.evaluate((element) => ({
+        available:
+            element.clientHeight - element.querySelector("thead").getBoundingClientRect().height,
+        row: element.querySelector("[data-reception-id]").getBoundingClientRect().height,
+    }));
+    assert.ok(
+        available >= 3 * row - 1 && available < 3.5 * row,
+        JSON.stringify({ available, row }),
+    );
+}
+
+async function assertPacketControls(page) {
+    const heading = await page.getByRole("heading", { name: "Packets", exact: true }).boundingBox();
+    const filter = await page.getByRole("button", { name: "Show filters" }).boundingBox();
+    const modes = await page.locator('[aria-label="Packet view"]').boundingBox();
+    const gap = modes.x - (filter.x + filter.width);
+    assert.ok(gap >= 0 && gap < 16, "Filters is next to the view switch");
+    assert.ok(Math.abs(filter.y + filter.height / 2 - modes.y - modes.height / 2) < 2);
+    const headingGap = filter.x - (heading.x + heading.width);
+    assert.ok(headingGap >= 0 && headingGap < 16, "Filters is next to the Packets heading");
+}
+
+function filterOptions(operation) {
+    if (operation === "PacketFilterOptions")
+        return { data: { observers: receptionConnection([]), regions: receptionConnection([]) } };
+}
+
+for (const options of [
+    desktop,
+    { viewport: { width: 320, height: 780 }, isMobile: true, hasTouch: true },
+]) {
+    test(`Map packet controls stay put when clicked at ${options.viewport.width}px`, async () => {
+        await withMap(
+            options,
+            async (page) => {
+                const controls = page.locator(".map-workspace-packet-controls");
+                const positions = () =>
+                    controls.locator("button").evaluateAll((buttons) =>
+                        buttons.map((button) => {
+                            const { x, y } = button.getBoundingClientRect();
+                            return { x, y };
+                        }),
+                    );
+                const initial = await positions();
+                assert.equal(initial.length, 3);
+                await controls.getByRole("button", { name: "Show filters" }).click();
+                assert.deepEqual(await positions(), initial);
+                await controls.getByRole("button", { name: "Hide filters" }).click();
+                const history = Promise.withResolvers();
+                await page.route("**/graphql", async (route) => {
+                    if (route.request().postDataJSON().operationName === "PacketGroupHistory")
+                        await history.promise;
+                    await route.fallback();
+                });
+                try {
+                    await controls.getByRole("radio", { name: "Groups" }).click();
+                    await page.locator('#incoming-packets-body[aria-busy="true"]').waitFor();
+                    assert.deepEqual(await positions(), initial);
+                } finally {
+                    history.resolve();
+                }
+                await page.getByText("G-000002", { exact: true }).waitFor();
+                assert.deepEqual(await positions(), initial);
+                await controls.getByRole("radio", { name: "Receptions" }).click();
+                await page.getByRole("table", { name: "Packet receptions" }).waitFor();
+                assert.deepEqual(await positions(), initial);
+            },
+            undefined,
+            { readGroup: filterOptions },
+        );
+    });
+}
+
+test("Mobile Map can filter Groups over the collapsed feed without moving the map", async () => {
+    await withMap(
+        { viewport: { width: 320, height: 780 }, isMobile: true, hasTouch: true },
+        async (page) => {
+            await assertThreeRowDock(page);
+            await page.getByRole("button", { name: "Hide packets" }).click();
+            const show = page.getByRole("button", { name: "Show packets" });
+            await show.waitFor();
+            const camera = await readCamera(page);
+            const markers = await page.evaluate(() => window.renderedMap.markerIds);
+            const toggle = page.getByRole("button", { name: "Show filters" });
+            await toggle.tap();
+            const panel = page.locator("#map-active-panel");
+            const heading = panel.getByRole("heading", { name: "Packet filters" });
+            await heading.waitFor();
+            assert.equal(await page.getByRole("dialog").count(), 0);
+            assert.ok(await show.isVisible());
+            await panel.getByRole("button", { name: /Edit arrival time/i }).tap();
+            const editor = page.getByRole("dialog", { name: "Arrival time", exact: true });
+            await editor.getByRole("button", { name: "Cancel" }).tap();
+            await editor.waitFor({ state: "hidden" });
+            assert.ok(await heading.isVisible());
+            await panel.getByRole("button", { name: "Packet type", exact: true }).tap();
+            const history = page.waitForRequest(
+                (request) =>
+                    request.url() === `${origin}/graphql` &&
+                    request.postDataJSON().operationName === "PacketGroupHistory",
+            );
+            await panel.getByRole("checkbox", { name: "Text", exact: true }).tap();
+            assert.deepEqual((await history).postDataJSON().variables.filter.packetTypes, ["TEXT"]);
+            await panel.getByRole("button", { name: "Close filters" }).tap();
+            await panel.waitFor({ state: "hidden" });
+            assert.ok(await show.isVisible());
+            assert.match(await toggle.textContent(), /1/);
+            await assertPacketControls(page);
+            await toggle.tap();
+            await page.getByRole("button", { name: "Collapse panel" }).tap();
+            await panel.waitFor({ state: "hidden" });
+            assert.match(await toggle.textContent(), /1/);
+            await page.getByRole("button", { name: "Map settings", exact: true }).tap();
+            const settings = page.getByRole("region", { name: "Map settings" });
+            await settings.waitFor();
+            await toggle.tap();
+            await heading.waitFor();
+            assert.equal(await settings.isVisible(), false);
+            assert.ok(
+                await panel.evaluate((element) => element.scrollWidth <= element.clientWidth),
+            );
+            await panel.getByRole("button", { name: "Clear filters", exact: true }).tap();
+            await page.waitForURL((url) => !url.searchParams.has("packetTypes"));
+            await panel.getByRole("button", { name: "Close filters" }).tap();
+            assert.equal((await toggle.innerText()).trim(), "Filters");
+            assert.deepEqual(await readCamera(page), camera);
+            assert.deepEqual(await page.evaluate(() => window.renderedMap.markerIds), markers);
+            assert.ok(
+                await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth),
+            );
+        },
+        exposeWorkspaceMap,
+        { search: { packetMode: "groups" }, readGroup: filterOptions },
+    );
+});
+
+test("Map filter panel restores the finder and selection, and yields to packet and map picks", async () => {
+    await withMap(
+        desktop,
+        async (page) => {
+            const panel = page.locator("#map-active-panel");
+            const show = page.getByRole("button", { name: "Show filters" });
+            const heading = panel.getByRole("heading", { name: "Packet filters" });
+            const list = panel.getByRole("listbox", { name: "Nodes in view" });
+            await list.evaluate((element) => (element.scrollTop = 320));
+            await show.click();
+            await panel.getByRole("button", { name: "Close filters" }).click();
+            assert.equal(await list.evaluate((element) => element.scrollTop), 320);
+            await panel.getByRole("button", { name: "Find node" }).click();
+            const input = panel.getByRole("searchbox", { name: "Name or node ID" });
+            await input.fill(firstNodeId);
+            const opened = await page.evaluate(async () => {
+                const { agent } = await import("/tests/app-agent.mjs");
+                const result = await agent.act({
+                    steps: [{ ref: "Show filters", action: "press" }],
+                });
+                return result.ok || result.error?.message;
+            });
+            assert.equal(opened, true);
+            await heading.waitFor();
+            assert.ok(!(await input.isVisible()));
+            await page.getByRole("button", { name: "Hide filters", expanded: true }).click();
+            assert.equal(await input.inputValue(), firstNodeId);
+            await panel.getByRole("option", { name: /Klaipėda 0001/ }).click();
+            const node = panel.getByRole("region", { name: "Node overview" });
+            await node.waitFor();
+            const selectedUrl = page.url();
+            await show.click();
+            await panel.getByRole("button", { name: /Edit arrival time/i }).click();
+            await page.getByRole("dialog", { name: "Arrival time" }).waitFor();
+            await page.keyboard.press("Escape");
+            await page.getByRole("dialog", { name: "Arrival time" }).waitFor({ state: "hidden" });
+            assert.ok(await heading.isVisible());
+            await panel.getByRole("button", { name: "Close filters" }).click();
+            await node.waitFor();
+            assert.equal(page.url(), selectedUrl);
+
+            const row = page.locator("tr[data-reception-id]").first();
+            const details = panel.getByRole("region", { name: "Packet overview" });
+            await show.click();
+            await row.locator("td").first().click();
+            await details.waitFor();
+            await show.click();
+            await row.locator("td").first().click();
+            await details.waitFor();
+            await show.click();
+            await page.evaluate(async () => {
+                const map = window.workspaceMap;
+                const ready = map.once("idle");
+                map.jumpTo({ center: [24.95, 60.17], zoom: 14 });
+                await ready;
+            });
+            await page.locator(".maplibregl-canvas").press("Enter");
+            await panel.getByRole("heading", { name: "Helsinki relay" }).waitFor();
+            assert.ok(await show.isVisible());
+        },
+        exposeWorkspaceMap,
+        { readGroup: filterOptions },
+    );
+});
+
+test("Map keeps filter focus when an observer filter excludes the nested path and reception", async () => {
+    const selected = mapReceptions[2];
+    const group = selected.sharedPayloadId;
+    const other = mapReceptions[4];
+    let checkedMembership = false;
+    function readGroup(operation, variables) {
+        if (operation === "PacketFilterOptions") {
+            const options = filterOptions(operation);
+            options.data.observers = receptionConnection([selected.observer, other.observer]);
+            return options;
+        }
+        if (!operation.includes("Group") || !variables?.filter) return;
+        const filtered = variables.filter.observerIds?.includes(other.observer.id);
+        if (filtered && variables.reception === selected.id) checkedMembership = true;
+        const parent = mapReceptionResponse("PacketGroup", {}).meshPacketGroupById;
+        const full = { ...parent.full, pathCount: 2 };
+        const summary = filtered
+            ? { ...full, observerCount: 1, pathCount: 1, receptionCount: 1 }
+            : full;
+        const item = { ...parent, full, summary };
+        if (operation === "PacketGroupHistory")
+            return { data: { meshPacketGroups: receptionConnection([item]) } };
+        if (operation === "PacketGroup") return { data: { meshPacketGroupById: item } };
+        const { evidence } = mapReceptionResponse(operation, variables).meshPacketGroupById;
+        const { paths, receptions } = evidence;
+        const original = paths.edges[0].node;
+        original.receptionCount = 2;
+        const short = {
+            ...original,
+            key: "short",
+            receptionCount: 1,
+            path: { ...original.path, prefixes: [] },
+        };
+        paths.edges = receptionConnection(filtered ? [short] : [original, short]).edges;
+        for (const edge of receptions.edges) {
+            if (edge.node.id !== other.id) continue;
+            edge.pathKey = short.key;
+            edge.node = { ...other, packet: { ...other.packet, pathHops: [] } };
+        }
+        receptions.edges = receptions.edges.filter(
+            (edge) =>
+                (!filtered || edge.node.id === other.id) &&
+                (!variables.path || variables.path === edge.pathKey),
+        );
+        return { data: { meshPacketGroupById: { ...item, evidence } } };
+    }
+    await withMap(
+        desktop,
+        async (page) => {
+            const filters = page.getByRole("button", { name: "Show filters" });
+            await page.locator(`[data-overview-reception="${selected.id}"]`).waitFor();
+            await filters.press("Enter");
+            await page.getByRole("button", { name: "Observer", exact: true }).press("Enter");
+            const option = page.getByRole("checkbox", { name: other.observer.name });
+            await option.press("Space");
+            await page.waitForURL(({ searchParams }) =>
+                ["path", "reception", "inspect"].every((key) => !searchParams.has(key)),
+            );
+            assert.equal(new URL(page.url()).searchParams.get("group"), group);
+            assert.ok(checkedMembership, "the filtered lookup checked the selected reception");
+            await page.getByRole("button", { name: "Back to group", includeHidden: true }).waitFor({
+                state: "detached",
+            });
+            assert.ok(await option.isChecked());
+            assert.ok(await option.evaluate((el) => document.activeElement === el));
+            await page.getByRole("button", { name: "Close filters" }).press("Enter");
+            await page
+                .getByRole("region", { name: "Packet group" })
+                .getByText("No recorded hops")
+                .waitFor();
+            assert.ok(await filters.evaluate((el) => document.activeElement === el));
+        },
+        undefined,
+        {
+            search: {
+                packetMode: "groups",
+                group,
+                path: "abc",
+                reception: selected.id,
+                inspect: "reception",
+            },
+            readPage: () => registryPage([localRelay]),
+            readGroup,
+        },
+    );
+});
+
+test("Map refreshes a returning group once without refitting after Filters, cluster or collapse", async () => {
+    const group = mapReceptions[2].sharedPayloadId;
+    let overviews = 0;
+    let mapPages = 0;
+    let observers = 1;
+    function readGroup(operation, variables) {
+        if (operation === "GroupMapPage") mapPages++;
+        if (operation !== "GroupOverview") return filterOptions(operation);
+        overviews++;
+        const data = mapReceptionResponse(operation, variables);
+        const item = data.meshPacketGroupById;
+        item.summary = item.full = { ...item.summary, observerCount: observers };
+        item.evidence.paths.edges[0].node.possibleRepeatCount = 3 - observers;
+        return { data };
+    }
+    await withMap(
+        desktop,
+        async (page) => {
+            const row = page.locator(`[data-reception-id="${group}"]`);
+            const panel = page.getByRole("region", { name: "Packet group" });
+            const filters = page.getByRole("button", { name: "Show filters" });
+            const canvas = page.locator(".maplibregl-canvas");
+            const check = async (count) => {
+                await panel.getByText(/3\/3 Rx loaded/).waitFor();
+                await row
+                    .locator(".packet-group-observers", { hasText: String(observers) })
+                    .waitFor();
+                await panel.getByText(new RegExp(`${3 - observers} possible repeat`)).waitFor();
+                assert.equal(overviews, count);
+                assert.equal(mapPages, count);
+            };
+            await row.press("Enter");
+            await check(1);
+            await page.evaluate(async () => {
+                const map = window.workspaceMap;
+                const ready = map.once("idle");
+                map.jumpTo({ center: [23.9036, 54.8985], zoom: 18 });
+                await ready;
+            });
+            const camera = await readCamera(page);
+            await filters.click();
+            observers = 2;
+            await page.getByRole("button", { name: "Close filters" }).press("Enter");
+            await check(2);
+            assert.ok(await filters.evaluate((el) => document.activeElement === el));
+            assert.deepEqual(await readCamera(page), camera);
+
+            await canvas.press("Enter");
+            const cluster = page.getByRole("searchbox", { name: "Search cluster nodes" });
+            await cluster.waitFor();
+            observers = 1;
+            await cluster.press("Escape");
+            await check(3);
+            assert.ok(await canvas.evaluate((el) => document.activeElement === el));
+            assert.deepEqual(await readCamera(page), camera);
+
+            await page.getByRole("button", { name: "Hide nodes" }).click();
+            observers = 2;
+            await row.press("Enter");
+            await check(4);
+            assert.deepEqual(await readCamera(page), camera);
+            await panel.locator(".group-path").click();
+            await panel.getByText("Isolate path").waitFor();
+            await check(4);
+            await filters.click();
+            observers = 1;
+            await row.press("Enter");
+            await check(5);
+            assert.ok(await panel.getByText("Isolate path").isVisible());
+            assert.deepEqual(await readCamera(page), camera);
+        },
+        exposeWorkspaceMap,
+        {
+            search: { packetMode: "groups" },
+            center: localCenter,
+            readPage: () =>
+                registryPage([
+                    localRelay,
+                    node(2, "Second relay", localCenter),
+                    { ...remoteRelay, publicKey: mapReceptions[2].observer.publicKey },
+                ]),
+            readGroup,
+        },
+    );
+});
+
+test("Map groups preserve segment provenance, bounded coverage, selection and camera across live updates", async () => {
+    const relayNodes = [..."ABCD"].map((name, index) =>
+        node(index + 1, name, coordinates(23 + index * 0.1, 54 + index * 0.1)),
+    );
+    const groupId = mapReceptions[2].sharedPayloadId;
+    const histories = ["ABD", "ABD", "ABD", "ABD", "ACD", "ACD", "ACD", "AB", "AB", "", ""].map(
+        (key, i) => {
+            const hops = [...key].map((prefix, position) => ({
+                position,
+                prefix,
+                outcome: "RESOLVED",
+                selectedCandidate: { nodeId: relayNodes.find((n) => n.name === prefix).id },
+            }));
+            const base = mapReceptions[2];
+            return {
+                pathKey: key || "empty",
+                matchesSelection: i < 7,
+                node: {
+                    ...base,
+                    id: mapReceptions[i + 2].id,
+                    observer: { ...base.observer, name: `Listener ${i}` },
+                    packet: { ...base.packet, pathHops: hops },
+                    pathAssessment: { ...base.pathAssessment, hops },
+                },
+            };
+        },
+    );
+    const calls = [];
+    let fail = true;
+    const readGroup = (operation, v) => {
+        if (!operation.includes("Group")) return;
+        calls.push({ operation, ...v });
+        const base = mapReceptionResponse("PacketGroup", {}).meshPacketGroupById;
+        const item = {
+            ...base,
+            summary: { ...base.summary, receptionCount: 7, pathCount: 2 },
+            full: { ...base.full, receptionCount: histories.length, pathCount: 4 },
+        };
+        if (operation === "PacketGroupHistory")
+            return { data: { meshPacketGroups: receptionConnection([item]) } };
+        if (operation === "GroupMapAssessments") {
+            if (fail && v.id === histories[0].node.id) {
+                fail = false;
+                return { errors: [{ message: "Temporary assessment failure" }] };
+            }
+            const find = (id) => histories.find((edge) => edge.node.id === id)?.node;
+            return { data: { first: find(v.id), second: v.pair ? find(v.second) : undefined } };
+        }
+        const all = v.scope === "FULL";
+        const rows = all ? histories : histories.slice(0, 7);
+        const keys = [...new Set(rows.map((edge) => edge.pathKey))];
+        const filtered = rows.filter(
+            (edge) =>
+                (!v.path || edge.pathKey === v.path) &&
+                (!v.reception || edge.node.id === v.reception),
+        );
+        const more = operation === "GroupMapPage" && all && !v.path && !v.after;
+        const evidence = {
+            paths: receptionConnection(
+                keys.map((key) => ({
+                    key,
+                    receptionCount: rows.filter((edge) => edge.pathKey === key).length,
+                    possibleRepeatCount: 0,
+                    path: {
+                        kind: "FLOOD_HISTORY",
+                        prefixWidth: "ONE_BYTE",
+                        prefixes: key === "empty" ? [] : [...key],
+                    },
+                })),
+            ),
+            regions: receptionConnection([]),
+            observers: receptionConnection([]),
+            receptions: {
+                edges: more ? filtered.slice(0, 7) : v.after ? filtered.slice(7) : filtered,
+                pageInfo: { hasNextPage: more, endCursor: more ? "rest" : null },
+            },
+        };
+        return { data: { meshPacketGroupById: { ...item, evidence } } };
+    };
+    await withMap(
+        desktop,
+        async (page) => {
+            await assertThreeRowDock(page);
+            const row = page.locator(`[data-reception-id="${groupId}"]`);
+            await row.press("Enter");
+            const panel = page.locator("[data-overview-group]");
+            await panel.getByText("Couldn’t load map evidence.").waitFor();
+            await panel.getByRole("button", { name: "Retry" }).click();
+            await panel.getByText(/7\/7 Rx loaded/).waitFor();
+            await page.waitForFunction(() => window.renderedMap.strongPathIds.length === 4);
+            await panel.getByText("All 11").click();
+            await panel.getByText(/Partial map evidence.*7\/11/).waitFor();
+            assert.ok(!calls.some((call) => call.after));
+            await panel.getByText("Load more map evidence").click();
+            await panel.getByText(/11\/11 Rx loaded/).waitFor();
+            await panel.getByText("Segments", { exact: true }).click();
+            const segment = panel.getByRole("button", { name: /A → B.*6 Rx/ });
+            await segment.press("Enter");
+            const supporters = panel.locator("button.group-reception");
+            assert.equal(await supporters.count(), 6);
+            await supporters.first().press("Enter");
+            await page.locator(`[data-overview-reception="${histories[0].node.id}"]`).waitFor();
+            await page.getByRole("button", { name: "Back to group" }).press("Enter");
+            await supporters.first().waitFor();
+            assert.ok(await supporters.first().evaluate((el) => document.activeElement === el));
+            await panel.getByText("Paths", { exact: true }).first().click();
+            await panel.getByText("Isolate path").click();
+            await page.waitForFunction(() => window.renderedMap.strongPathIds.length === 2);
+            await page.evaluate(() => window.workspaceMap.jumpTo({ zoom: 3, center: [5, 60] }));
+            await panel.getByRole("button", { name: "Fit", exact: true }).click();
+            await page.waitForFunction(
+                () => window.workspaceMap.getZoom() > 3 && !window.workspaceMap.isMoving(),
+            );
+            await page.evaluate(() =>
+                window.workspaceMap.jumpTo({ zoom: 8, center: [23.12, 54.1] }),
+            );
+            const camera = await readCamera(page);
+            const prior = calls.length;
+            await page.evaluate(
+                async (row) =>
+                    (await import("/src/receptions/live-receptions.ts")).retainLiveReception(row),
+                { ...mapReceptions[3], id: nodeId(301) },
+            );
+            await page.waitForResponse(
+                (response) =>
+                    response.url() === `${origin}/graphql` &&
+                    response.request().postDataJSON()?.operationName === "GroupMapPage" &&
+                    response.request().postDataJSON().variables.after === "rest",
+            );
+            await panel.getByText(/11\/11 Rx loaded/).waitFor();
+            assert.deepEqual(await readCamera(page), camera);
+            assert.equal(new URL(page.url()).searchParams.get("path"), "ABD");
+            assert.ok(
+                !calls
+                    .slice(prior)
+                    .some(
+                        (call) =>
+                            call.operation === "PacketGroupHistory" ||
+                            call.operation === "GroupMapAssessments",
+                    ),
+            );
+            await page.setViewportSize({ width: 390, height: 844 });
+            await panel.getByText("Isolate path").waitFor();
+            assert.ok(await panel.evaluate((el) => el.scrollWidth <= el.clientWidth + 1));
+            await page.getByRole("button", { name: "Hide nodes" }).click();
+            const beforeReopen = calls.length;
+            const reopened = page.waitForResponse(
+                (response) =>
+                    response.url() === `${origin}/graphql` &&
+                    response.request().postDataJSON().operationName === "GroupOverview",
+            );
+            await page.getByRole("button", { name: "Show nodes" }).click();
+            await reopened;
+            await panel.getByText("Isolate path").waitFor();
+            assert.equal(
+                calls.slice(beforeReopen).filter((call) => call.operation === "GroupOverview")
+                    .length,
+                1,
+            );
+            await panel.getByText("No recorded hops", { exact: true }).click();
+            await page.waitForURL(
+                (url) =>
+                    url.searchParams.get("path") === "empty" && !url.searchParams.has("reception"),
+            );
+            await panel.getByText("Isolate path").click();
+            await page.waitForFunction(() => window.renderedMap.strongPathIds.length === 0);
+            await panel.getByText("Segments", { exact: true }).click();
+            await panel.getByText("No mappable segments in the loaded evidence.").waitFor();
+            await panel.getByText("Show all paths").click();
+            await segment.waitFor();
+            const beforeInsert = calls.length;
+            const extra = { ...histories[0], node: { ...histories[0].node, id: nodeId(302) } };
+            histories.unshift(extra);
+            await page.evaluate(
+                async (row) =>
+                    (await import("/src/receptions/live-receptions.ts")).retainLiveReception(row),
+                extra.node,
+            );
+            await panel.getByText(/12\/12 Rx loaded/).waitFor();
+            assert.deepEqual(
+                calls
+                    .slice(beforeInsert)
+                    .filter((call) => call.operation === "GroupMapAssessments")
+                    .map((call) => [call.id, call.pair]),
+                [[extra.node.id, false]],
+            );
+            await panel.getByText("Paths", { exact: true }).first().click();
+            await panel.getByText("Matching 7").click();
+            await page.waitForURL(
+                (url) => !url.searchParams.has("path") && !url.searchParams.has("evidence"),
+            );
+            await page.waitForFunction(() => window.renderedMap.strongPathIds.length > 0);
+        },
+        exposeWorkspaceMap,
+        { search: { packetMode: "groups" }, readPage: () => registryPage(relayNodes), readGroup },
+    );
+});
 
 test("the Map diagnostics banner tracks zoom and center only when requested", async () => {
     await withMap(
@@ -2503,6 +3080,14 @@ test("incoming packet drawer opens directly to the table without search or filte
                 const table = body.getByRole("table", { name: "Packet receptions", exact: true });
                 const assertTableOnly = async () => {
                     await table.waitFor();
+                    await assertThreeRowDock(page);
+                    const filters = page.getByRole("button", { name: "Show filters" });
+                    assert.equal((await filters.innerText()).trim(), "Filters");
+                    assert.equal(await filters.locator("svg").count(), 0);
+                    assert.equal(
+                        await page.getByText("Not map-filtered", { exact: true }).count(),
+                        0,
+                    );
                     assert.equal(await body.getByRole("searchbox").count(), 0);
                     assert.equal(
                         await body
@@ -2513,6 +3098,7 @@ test("incoming packet drawer opens directly to the table without search or filte
                     assert.equal(await body.getByRole("button", { name: /filters/i }).count(), 0);
                     const bounds = await table.boundingBox();
                     const header = await page.locator(".map-workspace-packet-header").boundingBox();
+                    await assertPacketControls(page);
                     assert.ok(
                         Math.abs(bounds.y - header.y - header.height) < 3,
                         "table starts directly below dock header",
@@ -2641,8 +3227,9 @@ test("incoming receptions activate packet overview in the side panel and clear s
             0,
             "packet overview has no duplicate body title",
         );
-        for (const name of ["Reception", "Exact packet", "Other hearings"])
+        for (const name of ["Reception", "Exact packet"])
             await details.getByRole("heading", { name, exact: true }).waitFor();
+        assert.equal(await details.getByText("Other hearings").count(), 0);
         assert.equal(
             await table.locator("tr[data-selected]").getAttribute("data-reception-id"),
             id,
@@ -2700,8 +3287,8 @@ async function openOverview(page, id) {
     await page.locator(`[data-overview-reception="${id}"]`).waitFor();
     const example = mapOverviewExample(mapReceptions.find((row) => row.id === id));
     if (example.otherHearings.length)
-        await overview.getByRole("button", { name: /^Browse \d+ hearings$/ }).waitFor();
-    else if (example.packet) await overview.getByText("None.", { exact: true }).waitFor();
+        await overview.getByRole("button", { name: "View packet group" }).waitFor();
+    else assert.equal(await overview.getByText("View packet group").count(), 0);
     return overview;
 }
 
@@ -2753,28 +3340,15 @@ test("combined overview keeps prefix evidence read-only and switches reception a
             0,
             "candidate evidence does not invent map links",
         );
-        await overview.getByRole("button", { name: /^Browse \d+ hearings$/ }).press("Enter");
-        assert.equal(
-            await overview.getByRole("button", { name: /^Open hearing/ }).count(),
-            example.otherHearings.length,
-        );
+        await overview.getByRole("button", { name: "View packet group" }).press("Enter");
+        const group = page.locator("[data-overview-group]");
+        await group.getByText("3 receptions", { exact: false }).first().waitFor();
         const same = example.otherHearings.find((other) => other.samePacket);
-        const sameButton = overview.getByRole("button", {
-            name: `Open hearing at ${same.observer}: ${same.row.code}, ${same.row.arrivedAt}`,
-            exact: true,
-        });
-        assert.match(await sameButton.locator("..").innerText(), /Same exact packet/);
-        assert.equal(
-            await sameButton.locator("..").locator("time").getAttribute("datetime"),
-            same.row.arrivedAt,
-        );
-        assert.equal(
-            await sameButton.getAttribute("aria-describedby"),
-            await sameButton
-                .locator("..")
-                .locator(".reception-packet-hearing-context")
-                .getAttribute("id"),
-        );
+        const sameButton = group
+            .locator("button.group-reception")
+            .filter({ hasText: same.observer });
+        await sameButton.focus();
+        const top = await group.evaluate((node) => node.scrollTop);
         await sameButton.press("Enter");
         await page.waitForFunction(
             (id) =>
@@ -2783,49 +3357,19 @@ test("combined overview keeps prefix evidence read-only and switches reception a
             same.row.id,
         );
         assert.equal(
-            await exact.innerText(),
+            await page.getByRole("region", { name: "Exact packet", exact: true }).innerText(),
             originalPacket,
             "another reception of identical bytes retains exact packet facts",
         );
-        assert.equal(
-            await page.locator("tr[data-selected]").getAttribute("data-reception-id"),
-            same.row.id,
-        );
-        const heading = page.getByRole("heading", { name: "Packet overview", exact: true });
-        assert.ok(
-            await heading.evaluate((node) => node === document.activeElement),
-            "navigation moves focus from the removed hearing to the overview heading",
-        );
-        assert.equal(
-            await overview.evaluate((node) => node.scrollTop),
-            0,
-            "new overview starts at reception facts",
-        );
-        assert.equal(
-            await page.locator(".map-active-body").evaluate((node) => node.scrollTop),
-            0,
-            "persistent body also resets on navigation",
-        );
-        await overview.getByRole("button", { name: /^Browse \d+ hearings$/ }).click();
-        assert.equal(
-            await overview
-                .getByRole("button", {
-                    name: `Open hearing at ${same.observer}: ${same.row.code}, ${same.row.arrivedAt}`,
-                    exact: true,
-                })
-                .count(),
-            0,
-            "current reception is excluded",
-        );
+        const back = page.getByRole("button", { name: /Back to group/ });
+        await back.press("Enter");
+        await sameButton.waitFor();
+        assert.ok(await sameButton.evaluate((node) => node === document.activeElement));
+        assert.equal(await group.evaluate((node) => node.scrollTop), top);
         const different = example.otherHearings.find((other) => !other.samePacket);
-        const differentButton = overview.getByRole("button", {
-            name: `Open hearing at ${different.observer}: ${different.row.code}, ${different.row.arrivedAt}`,
-            exact: true,
-        });
-        assert.match(
-            await differentButton.locator("..").innerText(),
-            /Different packet · shared payload/,
-        );
+        const differentButton = group
+            .locator("button.group-reception")
+            .filter({ hasText: different.observer });
         await differentButton.click();
         await page.waitForFunction(
             (id) =>
@@ -2833,12 +3377,11 @@ test("combined overview keeps prefix evidence read-only and switches reception a
                 id,
             different.row.id,
         );
-        assert.notEqual(await exact.innerText(), originalPacket);
-        assert.equal(
-            await page.locator("tr[data-selected]").getAttribute("data-reception-id"),
-            different.row.id,
+        assert.notEqual(
+            await page.getByRole("region", { name: "Exact packet", exact: true }).innerText(),
+            originalPacket,
         );
-        assert.ok(await heading.evaluate((node) => node === document.activeElement));
+        assert.equal(new URL(page.url()).searchParams.get("reception"), different.row.id);
     });
 });
 
@@ -2871,7 +3414,7 @@ test("overview distinguishes unknown reception, missing decode, empty history, m
             const text = await overview.innerText();
             if (kind === "signal") assert.match(text, /RSSI unknown\s*SNR unknown/);
             if (kind === "decode") {
-                assert.match(text, /Packet not decoded/);
+                assert.match(text, /Packet decode failed/);
                 assert.equal(
                     await overview.getByRole("button", { name: /^Inspect prefix/ }).count(),
                     0,
@@ -2916,9 +3459,6 @@ test("overview scrolls internally with readable evidence at narrow and enlarged 
                     await overview
                         .getByRole("button", { name: /^Inspect prefix 2:/ })
                         .press("Enter");
-                    await overview
-                        .getByRole("button", { name: /^Browse \d+ hearings$/ })
-                        .press("Space");
                     const bounds = await overview.evaluate((node) => ({
                         width: node.clientWidth,
                         scrollWidth: node.scrollWidth,
@@ -2934,7 +3474,7 @@ test("overview scrolls internally with readable evidence at narrow and enlarged 
                         bounds.scrollHeight > bounds.height,
                         "content scrolls inside the overview",
                     );
-                    const actions = overview.getByRole("button", { name: /^Open hearing/ });
+                    const actions = overview.getByRole("button", { name: "View packet group" });
                     await actions.last().focus();
                     assert.ok(
                         await actions.last().evaluate((node) => {
@@ -2948,7 +3488,7 @@ test("overview scrolls internally with readable evidence at narrow and enlarged 
                                 rect.height >= 44
                             );
                         }),
-                        "last hearing remains reachable by keyboard",
+                        "parent group remains reachable by keyboard",
                     );
                     assert.deepEqual(
                         await page.evaluate(() => [
@@ -2977,7 +3517,7 @@ test("overview scrolls internally with readable evidence at narrow and enlarged 
         }
 });
 
-test("SDK agents discover prefix evidence and hearing navigation by their accessible names", async () => {
+test("SDK agents discover prefix evidence and parent group by their accessible names", async () => {
     await withMap(
         { viewport: { width: 1440, height: 1000 } },
         async (page) => {
@@ -2993,7 +3533,7 @@ test("SDK agents discover prefix evidence and hearing navigation by their access
                         .filter((entry) => !entry.offPage && entry.component !== "more");
                 const controls = snapshot();
                 const evidence = controls.find((entry) => entry.label === "Packet prefix evidence");
-                const browse = controls.find((entry) => /^Browse \d+ hearings$/.test(entry.label));
+                const browse = controls.find((entry) => entry.label === "View packet group");
                 const opened = await agent.act({
                     steps: [
                         {
@@ -3001,7 +3541,6 @@ test("SDK agents discover prefix evidence and hearing navigation by their access
                             action: "setValue",
                             args: [[evidence.items[0].value]],
                         },
-                        { ref: browse.ref, action: "press" },
                     ],
                 });
                 return {
@@ -3011,7 +3550,6 @@ test("SDK agents discover prefix evidence and hearing navigation by their access
                     opened,
                     evidence,
                     browse,
-                    hearings: snapshot().filter((entry) => /^Open hearing at /.test(entry.label)),
                 };
             });
             assert.deepEqual(result.unnamed, []);
@@ -3022,41 +3560,31 @@ test("SDK agents discover prefix evidence and hearing navigation by their access
                 await page.getByText("Assessment pick", { exact: true }).isVisible(),
                 "agent opening the discovered prefix exposes assessment evidence",
             );
-            assert.equal(result.hearings.length, example.otherHearings.length);
-            const hearing = result.hearings[0];
-            const destination = example.otherHearings.find(
-                (other) =>
-                    hearing.label ===
-                    `Open hearing at ${other.observer}: ${other.row.code}, ${other.row.arrivedAt}`,
-            );
-            assert.ok(destination);
             const switched = await page.evaluate(async (ref) => {
                 const { agent } = await import("/tests/app-agent.mjs");
                 return agent.act({ steps: [{ ref, action: "press" }] });
-            }, hearing.ref);
+            }, result.browse.ref);
             assert.equal(switched.ok, true, switched.error?.message);
-            await page.waitForFunction(
-                (id) =>
-                    document.querySelector("[data-overview-reception]")?.dataset
-                        .overviewReception === id,
-                destination.row.id,
-            );
+            await page.locator('[data-overview-group] [aria-current="true"]').waitFor();
             assert.equal(
-                await page.locator("tr[data-selected]").getAttribute("data-reception-id"),
-                destination.row.id,
+                new URL(page.url()).searchParams.get("reception"),
+                example.reception.row.id,
             );
         },
         async (page) => {
-            await page.route(`${origin}/map?mapDiagnostics`, async (route) => {
-                const response = await route.fetch();
-                const html = await response.text();
-                const body = html.replace(
-                    /src="\/src\/main\.tsx(?:\?[^\"]*)?"/,
-                    'src="/tests/app-agent.mjs"',
-                );
-                assert.notEqual(body, html);
-                await route.fulfill({ response, body });
-            });
+            await page.route(
+                `${origin}/map?mapDiagnostics&packetMode=receptions`,
+                async (route) => {
+                    const response = await route.fetch();
+                    const html = await response.text();
+                    const body = html.replace(
+                        /src="\/src\/main\.tsx(?:\?[^\"]*)?"/,
+                        'src="/tests/app-agent.mjs"',
+                    );
+                    assert.notEqual(body, html);
+                    await route.fulfill({ response, body });
+                },
+            );
         },
     );
 });
@@ -3164,6 +3692,9 @@ test("incoming packets resize by pointer and keyboard and retain size when hidde
         assert.ok((await pane.boundingBox()).height < 65);
         await page.getByRole("button", { name: "Show packets", exact: true }).click();
         assert.ok(Math.abs((await pane.boundingBox()).height - expanded.height) < 2);
+        await page.getByRole("radio", { name: "Groups", exact: true }).click();
+        await pane.getByText("G-000002", { exact: true }).waitFor();
+        assert.ok(Math.abs((await pane.boundingBox()).height - expanded.height) < 2);
         await handle.focus();
         await page.keyboard.press("Home");
         const maximized = await pane.boundingBox();
@@ -3265,6 +3796,7 @@ test("packet dock shrinks to one reception row before snapping closed and restor
                         receptionConnection(mapReceptions.slice(0, 32), "next-receptions"),
                     );
                     await page.locator("[data-reception-id]").first().waitFor();
+                    await assertThreeRowDock(page);
                     const pane = page.locator(".map-workspace-packets");
                     const handle = page.getByRole("separator", {
                         name: "Resize incoming packets",
@@ -3373,6 +3905,65 @@ test("packet dock shrinks to one reception row before snapping closed and restor
             );
         }
     }
+});
+
+test("Map attribution text and links follow the map theme, including the collapsed info control", async () => {
+    await withMap(
+        { ...desktop, colorScheme: "light" },
+        async (page) => {
+            await page.evaluate(() => {
+                const map = window.workspaceMap;
+                map.addSource("credits", {
+                    type: "geojson",
+                    data: { type: "FeatureCollection", features: [] },
+                    attribution:
+                        'OpenFreeMap © <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>',
+                });
+                map.addLayer({ id: "credits", type: "circle", source: "credits" });
+            });
+            const credits = page.locator(".maplibregl-ctrl-attrib");
+            const link = credits.getByRole("link", { name: "OpenStreetMap" });
+            const info = credits.locator("summary");
+            await link.waitFor();
+            const colors = () =>
+                credits.evaluate((element) => ({
+                    background: getComputedStyle(element).backgroundColor,
+                    text: getComputedStyle(element).color,
+                    link: getComputedStyle(element.querySelector("a")).color,
+                }));
+            const light = await colors();
+            await page.getByRole("button", { name: "Map settings", exact: true }).click();
+            const theme = page.getByRole("radiogroup", { name: "Map theme" });
+            await theme.getByRole("radio", { name: "Dark" }).click();
+            await page.locator('.map-preview[data-map-theme="dark"]').waitFor();
+            const dark = await colors();
+            const luminance = (color) => {
+                const [r, g, b] = color.match(/\d+/g).map((value) => {
+                    const c = Number(value) / 255;
+                    return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+                });
+                return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+            };
+            for (const color of [dark.text, dark.link])
+                assert.ok((luminance(color) + 0.05) / (luminance(dark.background) + 0.05) >= 4.5);
+            await link.press("Escape");
+            await link.waitFor({ state: "hidden" });
+            assert.equal((await colors()).background, dark.background);
+            assert.ok(await info.evaluate((element) => element.matches(":focus-visible")));
+            await page.getByRole("button", { name: "Close map settings" }).click();
+            await info.hover();
+            await link.waitFor();
+            assert.equal(
+                await link.getAttribute("href"),
+                "https://www.openstreetmap.org/copyright",
+            );
+            await page.getByRole("button", { name: "Map settings", exact: true }).click();
+            await theme.getByRole("radio", { name: "Light" }).click();
+            await page.locator('.map-preview[data-map-theme="light"]').waitFor();
+            assert.deepEqual(await colors(), light);
+        },
+        exposeWorkspaceMap,
+    );
 });
 
 test("ready workspace omits metadata chrome and collapsed packets fit their header", async () => {
@@ -3567,6 +4158,7 @@ test("SDK agents can discover and operate the map workspace controls", async () 
                 const required = [
                     "Map settings",
                     "Close map settings",
+                    "Show filters",
                     "Map theme",
                     "Clustering",
                     "Fit all nodes",
@@ -3628,16 +4220,19 @@ test("SDK agents can discover and operate the map workspace controls", async () 
             assert.equal(layerControls.meshMapper, "switch");
         },
         async (page) => {
-            await page.route(`${origin}/map?mapDiagnostics`, async (route) => {
-                const response = await route.fetch();
-                const html = await response.text();
-                const body = html.replace(
-                    /src="\/src\/main\.tsx(?:\?[^"]*)?"/,
-                    'src="/tests/app-agent.mjs"',
-                );
-                assert.notEqual(body, html);
-                await route.fulfill({ response, body });
-            });
+            await page.route(
+                `${origin}/map?mapDiagnostics&packetMode=receptions`,
+                async (route) => {
+                    const response = await route.fetch();
+                    const html = await response.text();
+                    const body = html.replace(
+                        /src="\/src\/main\.tsx(?:\?[^"]*)?"/,
+                        'src="/tests/app-agent.mjs"',
+                    );
+                    assert.notEqual(body, html);
+                    await route.fulfill({ response, body });
+                },
+            );
         },
     );
 });

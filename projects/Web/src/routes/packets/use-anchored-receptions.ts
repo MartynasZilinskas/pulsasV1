@@ -3,7 +3,7 @@ import { useCallback, useEffect, useId, useMemo, useState } from "react";
 import { isInvalidHistoryCursor, receptionHistoryFilter } from "../../receptions/reception-history";
 import { readReceptionPage } from "../../receptions/packet-data";
 import { parsePacketSearch } from "../../receptions/packet-search";
-import type { InvestigationSearch } from "../../receptions/investigation-search";
+import { packetMode, type InvestigationSearch } from "../../receptions/investigation-search";
 import { useReceptionDetail } from "./packet-overview";
 import type { usePacketTraffic } from "./use-packet-traffic";
 
@@ -29,7 +29,7 @@ export function useAnchoredReceptions(
         navigation,
     }));
     const filter = receptionHistoryFilter(search);
-    const { reception } = search;
+    const reception = packetMode(search) === "groups" ? undefined : search.reception;
     const detail = useReceptionDetail(
         chain.id,
         !filter.arrivedTo && chain.scope === traffic.resetKey,

@@ -1,0 +1,88 @@
+.packet-reception-table[data-groups] {
+    --packet-cell-padding: 0.375rem;
+    --type-width: 6.5rem;
+    --transport-limit: 15rem;
+    --transport-width: clamp(
+        5.5rem,
+        var(--transport-content, 0px) + 0.75rem + 1px,
+        var(--transport-limit)
+    );
+    --observer-width: clamp(2.5rem, var(--observer-content, 0px) + 0.5rem + 1px, 5rem);
+    --paths-width: clamp(2.875rem, var(--paths-content, 0px) + 0.5rem + 1px, 7rem);
+    /* Reserve space for Code, Regions, First heard and a readable Summary. */
+    min-inline-size: max(
+        40rem,
+        25rem + var(--type-width) + var(--transport-width) + var(--observer-width) +
+            var(--paths-width)
+    );
+    font-variant-numeric: tabular-nums;
+}
+.packet-reception-table[data-groups] :is(th, td) {
+    padding-inline: var(--packet-cell-padding);
+}
+[data-group-column="Type"] {
+    inline-size: var(--type-width);
+}
+.packet-reception-table[data-stacked] {
+    --type-width: 0px;
+}
+[data-group-column="Transport"],
+[data-group-column="Type / Transport"] {
+    inline-size: var(--transport-width);
+}
+[data-group-column="Regions"] {
+    inline-size: 5.5rem;
+}
+[data-group-column="Obs"] {
+    inline-size: var(--observer-width);
+}
+[data-group-column="Paths"] {
+    inline-size: var(--paths-width);
+}
+[data-group-column="First heard"] {
+    inline-size: 4.5rem;
+}
+.packet-reception-table[data-groups] :is(th, td):nth-last-child(-n + 3):not(:only-child) {
+    --packet-cell-padding: 0.25rem;
+    text-align: center;
+}
+.packet-reception-table[data-groups] .ks-route-badge[data-passive] {
+    inline-size: max-content;
+    max-inline-size: calc(var(--transport-limit) - 0.75rem - 1px);
+}
+.packet-reception-table[data-stacked] .packet-reception-type {
+    font-size: 0.75rem;
+    line-height: 1.25;
+}
+.packet-reception-table[data-stacked] .packet-reception-row :is(.ks-type-badge, .ks-route-badge) {
+    padding-block: 0;
+    min-block-size: 0;
+    line-height: 1.2;
+    font-size: 0.75rem;
+    vertical-align: top;
+}
+.packet-reception-table[data-stacked]
+    .packet-reception-row
+    :is(.ks-type-badge, .ks-route-badge)
+    .ks-glyph {
+    display: none;
+}
+.packet-group-secondary {
+    display: block;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    color: var(--ks-muted);
+}
+.packet-group-warning {
+    color: var(--ks-tone-ink);
+}
+.packet-reception-card[data-group-card] {
+    overflow-wrap: anywhere;
+    font-variant-numeric: tabular-nums;
+}
+.packet-reception-card[data-group-card] .packet-reception-card-chevron {
+    grid-row: 1 / 6;
+}
+.packet-reception-card[data-group-card] .packet-reception-card-top {
+    grid-column: 1;
+}

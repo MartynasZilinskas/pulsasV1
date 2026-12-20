@@ -171,24 +171,6 @@ async function open(t, mockHistory = () => connection([]), catalog = {}) {
                         : reception(variables.id),
                 };
                 break;
-            case "PacketHearingPayload":
-                data = {
-                    meshPacketById: { __typename: "MeshPacket", sharedPayload: { id: uuid(1001) } },
-                };
-                break;
-            case "PacketOtherHearings":
-                data = {
-                    meshPacketPayloadById: {
-                        __typename: "MeshPacketPayload",
-                        receptions: connection(
-                            [selectedId, otherHearing].map((id) => ({
-                                ...reception(id),
-                                packetId: uuid(1000),
-                            })),
-                        ),
-                    },
-                };
-                break;
             default:
                 throw new Error(`Unexpected operation ${operationName}`);
         }
@@ -222,7 +204,17 @@ async function open(t, mockHistory = () => connection([]), catalog = {}) {
     };
 }
 
+async function navigateReception(page, id) {
+    await page.evaluate(
+        (reception) =>
+            window.__TSR_ROUTER__.navigate({ search: (current) => ({ ...current, reception }) }),
+        id,
+    );
+}
+
 function url(path, search = {}) {
+    if ((path === "packets" || path === "map") && !search.reception)
+        search = { packetMode: "receptions", ...search };
     const params = new URLSearchParams(
         Object.entries(search).map(([key, value]) => [
             key,
@@ -231,6 +223,72 @@ function url(path, search = {}) {
     );
     return `${origin}/${path}?${params}`;
 }
+
+test("Map filters apply to history and live arrivals and follow the user to Packets", async (t) => {
+    const excluded = { ...reception(uuid(870)), region: { code: "VNO" } };
+    const matching = reception(uuid(871));
+    const { page, history, navigate, packetOperations, requestNames } = await open(
+        t,
+        ({ filter }) => connection(filter.regionCodes ? [matching] : [excluded, matching]),
+    );
+    const row = (id) => page.locator(`[data-reception-id="${id}"]`);
+    await page.goto(url("map"));
+    await row(excluded.id).waitFor();
+    assert.ok(!requestNames().includes("PacketFilterOptions"));
+    const toggle = page.getByRole("button", { name: "Show filters" });
+    const panel = page.locator("#map-active-panel");
+    const bounds = await panel.boundingBox();
+    await toggle.click();
+    const heading = panel.getByRole("heading", { name: "Packet filters" });
+    await heading.waitFor();
+    assert.deepEqual(await panel.boundingBox(), bounds);
+    assert.equal(await page.getByRole("dialog").count(), 0);
+    assert.ok(await page.getByRole("button", { name: "Hide filters", expanded: true }).isVisible());
+    await panel.getByRole("button", { name: "Region", exact: true }).click();
+    await panel.getByRole("checkbox", { name: "KUN" }).click();
+    await row(excluded.id).waitFor({ state: "detached" });
+    await row(matching.id).waitFor();
+    assert.deepEqual(history().at(-1).filter.regionCodes, ["KUN"]);
+    await page.keyboard.press("Escape");
+    await panel.getByRole("heading", { name: "Visible nodes", level: 2 }).waitFor();
+    assert.equal(await toggle.evaluate((button) => button === document.activeElement), true);
+    assert.match(await toggle.textContent(), /1/);
+    const operation = packetOperations().at(-1);
+    const hidden = { ...excluded, id: uuid(872) };
+    const visible = { ...matching, id: uuid(873) };
+    await page.evaluate((id) => {
+        window.excludedArrivalRendered = false;
+        const observer = new MutationObserver((changes) => {
+            for (const change of changes)
+                for (const node of change.addedNodes)
+                    if (node.dataset?.receptionId === id) window.excludedArrivalRendered = true;
+        });
+        observer.observe(document.querySelector("#incoming-packets-body"), {
+            subtree: true,
+            childList: true,
+        });
+    }, hidden.id);
+    for (const arrival of [hidden, visible])
+        operation.socket.send(
+            JSON.stringify({
+                type: "next",
+                id: operation.id,
+                payload: { data: { meshPacketReceptionProcessed: arrival } },
+            }),
+        );
+    await row(visible.id).waitFor();
+    assert.equal(await row(hidden.id).count(), 0);
+    assert.equal(await page.evaluate(() => window.excludedArrivalRendered), false);
+    await navigate("Packets");
+    await page.getByRole("button", { name: "Region", exact: true }).click();
+    assert.ok(await page.getByRole("checkbox", { name: "KUN" }).isChecked());
+    await navigate("Map");
+    await toggle.click();
+    await page.getByRole("button", { name: "Clear filters", exact: true }).click();
+    await row(hidden.id).waitFor();
+    await row(excluded.id).waitFor();
+    assert.ok(!new URL(page.url()).searchParams.has("regionCodes"));
+});
 
 test("plain packet search keeps its scope across Packets and Map", async (t) => {
     const alias = "ABCDE12345";
@@ -961,8 +1019,7 @@ test(
         await page.waitForURL((url) => url.searchParams.get("reception") === pages[0][1].id);
 
         const panel = page.getByRole("region", { name: "What's active", exact: true });
-        await panel.getByRole("button", { name: "Browse 2 hearings" }).click();
-        await panel.getByRole("button", { name: /Open hearing at.*DEEP002/ }).click();
+        await navigateReception(page, otherHearing);
         await panel.locator(`[data-overview-reception="${otherHearing}"]`).waitFor();
         assert.ok(details().includes(otherHearing));
         assert.equal(new URL(page.url()).searchParams.get("reception"), otherHearing);
@@ -1045,11 +1102,10 @@ test("rapid browser history ignores an old anchor response", async (t) => {
     const first = list.locator(`[data-reception-id="${selectedId}"][data-selected]`);
     await first.waitFor();
     await page.getByRole("button", { name: "Full overview" }).click();
-    await page.getByRole("button", { name: "Browse 1 hearings" }).click();
     const request = page.waitForRequest(
         (request) => request.postDataJSON()?.variables?.aroundReceptionId === otherHearing,
     );
-    await page.getByRole("button", { name: /Open hearing at/ }).click();
+    await navigateReception(page, otherHearing);
     await request;
     await page.goBack();
     await first.waitFor();
@@ -1253,8 +1309,8 @@ test(
         assert.equal(Date.parse(initial.arrivedTo), Date.parse(range.to));
         await page.getByRole("button", { name: "Full overview" }).click();
         await page.getByRole("button", { name: "Back to reception details" }).waitFor();
-        await page.getByRole("button", { name: "Browse 1 hearings" }).click();
-        await page.getByRole("button", { name: /Open hearing at/ }).click();
+        await navigateReception(page, otherHearing);
+        await page.getByRole("button", { name: "Full overview" }).click();
         await page.locator(`[data-overview-reception="${otherHearing}"]`).waitFor();
         await page.locator(`[data-reception-id="${otherHearing}"][data-selected]`).waitFor();
         assert.equal(search().get("reception"), otherHearing);
@@ -1422,7 +1478,7 @@ test("Map row selection survives local dismissal and Back restores it after an e
         .waitFor();
 });
 
-test("Map applies bounded URL criteria and retries its own continuation without filter catalogs or live reception", async (t) => {
+test("Map retries bounded history without loading filter catalogs until the panel opens", async (t) => {
     let attempts = 0;
     const rows = Array.from({ length: 32 }, (_, i) => reception(uuid(10 + i)));
     const { page, history, requestNames, packetOperations } = await open(t, ({ after }) => {
@@ -1468,6 +1524,15 @@ test("Map applies bounded URL criteria and retries its own continuation without 
         });
     assert.equal(requestNames().includes("PacketFilterOptions"), false);
     assert.equal(packetOperations().length, 0);
+    const filters = page.getByRole("button", { name: "Show filters" });
+    assert.match(await filters.textContent(), /4/);
+    await filters.click();
+    const panel = page.locator("#map-active-panel");
+    await panel.getByRole("button", { name: "Observer", exact: true }).click();
+    assert.ok(await panel.getByRole("checkbox", { name: "Kaunas observer" }).isChecked());
+    await panel.getByRole("button", { name: "Clear arrival time" }).click();
+    await page.waitForURL((url) => !url.searchParams.has("from") && !url.searchParams.has("to"));
+    assert.deepEqual(JSON.parse(new URL(page.url()).searchParams.get("observerIds")), [observerId]);
 });
 
 test("a transient continuation retry never requests already committed pages", async (t) => {

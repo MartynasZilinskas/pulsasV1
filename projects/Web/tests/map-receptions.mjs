@@ -14,6 +14,7 @@ export const mapReceptions = Array.from({ length: 64 }, (_, index) => {
     return {
         __typename: "MeshPacketReception",
         id: id(index),
+        sharedPayloadId: index >= 2 && index <= 4 ? id(2000) : null,
         arrivedAt: new Date(Date.UTC(2026, 10, 20, 14, 0, 0) - index * 1000).toISOString(),
         observer: { id: id(500 + index), name: `Observer ${index}`, publicKey: "ca00" },
         region: { code: "KUN" },
@@ -92,12 +93,29 @@ export function receptionConnection(nodes, endCursor = null) {
 }
 
 const hearings = mapReceptions.slice(2, 5);
-const hearingGroups = [
-    hearings,
-    ...mapReceptions
-        .filter((row) => row.packet.__typename === "MeshPacket" && !hearings.includes(row))
-        .map((row) => [row]),
-];
+const summary = {
+    firstReceptionId: hearings.at(-1).id,
+    firstArrivedAt: hearings.at(-1).arrivedAt,
+    lastArrivedAt: hearings[0].arrivedAt,
+    receptionCount: 3,
+    pathCount: 1,
+    possibleRepeatCount: 0,
+    unknownPathReceptionCount: 0,
+    regionCount: 1,
+    firstRegionCodes: ["KUN"],
+    observerCount: 3,
+    routeTypes: ["FLOOD"],
+};
+const parent = {
+    __typename: "MeshPacketGroup",
+    id: id(2000),
+    displayAlias: "G-000002",
+    payloadType: "TEXT",
+    payloadVersion: 0,
+    payload: hearings[0].packet.payload,
+    summary,
+    full: summary,
+};
 
 export function mapReceptionResponse(operationName, variables) {
     if (operationName === "PacketHistory") {
@@ -114,24 +132,45 @@ export function mapReceptionResponse(operationName, variables) {
         if (!reception) throw new Error(`Unexpected reception ${variables.id}`);
         return { meshPacketReceptionById: reception };
     }
-    if (operationName === "PacketHearingPayload") {
-        const index = hearingGroups.findIndex((group) =>
-            group.some(({ packet }) => packet.id === variables.id),
-        );
-        if (index < 0) throw new Error(`Unexpected packet ${variables.id}`);
+    if (operationName === "PacketGroupHistory")
+        return { meshPacketGroups: receptionConnection([parent]) };
+    if (operationName === "PacketGroup") return { meshPacketGroupById: parent };
+    if (operationName === "GroupMapAssessments") {
+        const find = (id) => hearings.find((row) => row.id === id);
         return {
-            meshPacketById: { __typename: "MeshPacket", sharedPayload: { id: id(2000 + index) } },
+            first: find(variables.id),
+            second: variables.pair ? find(variables.second) : undefined,
         };
     }
-    if (operationName === "PacketOtherHearings") {
-        const group = hearingGroups.find((_, index) => id(2000 + index) === variables.id);
-        if (!group || variables.after) throw new Error("Unexpected hearing continuation");
+    if (
+        ["GroupOverview", "GroupMapPage", "GroupReceptions", "GroupPaths"].includes(operationName)
+    ) {
+        const receptions = receptionConnection(
+            hearings.filter((row) => !variables.reception || variables.reception === row.id),
+        );
+        for (const edge of receptions.edges)
+            Object.assign(edge, {
+                pathKey: "abc",
+                matchesSelection: true,
+                matchesWire: edge.node.packet.id === hearings[0].packet.id,
+                possibleRepeat: false,
+            });
         return {
-            meshPacketPayloadById: {
-                __typename: "MeshPacketPayload",
-                receptions: receptionConnection(
-                    group.map((row) => ({ ...row, packetId: row.packet.id })),
-                ),
+            meshPacketGroupById: {
+                ...parent,
+                evidence: {
+                    receptions,
+                    paths: receptionConnection([
+                        {
+                            key: "abc",
+                            receptionCount: 3,
+                            possibleRepeatCount: 0,
+                            path: { kind: "FLOOD_HISTORY", prefixWidth: "ONE_BYTE", prefixes },
+                        },
+                    ]),
+                    regions: receptionConnection([]),
+                    observers: receptionConnection([]),
+                },
             },
         };
     }

@@ -8,8 +8,15 @@
 .packet-reception-table {
     min-inline-size: 39rem;
 }
-.packet-col-code {
-    inline-size: 5.75rem;
+.packet-col-code,
+[data-group-column="Code"],
+.packet-reception-code {
+    font: 625 0.75rem/1.2 var(--ks-mono);
+}
+.packet-col-code,
+[data-group-column="Code"] {
+    /* Include the cell divider and allow for fractional glyph widths. */
+    inline-size: calc(10ch + 2 * var(--packet-cell-padding, 0.625rem) + 1.5px);
 }
 .packet-col-type {
     inline-size: 7rem;
@@ -168,9 +175,10 @@
 
 .packet-reception-code {
     display: block;
+    max-inline-size: calc(10ch + 0.5px);
     overflow: hidden;
     color: var(--ks-accent);
-    font: 625 0.75rem/1.2 var(--ks-mono);
+    white-space: nowrap;
     text-overflow: ellipsis;
 }
 .packet-reception-table-action {

@@ -1,7 +1,16 @@
-import { useRouter } from "@tanstack/react-router";
+import { useNavigate, useRouter } from "@tanstack/react-router";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { PacketTableRow } from "../../components/packets/packet-table";
-import { useInvestigationSearch } from "../../receptions/investigation-search";
+import {
+    clearGroup,
+    packetMode,
+    useInvestigationSearch,
+} from "../../receptions/investigation-search";
+import { LoadingState, SectionError } from "../../components/ui/generic-states";
+import { GroupOverview } from "./group-overview";
+import { useReopenGroup } from "./use-group-evidence";
+import { useGroupHistory } from "./use-group-history";
+import { usePacketMode, usePacketPresentation } from "./use-packet-mode";
 import { receptionRow } from "../../receptions/packet-data";
 import { PacketOverview, ReceptionDetailStatus, useReceptionDetail } from "./packet-overview";
 import { PacketTrafficWorkspace } from "./packet-traffic-workspace";
@@ -22,8 +31,21 @@ export default function PacketsPage() {
             }),
         [history],
     );
-    const traffic = useAnchoredReceptions(usePacketTraffic(), search, historyNavigation);
-    const rows: TrafficList["rows"] = traffic.rows;
+    const navigate = useNavigate();
+    const mode = packetMode(search);
+    const groups = mode === "groups";
+    const base = usePacketTraffic(groups);
+    const traffic = useAnchoredReceptions(base, search, historyNavigation);
+    const grouped = useGroupHistory(search);
+    const reopenGroup = useReopenGroup(search.group);
+    const list = { ...traffic, ...(groups ? grouped.traffic : {}), mode };
+    const rows: TrafficList["rows"] = list.rows;
+    const presentation = usePacketPresentation(
+        list,
+        base.resetKey,
+        search.group ?? search.reception,
+        base,
+    );
     const listed = rows.find(
         (row): row is PacketTableRow => !("status" in row) && row.id === search.reception,
     );
@@ -31,48 +53,130 @@ export default function PacketsPage() {
     const lastKnownFacts = useRef<PacketTableRow>(null);
     const known =
         listed ?? (lastKnownFacts.current?.id === search.reception ? lastKnownFacts.current : null);
-    const detail = useReceptionDetail(search.reception, !known);
+    const detail = useReceptionDetail(search.reception, !known && !search.group);
     const resolved = useMemo(() => detail.data && receptionRow(detail.data), [detail.data]);
     const unresolvedStatus = detail.isFetching || detail.isPending ? "loading" : detail.status;
     const unresolvedDetails = useMemo(
         () => <ReceptionDetailStatus status={unresolvedStatus} retry={detail.refetch} />,
         [unresolvedStatus, detail.refetch],
     );
-    const row = known ?? resolved ?? undefined;
+    const row: PacketTableRow | undefined = search.group
+        ? grouped.selected
+        : (known ?? resolved ?? undefined);
+    // A legacy reception link can be switched to Groups before its lookup finishes.
+    // Resolve the parent once known instead of treating a valid reception as standalone.
     useEffect(() => {
-        if (row) lastKnownFacts.current = row;
+        if (groups && !search.group && row?.sharedPayloadId)
+            updateSearch((current) => ({ ...current, group: row.sharedPayloadId ?? undefined }), {
+                replace: true,
+            });
+    }, [groups, search.group, row, updateSearch]);
+    useEffect(() => {
+        if (row && !row.group) lastKnownFacts.current = row;
         else if (lastKnownFacts.current?.id !== search.reception) lastKnownFacts.current = null;
     }, [row, search.reception]);
+    const { setMode, modeCheck, remembered } = usePacketMode(row, grouped.detail);
+    const unresolvedGroup = grouped.detail.isPending ? (
+        <LoadingState label="Loading packet group" />
+    ) : (
+        <SectionError
+            title="Group unavailable"
+            description={
+                grouped.detail.isError
+                    ? "Couldn’t load the packet group."
+                    : "No group matches this selection."
+            }
+            onRetry={grouped.detail.refetch}
+        />
+    );
     return (
         <section className="packets-page" aria-label="Packets workspace">
             <h1 className="ks-visually-hidden">Packets</h1>
             <PacketTrafficWorkspace
-                traffic={traffic}
+                traffic={{
+                    ...list,
+                    ...presentation,
+                    setMode,
+                    modeCheck,
+                    retryRefresh: groups && grouped.refreshError ? grouped.retryRefresh : undefined,
+                }}
                 selection={{
-                    id: search.reception,
-                    row,
-                    unresolvedDetails,
-                    historyNavigation,
-                    onClear: () =>
-                        updateSearch((current) => ({ ...current, reception: undefined }), {
+                    id: search.group ?? search.reception,
+                    detailReception: search.inspect === "reception",
+                    onReopen: reopenGroup,
+                    onBackToGroup: () =>
+                        updateSearch((current) => ({ ...current, inspect: undefined }), {
                             replace: true,
                         }),
+                    row,
+                    unresolvedDetails: search.group ? unresolvedGroup : unresolvedDetails,
+                    historyNavigation,
+                    onClear: () =>
+                        updateSearch(
+                            (current) => ({
+                                ...current,
+                                ...clearGroup,
+                                packetMode: mode,
+                                reception: undefined,
+                            }),
+                            {
+                                replace: true,
+                            },
+                        ),
                     onChange: (next, replace) => {
-                        lastKnownFacts.current = next;
-                        const reception = next.id;
-                        updateSearch((current) => ({ ...current, reception, node: undefined }), {
-                            replace,
-                        });
+                        if (!next.group) lastKnownFacts.current = next;
+                        updateSearch(
+                            (current) => ({
+                                ...current,
+                                ...clearGroup,
+                                packetMode: mode,
+                                group: next.group?.id,
+                                reception: next.group ? undefined : next.id,
+                                node: undefined,
+                            }),
+                            {
+                                replace,
+                            },
+                        );
                     },
                 }}
-                renderOverview={(row, onHearing, fallback, onFallbackFocusLost) => (
-                    <PacketOverview
-                        id={row.id}
-                        onSelectReception={onHearing}
-                        fallback={fallback}
-                        onFallbackFocusLost={onFallbackFocusLost}
-                    />
-                )}
+                renderOverview={(row, onHearing, fallback, onFallbackFocusLost) =>
+                    row.group && !search.inspect ? (
+                        <GroupOverview
+                            row={row}
+                            refreshing={grouped.detail.isFetching}
+                            retryRefresh={grouped.refreshError ? grouped.retryRefresh : undefined}
+                            onReception={(reception, key) =>
+                                updateSearch((current) => ({
+                                    ...current,
+                                    reception,
+                                    path: key || undefined,
+                                    inspect: "reception",
+                                }))
+                            }
+                            onMap={() =>
+                                void navigate({
+                                    to: "/map",
+                                    state: true,
+                                    search,
+                                    resetScroll: false,
+                                })
+                            }
+                        />
+                    ) : row.group && !remembered.data ? (
+                        <ReceptionDetailStatus
+                            status={remembered.isPending ? "loading" : remembered.status}
+                            retry={remembered.refetch}
+                        />
+                    ) : (
+                        <PacketOverview
+                            id={row.group ? search.reception! : row.id}
+                            onSelectReception={onHearing}
+                            fallback={fallback}
+                            onFallbackFocusLost={onFallbackFocusLost}
+                        />
+                    )
+                }
             />
         </section>
     );

@@ -7,6 +7,7 @@ import { packetTypeAppearance } from "../../components/packets/packet-type-palet
 import type { HistogramSeries } from "../../components/ui/time-histogram";
 import {
     PacketReceptionHistogramDocument,
+    PacketGroupHistogramDocument,
     type MeshPacketReceptionFilterInput,
     type MeshPacketReceptionHistogramWindow,
     type PacketReceptionHistogramQuery,
@@ -43,18 +44,31 @@ const series: readonly HistogramSeries[] = [
 
 type Histogram = PacketReceptionHistogramQuery["meshPacketReceptionHistogram"];
 
-export function usePacketHistogram(filter: MeshPacketReceptionFilterInput) {
+export function usePacketHistogram(filter: MeshPacketReceptionFilterInput, groups = false) {
     const [preset, setPreset] = useState<PacketHistogramPreset>("ROLLING_DAY");
     const window = filter.arrivedFrom ? "HISTORICAL" : preset;
     const paused = useStore(liveActivityStore, (state) => state.activityPaused);
     const client = useQueryClient();
     const queryKey = useMemo(
-        () => ["packet-reception-histogram", window, filter] as const,
-        [window, filter],
+        () =>
+            [
+                groups ? "packet-group-histogram" : "packet-reception-histogram",
+                window,
+                filter,
+            ] as const,
+        [window, filter, groups],
     );
     const query = useQuery({
         queryKey,
         queryFn: async ({ signal }): Promise<Histogram> => {
+            if (groups)
+                return (
+                    await packetGraphQL().request({
+                        document: PacketGroupHistogramDocument,
+                        variables: { window, filter },
+                        signal,
+                    })
+                ).meshPacketGroupHistogram;
             const previous = client.getQueryData<Histogram>(queryKey);
             const refreshCursor = previous?.nextRefreshCursor ?? null;
             if (previous && refreshCursor && liveActivityStore.getState().activityPaused)
@@ -126,7 +140,7 @@ export function usePacketHistogram(filter: MeshPacketReceptionFilterInput) {
     );
     const sampledAt = query.data?.sampledAt ?? undefined;
     const live = useStore(liveReceptions, (state) =>
-        window !== "HISTORICAL" && !paused && sampledAt ? state.receptions : null,
+        !groups && window !== "HISTORICAL" && !paused && sampledAt ? state.receptions : null,
     );
     const buckets = useMemo(() => {
         const open = storedBuckets.at(-1);

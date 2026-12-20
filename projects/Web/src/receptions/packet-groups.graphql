@@ -1,0 +1,376 @@
+fragment GroupCounts on MeshPacketGroupSummary {
+    firstArrivedAt
+    lastArrivedAt
+    firstReceptionId
+    receptionCount
+    pathCount
+    possibleRepeatCount
+    unknownPathReceptionCount
+    observerCount
+    regionCount
+    firstRegionCodes
+    routeTypes
+}
+
+fragment GroupFields on MeshPacketGroup {
+    id
+    displayAlias
+    scopeName
+    unresolvedScopeCode
+    payloadType
+    payloadVersion
+    payload {
+        ...PacketSummaryFields
+    }
+    summary {
+        ...GroupCounts
+    }
+    full: summary(scope: FULL) {
+        ...GroupCounts
+    }
+}
+
+fragment GroupPage on PageInfo {
+    hasNextPage
+    endCursor
+}
+
+query PacketGroupHistory(
+    $first: Int = 32
+    $last: Int
+    $after: Cursor
+    $before: Cursor
+    $aroundReceptionId: ID
+    $filter: MeshPacketReceptionFilterInput!
+    $search: MeshPacketSearchInput
+) {
+    meshPacketGroups(
+        first: $first
+        last: $last
+        after: $after
+        before: $before
+        aroundReceptionId: $aroundReceptionId
+        filter: $filter
+        search: $search
+    ) {
+        edges {
+            node {
+                __typename
+                ... on MeshPacketReception {
+                    ...LiveReception
+                }
+                ... on MeshPacketGroup {
+                    ...GroupFields
+                }
+            }
+        }
+        pageInfo {
+            ...GroupPage
+            hasPreviousPage
+            startCursor
+        }
+    }
+}
+
+query PacketGroupsByIds(
+    $ids: [ID!]!
+    $filter: MeshPacketReceptionFilterInput!
+    $search: MeshPacketSearchInput
+) {
+    meshPacketGroupsByIds(ids: $ids, filter: $filter, search: $search) {
+        ...GroupFields
+    }
+}
+
+query PacketGroup(
+    $id: ID!
+    $filter: MeshPacketReceptionFilterInput
+    $search: MeshPacketSearchInput
+) {
+    meshPacketGroupById(id: $id, filter: $filter, search: $search) {
+        __typename
+        ... on MeshPacketGroup {
+            ...GroupFields
+        }
+    }
+}
+
+fragment PathPage on MeshPacketGroupPathConnection {
+    edges {
+        node {
+            key
+            receptionCount
+            possibleRepeatCount
+            path {
+                kind
+                prefixWidth
+                prefixes
+                progressLength
+            }
+        }
+    }
+    pageInfo {
+        ...GroupPage
+    }
+}
+
+fragment RegionPage on MeshPacketGroupRegionConnection {
+    edges {
+        firstArrivedAt
+        firstReceptionId
+        receptionCount
+        node {
+            code
+        }
+    }
+    pageInfo {
+        ...GroupPage
+    }
+}
+
+fragment ObserverPage on MeshPacketGroupObserverConnection {
+    edges {
+        receptionCount
+        possibleRepeatCount
+        node {
+            id
+            name
+            publicKey
+        }
+    }
+    pageInfo {
+        ...GroupPage
+    }
+}
+
+query GroupOverview(
+    $id: ID!
+    $filter: MeshPacketReceptionFilterInput!
+    $search: MeshPacketSearchInput
+    $scope: MeshPacketEvidenceScope!
+) {
+    meshPacketGroupById(id: $id, filter: $filter, search: $search) {
+        __typename
+        ... on MeshPacketGroup {
+            ...GroupFields
+            evidence(scope: $scope) {
+                paths(first: 20) {
+                    ...PathPage
+                }
+                regions(first: 20) {
+                    ...RegionPage
+                }
+                observers(first: 20) {
+                    ...ObserverPage
+                }
+            }
+        }
+    }
+}
+
+query GroupPaths(
+    $id: ID!
+    $filter: MeshPacketReceptionFilterInput!
+    $search: MeshPacketSearchInput
+    $scope: MeshPacketEvidenceScope!
+    $after: Cursor
+    $key: ID
+) {
+    meshPacketGroupById(id: $id, filter: $filter, search: $search) {
+        __typename
+        ... on MeshPacketGroup {
+            evidence(scope: $scope) {
+                paths(first: 20, after: $after, key: $key) {
+                    ...PathPage
+                }
+            }
+        }
+    }
+}
+
+query GroupReceptions(
+    $id: ID!
+    $filter: MeshPacketReceptionFilterInput!
+    $search: MeshPacketSearchInput
+    $scope: MeshPacketEvidenceScope!
+    $after: Cursor
+    $path: ID
+    $reception: ID
+) {
+    meshPacketGroupById(id: $id, filter: $filter, search: $search) {
+        __typename
+        ... on MeshPacketGroup {
+            evidence(scope: $scope) {
+                receptions(first: 20, after: $after, pathKey: $path, receptionId: $reception) {
+                    edges {
+                        pathKey
+                        matchesSelection
+                        matchesWire
+                        possibleRepeat
+                        observerPathReceptionCount
+                        node {
+                            id
+                            arrivedAt
+                            rssi
+                            snr
+                            observer {
+                                name
+                                publicKey
+                            }
+                            region {
+                                code
+                            }
+                            packet {
+                                ... on MeshPacket {
+                                    displayAlias
+                                    shortHash
+                                }
+                            }
+                        }
+                    }
+                    pageInfo {
+                        ...GroupPage
+                    }
+                }
+            }
+        }
+    }
+}
+
+query GroupRegions(
+    $id: ID!
+    $filter: MeshPacketReceptionFilterInput!
+    $search: MeshPacketSearchInput
+    $scope: MeshPacketEvidenceScope!
+    $after: Cursor
+) {
+    meshPacketGroupById(id: $id, filter: $filter, search: $search) {
+        __typename
+        ... on MeshPacketGroup {
+            evidence(scope: $scope) {
+                regions(first: 20, after: $after) {
+                    ...RegionPage
+                }
+            }
+        }
+    }
+}
+
+query GroupObservers(
+    $id: ID!
+    $filter: MeshPacketReceptionFilterInput!
+    $search: MeshPacketSearchInput
+    $scope: MeshPacketEvidenceScope!
+    $after: Cursor
+) {
+    meshPacketGroupById(id: $id, filter: $filter, search: $search) {
+        __typename
+        ... on MeshPacketGroup {
+            evidence(scope: $scope) {
+                observers(first: 20, after: $after) {
+                    ...ObserverPage
+                }
+            }
+        }
+    }
+}
+
+query GroupMapPage(
+    $id: ID!
+    $filter: MeshPacketReceptionFilterInput!
+    $search: MeshPacketSearchInput
+    $scope: MeshPacketEvidenceScope!
+    $after: Cursor
+    $path: ID
+) {
+    meshPacketGroupById(id: $id, filter: $filter, search: $search) {
+        __typename
+        ... on MeshPacketGroup {
+            evidence(scope: $scope) {
+                receptions(first: 20, after: $after, pathKey: $path) {
+                    edges {
+                        pathKey
+                        node {
+                            id
+                            arrivedAt
+                            observer {
+                                name
+                                publicKey
+                            }
+                            packet {
+                                ... on MeshPacket {
+                                    routeType
+                                    pathHops {
+                                        prefix
+                                    }
+                                    payload {
+                                        __typename
+                                        ... on AdvertPayload {
+                                            publicKey
+                                            signatureStatus
+                                        }
+                                        ... on AnonymousRequestPayload {
+                                            publicKey
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    pageInfo {
+                        ...GroupPage
+                    }
+                }
+            }
+        }
+    }
+}
+
+fragment MapAssessment on MeshPacketReceptionByIdResult {
+    __typename
+    ... on MeshPacketReception {
+        id
+        pathAssessment {
+            pathKind
+            status
+            hops {
+                position
+                prefix
+                outcome
+                selectedCandidate {
+                    nodeId
+                }
+            }
+        }
+    }
+}
+
+query GroupMapAssessments($id: ID!, $second: ID!, $pair: Boolean!) {
+    first: meshPacketReceptionById(id: $id) {
+        ...MapAssessment
+    }
+    second: meshPacketReceptionById(id: $second) @include(if: $pair) {
+        ...MapAssessment
+    }
+}
+
+query PacketGroupHistogram(
+    $window: MeshPacketReceptionHistogramWindow!
+    $filter: MeshPacketReceptionFilterInput!
+) {
+    meshPacketGroupHistogram(window: $window, filter: $filter) {
+        from
+        to
+        sampledAt
+        isSnapshot
+        nextRefreshCursor
+        buckets {
+            from
+            to
+            packetTypes {
+                packetType
+                count
+            }
+        }
+    }
+}
