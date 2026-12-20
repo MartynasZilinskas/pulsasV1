@@ -19,7 +19,6 @@ Directory.Build.props
 Directory.Packages.props
 mise.toml
 .config/dotnet-tools.json
-.github/workflows/check.yml
 README.md
 projects/
   AppHost/             # Aspire local startup and resource wiring
@@ -60,7 +59,7 @@ Use the starter stack for the first inventory list. Add the optional packages wh
 | Local development | Aspire to start the API, Web app, and PostgreSQL. Use Podman as the container engine. | Add a synthetic traffic generator to exercise ingestion without real inputs. |
 | Background and live work | Leave out of the first list feature. | Use MQTTnet and Mosquitto for MQTT ingestion, Npgmq and PGMQ for a durable PostgreSQL queue, and `graphql-ws` for GraphQL subscriptions. Choose each for its own requirement. |
 | Tests | xUnit for .NET tests, Node's test runner for frontend logic, and Playwright for the browser smoke test | Storybook and Vitest for component tests. Use Playwright for screenshots when visual regressions matter. |
-| Build and checks | mise for tool versions and tasks, GitHub Actions for CI, CSharpier for C#, and Oxlint and Oxfmt for Web | |
+| Build and checks | mise for tool versions and tasks, CSharpier for C#, and Oxlint and Oxfmt for Web | |
 | Service monitoring | ASP.NET Core health checks and structured logs | OpenTelemetry with OTLP export when you have a telemetry destination. |
 
 Choose supported versions for the target environment. Align the .NET SDK in `global.json` with `mise.toml`. Put NuGet versions in `Directory.Packages.props` and pin local .NET tools in `.config/dotnet-tools.json`. Enable nullable checks in `Directory.Build.props` and strict TypeScript in `tsconfig.json`. Commit `package-lock.json` and use `npm ci` in CI. If the target repository already uses another package manager, keep its lockfile and locked install command instead.

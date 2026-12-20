@@ -105,7 +105,7 @@ other migration and region-edit precautions.
 
 ## Check changes
 
-After approving and completing dependency setup, use the same gates as CI:
+After approving and completing dependency setup, run these checks locally:
 
 ```sh
 dotnet tool restore
