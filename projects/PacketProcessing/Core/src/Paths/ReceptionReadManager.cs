@@ -233,7 +233,7 @@ public class ReceptionReadManager(IDbContextFactory<TrackingDbContext> dbFactory
             .SingleOrDefaultAsync(cancellationToken);
     }
 
-    private static IQueryable<MeshPacketReception> ApplyFilter(
+    internal static IQueryable<MeshPacketReception> ApplyFilter(
         IQueryable<MeshPacketReception> rows,
         ReceptionFilter filter
     ) =>
@@ -253,14 +253,24 @@ public class ReceptionReadManager(IDbContextFactory<TrackingDbContext> dbFactory
     )
     {
         var term = search.Term;
+        var prefixed = term.StartsWith("G-", StringComparison.OrdinalIgnoreCase);
+        var code = prefixed ? term[2..] : term;
         var alias =
-            term.Length <= PacketSearchValues.EncodedDigestLength
-            && term.All(c =>
+            code.Length <= PacketSearchValues.EncodedDigestLength
+            && code.All(c =>
                 char.IsAsciiLetterOrDigit(c)
                 && PacketSearchValues.AliasAlphabet.Contains(char.ToUpperInvariant(c))
             )
-                ? term.ToUpperInvariant()
+                ? code.ToUpperInvariant()
                 : null;
+        var groupAlias = alias is { Length: >= PacketSearchValues.MinimumGroupAliasLength }
+            ? "G-" + alias
+            : null;
+        if (prefixed)
+        {
+            alias = null;
+        }
+
         var legacy =
             term.Length is >= 8 and <= 43
             && term.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_')
@@ -275,7 +285,7 @@ public class ReceptionReadManager(IDbContextFactory<TrackingDbContext> dbFactory
             ? alias
             : null;
         var literal = HearingsOf(rows, LiteralPacketIds(db, term, alias, key is null ? hex : null));
-        if (exactAlias is null && legacy is null && key is null)
+        if (exactAlias is null && legacy is null && key is null && groupAlias is null)
         {
             return literal;
         }
@@ -286,9 +296,21 @@ public class ReceptionReadManager(IDbContextFactory<TrackingDbContext> dbFactory
                 .MeshPackets.Where(packet =>
                     (exactAlias != null && packet.DisplayAlias == exactAlias)
                     || (legacy != null && packet.ShortHash == legacy)
+                    || (
+                        !prefixed && groupAlias != null && packet.Content.DisplayAlias == groupAlias
+                    )
                 )
                 .Select(packet => packet.Id);
         var exact = HearingsOf(rows, exactIds);
+        if (prefixed && groupAlias != null)
+        {
+            // An explicit issued code takes priority, but an absent code must not
+            // hide an existing legacy hash, verified name or visible message.
+            var group = rows.Where(row => row.Packet!.Content.DisplayAlias == groupAlias);
+            return group
+                .Concat(exact.Where(_ => !group.Any()))
+                .Concat(literal.Where(_ => !group.Any() && !exact.Any()));
+        }
         // Check the whole filtered scope, not the current page or anchor.
         return exact.Concat(literal.Where(_ => !exact.Any()));
     }

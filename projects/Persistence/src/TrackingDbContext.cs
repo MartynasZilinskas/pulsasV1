@@ -157,6 +157,11 @@ public class TrackingDbContext(DbContextOptions<TrackingDbContext> options) : Db
             );
         });
         content.HasKey(x => x.Id);
+        content.Property(x => x.DisplayAlias).HasMaxLength(54).UseCollation("C");
+        content
+            .HasIndex(x => x.DisplayAlias)
+            .IsUnique()
+            .HasDatabaseName("ux_packet_contents_display_alias");
         content.Property<uint>("Version").IsRowVersion();
         content.Property(x => x.Id).ValueGeneratedNever();
         content.Property(x => x.Type).HasConversion<short>().HasColumnType("smallint");

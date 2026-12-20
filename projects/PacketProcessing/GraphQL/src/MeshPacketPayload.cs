@@ -11,6 +11,8 @@ public class MeshPacketPayload(PayloadRow row) : IMeshPacketPayloadByIdResult
 
     [GraphQLType(typeof(NonNullType<IdType>))]
     public Guid Id => row.Id;
+    public string DisplayAlias =>
+        row.DisplayAlias ?? throw new InvalidOperationException("Group code was not issued.");
     public LegacyPacketType PayloadType => (LegacyPacketType)row.Type;
     public int PayloadVersion => row.PayloadVersion;
     public long PacketCount => row.PacketCount;

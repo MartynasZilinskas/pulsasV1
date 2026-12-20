@@ -148,10 +148,15 @@ public partial class PathAssessmentIntegrationTests
         var secondKey = Hearing(Frame(5, WithKey(5, "00abcd")), 6, 6);
         var twoBytes = Hearing(Frame(6, WithKey(6, "00abef")), 7, 7);
         var oneByte = Hearing(Frame(7, WithKey(7, "00feff")), 8, 8);
-        var literal = Hearing(Frame(8, WithKey(8, "ff00abcd", name: "node 00abcd")), 9, 9);
+        var literal = Hearing(
+            Frame(8, WithKey(8, "ff00abcd", name: "node 00abcd g-12345678")),
+            9,
+            9
+        );
         Hearing(Frame(9, WithKey(9, "ff00abcd")), 10, 10);
         Hearing(Frame(10, WithKey(10, "00abcd", verified: false)), 11, 11);
         await seed.SaveChangesAsync(token);
+        Assert.Equal([literal.Id], await Find("G-12345678"));
         foreach (var term in new[] { "00abcd", "00ABCD" })
         {
             Assert.Equal([literal.Id, secondKey.Id, again.Id, one.Id], await Find(term, from: 5));

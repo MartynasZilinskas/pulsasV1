@@ -45,7 +45,7 @@ public partial class PathAssessmentIntegrationTests
         const string groups = """
             query ($after: Cursor) {
               meshPacketPayloads(first: 1, after: $after) {
-                edges { cursor node { id payloadType firstArrivedAt lastArrivedAt packetCount receptionCount
+                edges { cursor node { id displayAlias payloadType firstArrivedAt lastArrivedAt packetCount receptionCount
                   firstPacket { id }
                   decodedPayload { __typename ... on DecodedAdvertPayload { publicKey } ... on DecodedGroupTextPayload { channelHash } }
                 } }
@@ -67,6 +67,8 @@ public partial class PathAssessmentIntegrationTests
             (await ReadAsync(groups, new { after = headCursor })).GetProperty("meshPacketPayloads")
         );
         var groupId = before.GetProperty("id").GetGuid();
+        var code = before.GetProperty("displayAlias").GetString();
+        Assert.Matches("^G-[0-9A-HJKMNP-TV-Z]{8}$", code);
         Assert.Equal(1, before.GetProperty("receptionCount").GetInt64());
 
         var second = await ReceiveAndProcessAsync(
@@ -93,6 +95,7 @@ public partial class PathAssessmentIntegrationTests
             (await ReadAsync(groups, new { after = headCursor })).GetProperty("meshPacketPayloads")
         );
         Assert.Equal(groupId, updated.GetProperty("id").GetGuid());
+        Assert.Equal(code, updated.GetProperty("displayAlias").GetString());
         Assert.Equal(
             before.GetProperty("firstArrivedAt").GetString(),
             updated.GetProperty("firstArrivedAt").GetString()
@@ -122,7 +125,7 @@ public partial class PathAssessmentIntegrationTests
                     edges { cursor node { __typename id receptionCount pathHops { prefix } } }
                   }
                   receptions(first: 1, after: $reception) {
-                    edges { cursor node { __typename id packetId arrivedAt heardAt observer { id } region { code } } }
+                    edges { cursor node { __typename id packetId sharedPayloadId arrivedAt heardAt observer { id } region { code } } }
                   }
                 }
               }
@@ -133,6 +136,7 @@ public partial class PathAssessmentIntegrationTests
         );
         var v = group.GetProperty("packets").GetProperty("edges")[0];
         var r = group.GetProperty("receptions").GetProperty("edges")[0];
+        Assert.Equal(groupId, r.GetProperty("node").GetProperty("sharedPayloadId").GetGuid());
         var continued = (
             await ReadAsync(
                 details,

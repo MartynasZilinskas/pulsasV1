@@ -7,6 +7,7 @@ public static class PacketSearchValues
 {
     public const string AliasAlphabet = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
     public const int MinimumAliasLength = 10;
+    public const int MinimumGroupAliasLength = 8;
     public const int EncodedDigestLength = 52;
 
     public static string FoldName(string name)

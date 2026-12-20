@@ -1068,6 +1068,22 @@ public partial class PathAssessmentIntegrationTests
         var after = await ReadReceptionGraphQLAsync(client, earlierId, token);
         Assert.Equal(firstDetail.GetRawText(), after.GetRawText());
 
+        // The two conflicting snapshots remain attached to their own receptions on one path.
+        var groups = new MeshPacketGroupReadManager(database);
+        var selection = new IReceptionBrowserManager.ReceptionFilter([], [], [], null, null);
+        var grouped = Assert.Single(
+            (
+                await groups.ReadHistoryAsync(new(selection, 1, AroundReceptionId: laterId), token)
+            ).Rows
+        );
+        Assert.Equal(1, grouped.Matching!.PathCount);
+        var evidence = await groups.ReadReceptionsAsync(
+            new(grouped.Position.Id, selection, false, 3, null, null),
+            token
+        );
+        Assert.Equal(new[] { earlierId, laterId }, evidence.Select(item => item.Reception.Id));
+        Assert.Equal(evidence[0].PathKey, evidence[1].PathKey);
+
         var unsupportedId = await ReceiveAndProcessAsync(
             database,
             finalObserver,

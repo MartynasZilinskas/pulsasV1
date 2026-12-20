@@ -91,6 +91,10 @@ public static class GatewayApplication
             builder.Services.TryAddSingleton<IClock>(SystemClock.Instance);
             builder.Services.TryAddSingleton<IMeshTrafficReadManager, MeshTrafficReadManager>();
             builder.Services.TryAddSingleton<
+                IMeshPacketGroupReadManager,
+                MeshPacketGroupReadManager
+            >();
+            builder.Services.TryAddSingleton<
                 IMeshPacketPayloadReadManager,
                 MeshPacketPayloadReadManager
             >();

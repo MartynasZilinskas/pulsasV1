@@ -41,7 +41,8 @@ public interface IMeshPacketPayloadReadManager
         long ReceptionCount,
         Instant FirstArrivedAt,
         Instant LastArrivedAt,
-        PacketRow FirstPacket
+        PacketRow FirstPacket,
+        string? DisplayAlias = null
     );
 
     public record PacketPage(Guid PayloadId, int Limit, Guid? After);

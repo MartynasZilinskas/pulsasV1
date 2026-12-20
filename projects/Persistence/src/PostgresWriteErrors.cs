@@ -5,6 +5,9 @@ namespace Pulsas.Persistence;
 
 public static class PostgresWriteErrors
 {
+    public static bool GroupAliasConflict(DbUpdateException exception) =>
+        PublicUniqueViolation(exception) is ("packet_contents", "ux_packet_contents_display_alias");
+
     public static (string Table, string Constraint)? PublicUniqueViolation(
         DbUpdateException exception
     ) => PublicUniqueViolation(exception.InnerException);

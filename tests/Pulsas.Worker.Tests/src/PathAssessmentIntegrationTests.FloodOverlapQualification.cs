@@ -125,6 +125,7 @@ public partial class PathAssessmentIntegrationTests
             {
                 Id = Guid.CreateVersion7(),
                 Type = PacketType.RawCustom,
+                DisplayAlias = $"G-{day:D8}",
                 Payload = payload,
                 PayloadHash = SHA256.HashData(payload),
             };
@@ -153,6 +154,7 @@ public partial class PathAssessmentIntegrationTests
                         ShortHash = Base64Url.EncodeToString(hash),
                         PayloadHash = content.PayloadHash,
                         PathPrefixWidth = 2,
+                        PathPrefixes = [Convert.ToHexStringLower(frame.Path.AsSpan())],
                         RawPacket = raw,
                     }
                 );

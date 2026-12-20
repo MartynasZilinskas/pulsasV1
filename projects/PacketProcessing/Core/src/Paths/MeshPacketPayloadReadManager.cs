@@ -124,7 +124,8 @@ public class MeshPacketPayloadReadManager(IDbContextFactory<TrackingDbContext> d
                     packet.TransportCodes,
                     packet.Scope != null ? packet.Scope.Name : null,
                     packet.DisplayAlias
-                )
+                ),
+                content.DisplayAlias
             );
         return [.. await query.ToArrayAsync(cancellationToken)];
     }

@@ -9,6 +9,14 @@ namespace Pulsas.PacketProcessing.GraphQL;
 
 public partial class ReceptionQuery
 {
+    private delegate Task<ImmutableArray<HistogramCount>> HistogramRead(
+        ReceptionFilter filter,
+        Instant from,
+        Instant to,
+        long seconds,
+        CancellationToken cancellationToken
+    );
+
     private static readonly int[] HistogramIntervals =
     [
         900,
@@ -43,7 +51,7 @@ public partial class ReceptionQuery
                 packetsWindow,
                 refreshCursor,
                 now,
-                reads,
+                reads.ReadHistogramAsync,
                 cursors,
                 cancellationToken
             );
@@ -118,13 +126,31 @@ public partial class ReceptionQuery
         );
     }
 
+    [Cost(MeshPacketPayload.ReadCost)]
+    public Task<MeshPacketReceptionHistogram> GetMeshPacketGroupHistogramAsync(
+        MeshPacketReceptionHistogramWindow window,
+        MeshPacketReceptionFilterInput? filter,
+        [Service] IMeshPacketGroupReadManager reads,
+        [Service] IClock clock,
+        CancellationToken cancellationToken
+    ) =>
+        ReadPacketsHistogramAsync(
+            ReceptionBrowserFilter.FromInput(filter),
+            window,
+            null,
+            clock.GetCurrentInstant(),
+            reads.ReadHistogramAsync,
+            null,
+            cancellationToken
+        );
+
     private static async Task<MeshPacketReceptionHistogram> ReadPacketsHistogramAsync(
         ReceptionBrowserFilter filter,
         MeshPacketReceptionHistogramWindow window,
         string? refreshCursor,
         Instant now,
-        IReceptionBrowserManager reads,
-        ReceptionBrowserCursor cursors,
+        HistogramRead read,
+        ReceptionBrowserCursor? cursors,
         CancellationToken cancellationToken
     )
     {
@@ -154,13 +180,7 @@ public partial class ReceptionQuery
                     seconds *= 2;
                 }
             }
-            var history = await reads.ReadHistogramAsync(
-                normalized,
-                lower,
-                upper,
-                seconds,
-                cancellationToken
-            );
+            var history = await read(normalized, lower, upper, seconds, cancellationToken);
             return new(
                 lower,
                 upper,
@@ -194,7 +214,7 @@ public partial class ReceptionQuery
         var scope = Fingerprint($"{window}:{intervalSeconds}:{filter.EncodeScope()}");
         var queryFrom = from;
         var isSnapshot = true;
-        if (refreshCursor is not null)
+        if (refreshCursor is not null && cursors is not null)
         {
             var previousOpen = Parse(cursors.Decode(refreshCursor, collection, scope).Time) + width;
             if (previousOpen >= from && previousOpen <= open)
@@ -206,15 +226,9 @@ public partial class ReceptionQuery
 
         var rows =
             queryFrom < now
-                ? await reads.ReadHistogramAsync(
-                    normalized,
-                    queryFrom,
-                    now,
-                    intervalSeconds,
-                    cancellationToken
-                )
+                ? await read(normalized, queryFrom, now, intervalSeconds, cancellationToken)
                 : [];
-        var next = cursors.Encode(new(collection, scope, Guid.Empty, Time: Format(open - width)));
+        var next = cursors?.Encode(new(collection, scope, Guid.Empty, Time: Format(open - width)));
         return new(
             from,
             to,

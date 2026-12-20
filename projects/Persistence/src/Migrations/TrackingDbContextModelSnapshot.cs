@@ -408,6 +408,8 @@ namespace Pulsas.Persistence.Migrations
                     .HasColumnType("character varying(43)")
                     .UseCollation("C");
 
+                b.Property<short?>("TraceProgressLength").HasColumnType("smallint");
+
                 b.Property<byte[]>("TransportCodes").HasColumnType("bytea");
 
                 b.Property<short>("Type").HasColumnType("smallint");
@@ -496,6 +498,11 @@ namespace Pulsas.Persistence.Migrations
 
                 b.Property<Guid?>("ChatMessageId").HasColumnType("uuid");
 
+                b.Property<string>("DisplayAlias")
+                    .HasMaxLength(54)
+                    .HasColumnType("character varying(54)")
+                    .UseCollation("C");
+
                 b.Property<string>("GroupTextNoMatchRevision").HasColumnType("text");
 
                 b.Property<byte[]>("Payload").IsRequired().HasColumnType("bytea");
@@ -546,6 +553,10 @@ namespace Pulsas.Persistence.Migrations
                 b.HasKey("Id");
 
                 b.HasIndex("ChatMessageId").IsUnique();
+
+                b.HasIndex("DisplayAlias")
+                    .IsUnique()
+                    .HasDatabaseName("ux_packet_contents_display_alias");
 
                 b.HasIndex("VerifiedAdvertKey").HasFilter("\"VerifiedAdvertKey\" IS NOT NULL");
 

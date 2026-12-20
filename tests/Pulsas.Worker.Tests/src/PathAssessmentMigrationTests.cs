@@ -121,6 +121,8 @@ public class PathAssessmentMigrationTests
         var before = await RowsAsync(db, token);
         await db.Database.MigrateAsync(token);
         Assert.Equal(before, await RowsAsync(db, token));
+        Assert.False(await db.PacketContents.AnyAsync(c => c.DisplayAlias != null, token));
+        Assert.False(await db.MeshPackets.AnyAsync(p => p.TraceProgressLength != null, token));
 
         var links = await db
             .PacketContents.AsNoTracking()
@@ -161,9 +163,11 @@ public class PathAssessmentMigrationTests
                     'brokers',(SELECT jsonb_agg(to_jsonb(r) ORDER BY r."Id") FROM brokers r),
                     'regions',(SELECT jsonb_agg(to_jsonb(r) ORDER BY r."Id") FROM regions r),
                     'contents',(SELECT jsonb_agg(to_jsonb(r) - ARRAY[
+                        'DisplayAlias','VerifiedAdvertKey','VerifiedAdvertName',
                         'AdvertRejection','ChatMessageId','GroupTextNoMatchRevision','PayloadFacts',
                         'SignatureCheckedAt','SignatureFailureReason','SignatureStatus'] ORDER BY r."Id") FROM packet_contents r),
                     'packets',(SELECT jsonb_agg(to_jsonb(r) - ARRAY[
+                        'DisplayAlias','TraceProgressLength',
                         'ChatMessageId','DecodedPayload','DecoderRevision','PathPrefixes',
                         'SignatureCheckedAt','SignatureFailureReason','SignatureStatus'] ORDER BY r."Id") FROM packets r),
                     'hops',(SELECT jsonb_agg(to_jsonb(r) ORDER BY r."Id") FROM path_segments r),

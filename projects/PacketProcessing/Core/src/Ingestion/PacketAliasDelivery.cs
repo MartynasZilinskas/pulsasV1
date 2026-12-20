@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Storage;
 using Npgsql;
@@ -10,6 +11,39 @@ namespace Pulsas.PacketProcessing.Core.Ingestion;
 public static class PacketAliasDelivery
 {
     private const string Savepoint = "packet_alias";
+
+    // The unique index arbitrates concurrent inserts. Delivery retries the capture
+    // against the committed winner, without ever updating an issued group code.
+    internal static async Task<string> NewGroupAliasAsync(
+        TrackingDbContext database,
+        byte type,
+        byte version,
+        byte[] payloadHash,
+        CancellationToken cancellationToken
+    )
+    {
+        byte[] identity = [type, version, .. payloadHash];
+        var digest = SHA256.HashData(identity);
+        var encoded = Encode(digest);
+        for (
+            var length = PacketSearchValues.MinimumGroupAliasLength;
+            length <= encoded.Length;
+            length++
+        )
+        {
+            var candidate = "G-" + encoded[..length];
+            if (
+                !await database.PacketContents.AnyAsync(
+                    row => row.DisplayAlias == candidate,
+                    cancellationToken
+                )
+            )
+            {
+                return candidate;
+            }
+        }
+        throw new InvalidOperationException("No unique group alias available.");
+    }
 
     public static async Task<bool> TryIssueAsync(
         TrackingDbContext database,

@@ -61,7 +61,7 @@ public partial class PathAssessmentIntegrationTests
         const string operation = """
             subscription ($filter: MeshPacketReceptionFilterInput) {
               meshPacketReceptionProcessed(filter: $filter) {
-                id packet { ... on MeshPacket { id payload { type } } }
+                id sharedPayloadId packet { ... on MeshPacket { id payload { type } } }
                 pathAssessment { status }
               }
             }
@@ -140,6 +140,18 @@ public partial class PathAssessmentIntegrationTests
             "meshPacketReceptionProcessed"
         );
         Assert.Equal(another, update.GetProperty("id").GetGuid());
+        var sharedPayloadId = one.GetProperty("sharedPayloadId").GetGuid();
+        Assert.Equal(sharedPayloadId, update.GetProperty("sharedPayloadId").GetGuid());
+        await using (var history = database.CreateDbContext())
+        {
+            Assert.Equal(
+                sharedPayloadId,
+                await history
+                    .MeshPacketReceptions.Where(r => r.Id == receptionId)
+                    .Select(r => r.Packet!.ContentId)
+                    .SingleAsync(token)
+            );
+        }
         Assert.Equal(
             one.GetProperty("packet").GetProperty("id").GetGuid(),
             update.GetProperty("packet").GetProperty("id").GetGuid()
@@ -173,6 +185,7 @@ public partial class PathAssessmentIntegrationTests
             "meshPacketReceptionProcessed"
         );
         Assert.Equal(noHandoff, undecoded.GetProperty("id").GetGuid());
+        Assert.Equal(JsonValueKind.Null, undecoded.GetProperty("sharedPayloadId").ValueKind);
         Assert.Equal(JsonValueKind.Null, undecoded.GetProperty("pathAssessment").ValueKind);
 
         var rejected = await ReceiveAndProcessAsync(

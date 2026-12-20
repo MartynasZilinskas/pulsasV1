@@ -19,6 +19,7 @@ public class MeshPacket
     public short PathPrefixWidth { get; set; }
     public required byte[] RawPacket { get; set; }
     public string[]? PathPrefixes { get; set; }
+    public short? TraceProgressLength { get; set; }
     public Guid? ScopeId { get; set; }
     public TransportScope? Scope { get; set; }
     public ScopeResolutionStatus ScopeResolutionStatus { get; set; } =

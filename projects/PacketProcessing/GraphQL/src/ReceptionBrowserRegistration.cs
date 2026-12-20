@@ -13,6 +13,8 @@ public static class ReceptionBrowserRegistration
             .AddReceptionBrowserTypes()
             .AddType<MeshPacket>()
             .AddType<MeshPacketPayload>()
+            .AddType<MeshPacketGroup>()
+            .AddType<MeshPacketGroupNotFoundError>()
             .AddType<MeshPacketReception>()
             .AddType<MeshChannel>()
             .AddType<MeshChannelMessage>()

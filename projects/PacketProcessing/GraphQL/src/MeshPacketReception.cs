@@ -5,7 +5,9 @@ using static Pulsas.PacketProcessing.GraphQL.ReceptionBrowserCursor;
 
 namespace Pulsas.PacketProcessing.GraphQL;
 
-public class MeshPacketReception(ReadReceptionResult row) : IMeshPacketReceptionByIdResult
+public class MeshPacketReception(ReadReceptionResult row)
+    : IMeshPacketReceptionByIdResult,
+        IMeshPacketGroupRow
 {
     [GraphQLType(typeof(NonNullType<IdType>))]
     public Guid Id => row.Id;
@@ -16,6 +18,9 @@ public class MeshPacketReception(ReadReceptionResult row) : IMeshPacketReception
 
     [GraphQLType(typeof(IdType))]
     public Guid? PacketId => row.PacketId;
+
+    [GraphQLType(typeof(IdType))]
+    public Guid? SharedPayloadId => row.Details?.Packet?.ContentId;
 
     public Broker? Broker => row.Details?.Broker is { } broker ? new(broker.Id, broker.Name) : null;
 

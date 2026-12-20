@@ -133,6 +133,13 @@ public class ReportIngestionManager(
                 content = new StoredPacketContent
                 {
                     Id = GuidV7.Create(clock),
+                    DisplayAlias = await PacketAliasDelivery.NewGroupAliasAsync(
+                        database,
+                        (byte)corePacket.PacketType,
+                        (byte)corePacket.PayloadVersion,
+                        payloadHash,
+                        cancellationToken
+                    ),
                     Type = corePacket.PacketType,
                     PayloadVersion = (short)corePacket.PayloadVersion,
                     PayloadHash = payloadHash,
@@ -194,6 +201,14 @@ public class ReportIngestionManager(
                         : null,
                     PathPrefixWidth = (short)corePacket.PathWidth,
                     PathPrefixes = CapturePathPrefixes(corePacket),
+                    TraceProgressLength = corePacket
+                        is {
+                            PacketType: PacketType.Trace,
+                            IsSupportedVersion: true,
+                            IsSupportedPathWidth: true
+                        }
+                        ? (short)corePacket.PathCount
+                        : null,
                     RawPacket = raw!,
                     LastPathStepId = null,
                 };
@@ -279,7 +294,10 @@ public class ReportIngestionManager(
                 }
             );
         }
-        catch (DbUpdateException exception) when (IsConcurrentCreation(exception))
+        catch (DbUpdateException exception)
+            when (IsConcurrentCreation(exception)
+                || PostgresWriteErrors.GroupAliasConflict(exception)
+            )
         {
             return Either<IngestReportError, IngestReportResult>.Left(
                 new IngestReportError.ConcurrentCreation()

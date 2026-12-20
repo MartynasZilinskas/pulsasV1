@@ -2,6 +2,7 @@ using System.Buffers.Text;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using NodaTime;
 using NodaTime.Text;
 
@@ -21,7 +22,10 @@ public class ReceptionBrowserCursor(byte[] key)
         string? Time = null,
         int? Interval = null,
         ReceptionBrowserFilter? Filter = null,
-        string? RegionCode = null
+        string? RegionCode = null,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? RowKind = null,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+            string? PathKey = null
     );
 
     internal string Encode(State state) =>

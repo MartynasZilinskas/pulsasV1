@@ -80,6 +80,33 @@ type Query {
     "Packets window. Omit for legacy reception browser behavior."
     window: MeshPacketReceptionHistogramWindow
   ): MeshPacketReceptionHistogram! @cost(weight: "10")
+  meshPacketGroupHistogram(
+    window: MeshPacketReceptionHistogramWindow!
+    filter: MeshPacketReceptionFilterInput
+  ): MeshPacketReceptionHistogram! @cost(weight: "9001")
+  "Groups by shared payload and individual standalone receptions, newest first matching server arrival first. Pages default to 20 (1–100)."
+  meshPacketGroups(
+    first: Int
+    after: Cursor
+    last: Int
+    before: Cursor
+    aroundReceptionId: ID
+    filter: MeshPacketReceptionFilterInput
+    search: MeshPacketSearchInput
+  ): MeshPacketGroupConnection!
+    @cost(weight: "9001")
+    @listSize(
+      assumedSize: 100
+      slicingArguments: ["first", "last"]
+      slicingArgumentDefaultValue: 20
+      sizedFields: ["edges"]
+      requireOneSlicingArgument: false
+    )
+  meshPacketGroupById(
+    id: ID!
+    filter: MeshPacketReceptionFilterInput
+    search: MeshPacketSearchInput
+  ): MeshPacketGroupByIdResult @cost(weight: "9001")
   "Shared encoded payloads with retained receptions, newest first arrival first. First defaults to 20 (range 1–100); after is scoped to this feed."
   meshPacketPayloads(first: Int, after: Cursor): MeshPacketPayloadConnection!
     @cost(weight: "9001")
@@ -457,8 +484,153 @@ type MeshPacketEdge {
   node: MeshPacket!
 }
 
+type MeshPacketGroup {
+  summary(scope: MeshPacketEvidenceScope! = MATCHING): MeshPacketGroupSummary!
+  evidence(scope: MeshPacketEvidenceScope! = MATCHING): MeshPacketGroupEvidence!
+  id: ID!
+  displayAlias: String!
+  payloadType: MeshPacketType!
+  payloadVersion: Int!
+  payload: PacketPayload
+}
+
+type MeshPacketGroupConnection {
+  edges: [MeshPacketGroupEdge!]!
+  pageInfo: PageInfo!
+}
+
+type MeshPacketGroupEdge {
+  cursor: Cursor!
+  node: MeshPacketGroupRow!
+}
+
+type MeshPacketGroupEvidence {
+  paths(first: Int, after: Cursor): MeshPacketGroupPathConnection!
+    @cost(weight: "5000")
+    @listSize(
+      assumedSize: 100
+      slicingArguments: ["first"]
+      slicingArgumentDefaultValue: 20
+      sizedFields: ["edges"]
+      requireOneSlicingArgument: false
+    )
+  receptions(pathKey: ID, first: Int, after: Cursor): MeshPacketGroupReceptionConnection!
+    @cost(weight: "5000")
+    @listSize(
+      assumedSize: 100
+      slicingArguments: ["first"]
+      slicingArgumentDefaultValue: 20
+      sizedFields: ["edges"]
+      requireOneSlicingArgument: false
+    )
+  regions(first: Int, after: Cursor): MeshPacketGroupRegionConnection!
+    @cost(weight: "5000")
+    @listSize(
+      assumedSize: 100
+      slicingArguments: ["first"]
+      slicingArgumentDefaultValue: 20
+      sizedFields: ["edges"]
+      requireOneSlicingArgument: false
+    )
+  observers(first: Int, after: Cursor): MeshPacketGroupObserverConnection!
+    @cost(weight: "5000")
+    @listSize(
+      assumedSize: 100
+      slicingArguments: ["first"]
+      slicingArgumentDefaultValue: 20
+      sizedFields: ["edges"]
+      requireOneSlicingArgument: false
+    )
+}
+
+type MeshPacketGroupNotFoundError {
+  message: String!
+}
+
+type MeshPacketGroupObserverConnection {
+  edges: [MeshPacketGroupObserverEdge!]!
+  pageInfo: PageInfo!
+}
+
+type MeshPacketGroupObserverEdge {
+  cursor: Cursor!
+  node: MeshObserver!
+  receptionCount: Long!
+  possibleRepeatCount: Long!
+}
+
+type MeshPacketGroupPath {
+  key: ID!
+  path: MeshPacketPathEvidence
+  receptionCount: Long!
+  possibleRepeatCount: Long!
+}
+
+type MeshPacketGroupPathConnection {
+  edges: [MeshPacketGroupPathEdge!]!
+  pageInfo: PageInfo!
+}
+
+type MeshPacketGroupPathEdge {
+  cursor: Cursor!
+  node: MeshPacketGroupPath!
+}
+
+type MeshPacketGroupReceptionConnection {
+  edges: [MeshPacketGroupReceptionEdge!]!
+  pageInfo: PageInfo!
+}
+
+type MeshPacketGroupReceptionEdge {
+  cursor: Cursor!
+  node: MeshPacketReception!
+  pathKey: ID!
+  matchesSelection: Boolean!
+  matchesWire: Boolean!
+  possibleRepeat: Boolean!
+  observerPathReceptionCount: Long
+}
+
+type MeshPacketGroupRegionConnection {
+  edges: [MeshPacketGroupRegionEdge!]!
+  pageInfo: PageInfo!
+}
+
+type MeshPacketGroupRegionEdge {
+  cursor: Cursor!
+  node: Region!
+  receptionCount: Long!
+  firstReceptionId: ID!
+  firstArrivedAt: Instant!
+}
+
+type MeshPacketGroupSummary {
+  singleObserver: MeshObserver
+  firstArrivedAt: Instant!
+  lastArrivedAt: Instant!
+  firstReceptionId: ID!
+  receptionCount: Long!
+  pathCount: Long!
+  unknownPathReceptionCount: Long!
+  possibleRepeatCount: Long!
+  observerCount: Long!
+  regionCount: Long!
+  firstRegionCodes: [String!]!
+    @listSize(assumedSize: 2, requireOneSlicingArgument: false)
+  routeTypes: [RouteType!]!
+    @listSize(assumedSize: 4, requireOneSlicingArgument: false)
+}
+
 type MeshPacketNotFoundError {
   message: String!
+}
+
+type MeshPacketPathEvidence {
+  kind: PathAssessmentKind!
+  prefixWidth: MeshPacketPathPrefixWidth!
+  prefixes: [String!]
+    @listSize(assumedSize: 64, requireOneSlicingArgument: false)
+  progressLength: Int
 }
 
 type MeshPacketPathHop {
@@ -487,6 +659,7 @@ type MeshPacketPayload {
       requireOneSlicingArgument: false
     )
   id: ID!
+  displayAlias: String!
   payloadType: MeshPacketType!
   payloadVersion: Int!
   packetCount: Long!
@@ -523,6 +696,7 @@ type MeshPacketReception {
   rssi: Int
   snr: Float
   packetId: ID
+  sharedPayloadId: ID
   broker: Broker
   region: Region
   packet: MeshPacketResult!
@@ -794,6 +968,10 @@ union MeshObserverFloodOverlapResult =
 
 union MeshPacketByIdResult = MeshPacket | MeshPacketNotFoundError
 
+union MeshPacketGroupByIdResult = MeshPacketGroup | MeshPacketGroupNotFoundError
+
+union MeshPacketGroupRow = MeshPacketGroup | MeshPacketReception
+
 union MeshPacketPayloadByIdResult =
   | MeshPacketPayload
   | MeshPacketPayloadNotFoundError
@@ -869,6 +1047,11 @@ enum MeshNodeRole {
   RESERVED13
   RESERVED14
   RESERVED15
+}
+
+enum MeshPacketEvidenceScope {
+  MATCHING
+  FULL
 }
 
 enum MeshPacketPathPrefixWidth {
