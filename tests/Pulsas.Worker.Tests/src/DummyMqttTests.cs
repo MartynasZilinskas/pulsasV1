@@ -105,6 +105,19 @@ public class DummyMqttTests
             new DummyMqttOptions { Endpoint = endpoint, Region = region }.IsValid()
         );
 
+    [Fact]
+    public void Additional_regions_require_distinct_literal_topic_segments()
+    {
+        var options = new DummyMqttOptions
+        {
+            Region = "KUN",
+            AdditionalRegions = ["PLQ", "VNO", "SQQ"],
+        };
+        Assert.True(options.IsValid());
+        Assert.False((options with { AdditionalRegions = ["KUN"] }).IsValid());
+        Assert.False((options with { AdditionalRegions = ["+"] }).IsValid());
+    }
+
     [Theory]
     [InlineData("VNO", true)]
     [InlineData("east-lithuania", true)]

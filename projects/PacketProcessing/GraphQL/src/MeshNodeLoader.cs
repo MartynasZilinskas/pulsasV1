@@ -25,4 +25,17 @@ internal static class MeshNodeLoader
             row => row.Id,
             row => new MeshNode(row)
         );
+
+    [DataLoader]
+    public static async Task<Dictionary<string, MeshNode>> GetMeshNodeByPublicKeyAsync(
+        IReadOnlyList<string> publicKeys,
+        INodeRegistryReadManager reads,
+        CancellationToken cancellationToken
+    ) =>
+        (
+            await reads.ReadAdvertNodesByPublicKeysAsync(
+                [.. publicKeys.Select(Convert.FromHexString)],
+                cancellationToken
+            )
+        ).ToDictionary(row => row.PublicKey, row => new MeshNode(row));
 }

@@ -1,6 +1,6 @@
 using System.Collections.Immutable;
 
-namespace Pulsas.Worker.Tests.Simulation;
+namespace Pulsas.TrafficGenerator.Simulation;
 
 public record NetworkObserver(
     string Id,

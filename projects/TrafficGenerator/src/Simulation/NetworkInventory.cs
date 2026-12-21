@@ -3,10 +3,25 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using Pulsas.MeshCore.Nodes;
 
-namespace Pulsas.Worker.Tests.Simulation;
+namespace Pulsas.TrafficGenerator.Simulation;
 
-public record NetworkInventory(ImmutableArray<NetworkNode> Nodes)
+public record NetworkInventory(
+    ImmutableArray<NetworkNode> Nodes,
+    int PrefixWidth = 2,
+    int AdvertWeight = 1,
+    int ChatWeight = 0,
+    ImmutableArray<NetworkInventory.DeviceChange> Changes = default
+)
 {
+    public record DeviceChange(
+        int Round,
+        string Node,
+        bool? Radio = null,
+        bool? Forwarding = null,
+        bool? Reporting = null,
+        int? PublishDelayMilliseconds = null
+    );
+
     public static NetworkInventory Load(string path) =>
         JsonSerializer.Deserialize<NetworkInventory>(
             File.ReadAllText(path),

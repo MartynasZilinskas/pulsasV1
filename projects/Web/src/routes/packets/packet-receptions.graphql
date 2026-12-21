@@ -62,6 +62,18 @@ query PacketFilterOptions(
     }
 }
 
+fragment ReceptionObserver on MeshObserver {
+    id
+    name
+    publicKey
+    matchingNode {
+        id
+        publicKey
+        name
+        role
+    }
+}
+
 query PacketReceptionOverview($id: ID!) {
     meshPacketReceptionById(id: $id) {
         __typename
@@ -71,8 +83,7 @@ query PacketReceptionOverview($id: ID!) {
         ... on MeshPacketReception {
             ...LiveReception
             observer {
-                name
-                publicKey
+                ...ReceptionObserver
             }
             broker {
                 name

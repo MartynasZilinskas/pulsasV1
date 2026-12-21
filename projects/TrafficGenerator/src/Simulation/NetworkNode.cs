@@ -1,7 +1,7 @@
 using System.Collections.Immutable;
 using Pulsas.MeshCore.Nodes;
 
-namespace Pulsas.Worker.Tests.Simulation;
+namespace Pulsas.TrafficGenerator.Simulation;
 
 public record NetworkNode(
     string Id,
@@ -11,5 +11,9 @@ public record NetworkNode(
     int? LatitudeMicrodegrees = null,
     int? LongitudeMicrodegrees = null,
     ImmutableArray<NetworkNeighbour> Neighbours = default,
-    ObserverConfiguration? Observer = null
+    ObserverConfiguration? Observer = null,
+    bool Radio = true,
+    bool Forwarding = true,
+    bool Reporting = true,
+    int PublishDelayMilliseconds = 0
 );

@@ -11,6 +11,7 @@ import { Button } from "@ui-sdk/react/button";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "@ui-sdk/react/collapsible";
 import { useId, type ReactNode } from "react";
 import type { PacketOverviewData } from "../../routes/packets/packet-overview";
+import { ObserverNodeFact } from "./observer-node-fact";
 import { PacketTypeBadge } from "./packet-type-badge";
 import type { PacketTableRow } from "./packet-table";
 import { RouteBadge } from "./route-badge";
@@ -226,8 +227,19 @@ export function ReceptionPacketOverview({
                 <dl className="reception-packet-facts">
                     <div>
                         <dt>Observer</dt>
-                        <dd>{reception.observer}</dd>
+                        <dd>
+                            <span>{reception.observer}</span>
+                            {reception.matchingNode &&
+                                reception.matchingNode.publicKey !== reception.observer && (
+                                    <code className="reception-packet-public-key">
+                                        {reception.matchingNode.publicKey}
+                                    </code>
+                                )}
+                        </dd>
                     </div>
+                    {reception.matchingNode !== undefined && (
+                        <ObserverNodeFact node={reception.matchingNode} />
+                    )}
                     <div>
                         <dt>Broker</dt>
                         <dd>{reception.broker}</dd>

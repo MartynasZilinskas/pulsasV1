@@ -84,7 +84,12 @@ public class LifecycleTests
         // exercise a real transport setup failure without contacting a broker.
         using var manager = new TrafficGeneratorManager(
             Options.Create(
-                new TrafficGeneratorOptions { Endpoint = "not a URI", ObserverCount = 1 }
+                new TrafficGeneratorOptions
+                {
+                    Scenario = "Kaunas",
+                    Endpoint = "not a URI",
+                    ObserverCount = 1,
+                }
             ),
             NullLogger<TrafficGeneratorManager>.Instance
         );

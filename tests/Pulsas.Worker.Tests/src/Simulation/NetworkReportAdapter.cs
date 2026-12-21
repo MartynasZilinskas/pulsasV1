@@ -1,6 +1,7 @@
 using System.Collections.Immutable;
 using System.Text.Json;
 using NodaTime.Text;
+using Pulsas.TrafficGenerator.Simulation;
 using static Pulsas.Worker.ApiService.Delivery.IReportReceiver;
 
 namespace Pulsas.Worker.Tests.Simulation;

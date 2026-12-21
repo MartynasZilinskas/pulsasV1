@@ -49,29 +49,23 @@ public class DummyMqttConsumer(
                         );
                     }
 
-                    var statusTopic = $"meshcore/{options.Value.Region}/+/status";
-                    var packetsTopic = $"meshcore/{options.Value.Region}/+/packets";
-                    var subscription = await client.SubscribeAsync(
-                        new MqttClientSubscribeOptionsBuilder()
-                            .WithTopicFilter(filter =>
+                    var topics = new MqttClientSubscribeOptionsBuilder();
+                    foreach (var region in options.Value.ReceivingRegions)
+                    {
+                        foreach (var kind in new[] { "status", "packets" })
+                        {
+                            topics.WithTopicFilter(filter =>
                                 filter
-                                    .WithTopic(statusTopic)
+                                    .WithTopic($"meshcore/{region}/+/{kind}")
                                     .WithQualityOfServiceLevel(
                                         MqttQualityOfServiceLevel.AtLeastOnce
                                     )
-                            )
-                            .WithTopicFilter(filter =>
-                                filter
-                                    .WithTopic(packetsTopic)
-                                    .WithQualityOfServiceLevel(
-                                        MqttQualityOfServiceLevel.AtLeastOnce
-                                    )
-                            )
-                            .Build(),
-                        timeout.Token
-                    );
+                            );
+                        }
+                    }
+                    var subscription = await client.SubscribeAsync(topics.Build(), timeout.Token);
                     if (
-                        subscription.Items.Count != 2
+                        subscription.Items.Count != 2 * (1 + options.Value.AdditionalRegions.Length)
                         || subscription.Items.Any(item => (int)item.ResultCode > 2)
                     )
                     {
@@ -82,9 +76,8 @@ public class DummyMqttConsumer(
 
                     subscribed = true;
                     logger.LogInformation(
-                        "Dummy MQTT consumer subscribed to {StatusTopic} and {PacketsTopic}",
-                        statusTopic,
-                        packetsTopic
+                        "Dummy MQTT consumer subscribed to status and packets for {Regions}",
+                        string.Join(", ", options.Value.ReceivingRegions)
                     );
                     while (client.IsConnected)
                     {

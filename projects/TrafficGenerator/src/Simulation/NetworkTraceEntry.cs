@@ -1,7 +1,7 @@
 using System.Collections.Immutable;
 using NodaTime;
 
-namespace Pulsas.Worker.Tests.Simulation;
+namespace Pulsas.TrafficGenerator.Simulation;
 
 public record NetworkTraceEntry(
     long TransmissionId,
@@ -10,5 +10,6 @@ public record NetworkTraceEntry(
     ImmutableArray<byte> Raw,
     Instant HeardAt,
     int? HearingIndex,
-    string? ForwardingDrop
+    string? ForwardingDrop,
+    double? Snr = null
 );

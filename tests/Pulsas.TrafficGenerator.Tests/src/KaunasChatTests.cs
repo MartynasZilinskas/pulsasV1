@@ -8,7 +8,7 @@ namespace Pulsas.TrafficGenerator.Tests;
 
 public class KaunasChatTests
 {
-    private static readonly TrafficGeneratorOptions Scenario = new();
+    private static readonly TrafficGeneratorOptions Scenario = new() { Scenario = "Kaunas" };
 
     [Fact]
     public void Default_run_introduces_all_repeaters_before_interleaving_scoped_chat()
@@ -106,6 +106,7 @@ public class KaunasChatTests
             .Chunk(2)
             .ToArray();
         Assert.InRange(messages.Length, 5, 60);
+        Assert.Equal(Scenario.Rounds + messages.Length, fixture.OriginEvents);
         var gaps = messages
             .Zip(messages.Skip(1), (left, right) => (right[0].At - left[0].At).TotalSeconds)
             .ToArray();

@@ -385,6 +385,8 @@ type MeshNodeRegionActivity {
 }
 
 type MeshObserver {
+  "Registered node with this observer's complete public key and accepted metadata from a verified advert, or null when unmatched."
+  matchingNode: MeshNode @cost(weight: "10")
   id: ID!
   publicKey: String!
   name: String

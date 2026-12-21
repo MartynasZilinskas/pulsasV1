@@ -11,6 +11,7 @@ import {
     type PacketPathCandidatesQuery,
     type PacketReceptionOverviewQuery,
     type PathCandidateReason,
+    type ReceptionObserverFragment,
 } from "../../generated/graphql";
 import { nodeRegistryStore } from "../../nodes/node-registry";
 import { observerLabel, packetGraphQL, receptionRow } from "../../receptions/packet-data";
@@ -46,6 +47,7 @@ export type PacketOverviewData = {
     reception: {
         row: PacketTableRow;
         observer: string;
+        matchingNode?: ReceptionObserverFragment["matchingNode"];
         broker: string;
         heardAt: string | null;
         rssi: number | null;
@@ -351,6 +353,7 @@ export function PacketOverview({
         reception: {
             row: receptionRow(reception),
             observer: observerLabel(reception.observer),
+            matchingNode: reception.observer?.matchingNode,
             broker: reception.broker?.name ?? "Unavailable",
             heardAt: reception.heardAt,
             rssi: reception.rssi,

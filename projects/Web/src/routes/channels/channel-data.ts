@@ -1,8 +1,13 @@
 import { useInfiniteQuery } from "@tanstack/react-query";
+import { print } from "graphql";
 import type { Client } from "graphql-ws";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { ChannelKind } from "../../components/channels/channel-kind-icon";
 import type { RouteKind } from "../../components/packets/route-badge";
+import {
+    ReceptionObserverFragmentDoc,
+    type ReceptionObserverFragment,
+} from "../../generated/graphql";
 import { liveActivityStore } from "../../live-activity";
 
 export type ChannelSummary = {
@@ -37,7 +42,7 @@ export type Reception = {
     heardAt: string | null;
     rssi: number | null;
     snr: number | null;
-    observer: { id: string; name: string | null; publicKey: string } | null;
+    observer: ReceptionObserverFragment | null;
     packet: Packet | null;
     decodeError: string | null;
 };
@@ -335,7 +340,8 @@ export function useMessageReceptions(messageId: string | null, channelId: string
                       }
                     | { __typename: "MeshChannelMessageNotFoundError" };
             }>(
-                `query MessageReceptions($id: ID!, $after: Cursor) { meshChannelMessageById(id: $id) { __typename ... on MeshChannelMessage { receptions(first: 20, after: $after) { totalCount edges { node { id arrivedAt heardAt rssi snr observer { id name publicKey } packet { __typename ... on MeshPacket { ${packetFields} } ... on MeshPacketDecodeError { message } } } } pageInfo { hasNextPage endCursor } } } } }`,
+                `query MessageReceptions($id: ID!, $after: Cursor) { meshChannelMessageById(id: $id) { __typename ... on MeshChannelMessage { receptions(first: 20, after: $after) { totalCount edges { node { id arrivedAt heardAt rssi snr observer { ...ReceptionObserver } packet { __typename ... on MeshPacket { ${packetFields} } ... on MeshPacketDecodeError { message } } } } pageInfo { hasNextPage endCursor } } } } }
+                ${print(ReceptionObserverFragmentDoc)}`,
                 { id: messageId, after: pageParam },
                 signal,
             );

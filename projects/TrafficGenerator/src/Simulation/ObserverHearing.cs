@@ -1,11 +1,14 @@
 using System.Collections.Immutable;
 using NodaTime;
 
-namespace Pulsas.Worker.Tests.Simulation;
+namespace Pulsas.TrafficGenerator.Simulation;
 
 public record ObserverHearing(
     string ObserverId,
     ImmutableArray<byte> ObserverPublicKey,
     ImmutableArray<byte> Raw,
-    Instant HeardAt
+    Instant HeardAt,
+    int? Rssi = null,
+    double? Snr = null,
+    int PublishDelayMilliseconds = 0
 );

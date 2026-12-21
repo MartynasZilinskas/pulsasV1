@@ -15,7 +15,11 @@ public class KaunasFixture : IDisposable
         TimeSpan Delay,
         string Raw,
         int ObserverIndex,
-        int? CompletedRounds = null
+        int? CompletedRounds = null,
+        DateTimeOffset? Timestamp = null,
+        int? Rssi = -75,
+        double? Snr = 8.5,
+        string? Status = null
     );
 
     private const int PrefixWidth = 3;
@@ -24,7 +28,7 @@ public class KaunasFixture : IDisposable
 
     // Pinned names and positions from /v1/repeaters. Only the four reciprocal
     // links to Panerys are used; reference IDs are never used as signing keys.
-    private static readonly ImmutableArray<(string Id, AdvertAppData Claims)> Repeaters =
+    internal static readonly ImmutableArray<(string Id, AdvertAppData Claims)> Repeaters =
     [
         ("root", new(NodeRole.Repeater, 54_911_080, 23_892_600, Name: "LT-KM ROOT ED")),
         ("panerys", new(NodeRole.Repeater, 54_919_662, 23_908_625, Name: "LT-KM Panerys C14A 🦗")),
@@ -61,6 +65,10 @@ public class KaunasFixture : IDisposable
         "Picking up a strong signal near the bridge.",
     ];
     private readonly ImmutableArray<AdvertSigningKey> keys;
+    public long OriginEvents { get; private set; }
+
+    internal static byte[] Seed(string id) =>
+        SHA256.HashData(Encoding.UTF8.GetBytes($"Pulsas.TrafficGenerator/kaunas/v1/{id}"));
 
     public KaunasFixture()
     {
@@ -70,10 +78,7 @@ public class KaunasFixture : IDisposable
             foreach (var (id, _) in Repeaters)
             {
                 // Public fixture seeds keep replayed ADVERTs on the same simulated nodes, not real identities.
-                var seed = SHA256.HashData(
-                    Encoding.UTF8.GetBytes($"Pulsas.TrafficGenerator/kaunas/v1/{id}")
-                );
-                allocated.Add(AdvertSigningKey.ImportSeed(seed));
+                allocated.Add(AdvertSigningKey.ImportSeed(Seed(id)));
             }
             keys = allocated.MoveToImmutable();
         }
@@ -124,10 +129,12 @@ public class KaunasFixture : IDisposable
         var messageIndex = 0L;
         var secondObserver = 0;
         string? secondHearing = null;
+        OriginEvents = 0;
 
         for (var round = 0; round < options.Rounds; round++)
         {
             var adverts = CreateReports(round % Repeaters.Length, now());
+            OriginEvents++;
             for (var index = 0; index < SlotsPerRound; index++)
             {
                 var slot = (long)round * SlotsPerRound + index;
@@ -158,6 +165,7 @@ public class KaunasFixture : IDisposable
                         $"{ClientNames[attachment]}: {ChatBodies[(int)(messageIndex % ChatBodies.Length)]} ({runTag:x})"
                     );
                     var (first, second) = CreateChatHearings(chat, attachment, message);
+                    OriginEvents++;
                     secondHearing = second;
                     secondObserver = (observer + 1) % options.ObserverCount;
                     messageIndex++;

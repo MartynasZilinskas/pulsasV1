@@ -26,6 +26,7 @@ import {
     ChannelMessageRow,
     ChannelScopeBadge,
 } from "../../components/channels/channel-message-row";
+import { ObserverNodeFact } from "../../components/packets/observer-node-fact";
 import { PacketTypeBadge, type PacketTypeCode } from "../../components/packets/packet-type-badge";
 import { RouteBadge } from "../../components/packets/route-badge";
 import { SectionError, StateRegion } from "../../components/ui/generic-states";
@@ -138,6 +139,7 @@ function ReceptionRow({ reception }: { reception: Reception }) {
                         )}
                     </dd>
                 </div>
+                {reception.observer && <ObserverNodeFact node={reception.observer.matchingNode} />}
                 <div>
                     <dt>Arrived</dt>
                     <dd>

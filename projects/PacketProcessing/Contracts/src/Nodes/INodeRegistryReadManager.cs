@@ -28,4 +28,14 @@ public interface INodeRegistryReadManager
         IReadOnlyList<Guid> ids,
         CancellationToken cancellationToken
     );
+
+    /// <summary>
+    /// Nodes whose complete public key equals one of <paramref name="publicKeys"/> and whose
+    /// registry identity carries metadata accepted from a signature-verified advert. A node
+    /// without accepted advert metadata has nothing advertised to show and is omitted.
+    /// </summary>
+    Task<ImmutableArray<RegistryNode>> ReadAdvertNodesByPublicKeysAsync(
+        IReadOnlyList<byte[]> publicKeys,
+        CancellationToken cancellationToken
+    );
 }
