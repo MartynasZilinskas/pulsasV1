@@ -11,6 +11,8 @@ import { Button } from "@ui-sdk/react/button";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "@ui-sdk/react/collapsible";
 import { useId, type ReactNode } from "react";
 import type { PacketOverviewData } from "../../routes/packets/packet-overview";
+import { PacketPathChain, type PacketPathHop } from "./packet-path-chain";
+import { EvidenceTime, ReceptionFacts } from "./reception-facts";
 import { PacketTypeBadge } from "./packet-type-badge";
 import type { PacketTableRow } from "./packet-table";
 import { RouteBadge } from "./route-badge";
@@ -18,6 +20,147 @@ import "../ui/badge.css";
 import "./reception-packet-overview.css";
 
 type ExactPacket = NonNullable<PacketOverviewData["packet"]>;
+
+type InspectionProps = {
+    onInspectNode?: (nodeId: string, hopId: string) => void;
+    groupContext?: {
+        alias: string;
+        scope: "Matching" | "All";
+        count: number;
+        outside?: boolean;
+        matchesWire?: boolean;
+        possibleRepeat?: boolean;
+    };
+    now?: string;
+    candidateStatus?: { state: "loading" | "error"; retry: () => void };
+    assessmentFailed?: boolean;
+    retryAssessment?: () => void;
+};
+
+function AssessedPath({
+    path,
+    onInspectNode,
+    candidateStatus,
+    assessmentFailed,
+    retryAssessment,
+    now,
+}: InspectionProps & { path: ExactPacket["path"] }) {
+    const title = {
+        flood: "Flood history",
+        direct: "Remaining route",
+        trace: "Trace data",
+        unavailable: "Path unavailable",
+    }[path.kind];
+    const hops: PacketPathHop[] = path.hops.map(({ id, prefix, outcome, candidates }) => ({
+        id,
+        prefix,
+        outcome,
+        candidateNote:
+            candidateStatus?.state === "loading"
+                ? "Loading candidates…"
+                : candidateStatus?.state === "error"
+                  ? "Couldn’t load candidates."
+                  : !candidates
+                    ? "Candidates unknown"
+                    : undefined,
+        candidates:
+            candidates?.map((candidate) => ({
+                name: candidate.name,
+                publicKey: candidate.publicKey,
+                confidence: candidate.confidence,
+                reason: candidate.reasons.join(" · "),
+                assessment: {
+                    nodeId: candidate.id,
+                    selected: candidate.selected,
+                    supportCount: candidate.supportCount,
+                },
+            })) ?? [],
+    }));
+    return (
+        <section className="reception-packet-section" aria-label={title}>
+            <div className="reception-packet-section-heading">
+                <h4>{title}</h4>
+                {!assessmentFailed && <span className="reception-packet-state">{path.status}</span>}
+            </div>
+            {assessmentFailed && (
+                <div className="packet-evidence-notice">
+                    <span role="status">Couldn’t load the path assessment.</span>
+                    {retryAssessment && (
+                        <Button className="ks-reception-step" onClick={retryAssessment}>
+                            Retry assessment
+                        </Button>
+                    )}
+                </div>
+            )}
+            {path.kind === "trace" ? (
+                <p>SNR samples, not a node path.</p>
+            ) : path.kind === "unavailable" ? (
+                <p>
+                    {path.status === "Unsupported"
+                        ? "Path assessment is not supported for this route."
+                        : "Route not decoded."}
+                </p>
+            ) : (
+                <>
+                    <dl className="packet-facts-grid">
+                        <dt>Prefix width</dt>
+                        <dd>
+                            {path.prefixWidth === null
+                                ? "Unknown"
+                                : `${path.prefixWidth} ${path.prefixWidth === 1 ? "byte" : "bytes"}`}
+                        </dd>
+                        {path.assessedAt && (
+                            <>
+                                <dt>Assessed</dt>
+                                <dd>
+                                    <EvidenceTime value={path.assessedAt} now={now} />
+                                </dd>
+                            </>
+                        )}
+                    </dl>
+                    {hops.length ? (
+                        <PacketPathChain
+                            label="Packet prefix evidence"
+                            hops={hops}
+                            onSelect={({ candidate, hop }) => {
+                                if (candidate.assessment)
+                                    onInspectNode?.(candidate.assessment.nodeId, hop.id);
+                            }}
+                        />
+                    ) : (
+                        <p className="reception-packet-note">
+                            {path.empty || path.status === "Empty"
+                                ? path.kind === "direct"
+                                    ? "No remaining hops."
+                                    : "No path prefixes."
+                                : "Prefixes unavailable."}
+                        </p>
+                    )}
+                    {candidateStatus && (
+                        <div className="packet-evidence-notice">
+                            <span role="status">
+                                {candidateStatus.state === "loading"
+                                    ? "Loading candidates…"
+                                    : "Couldn’t load candidates."}
+                            </span>
+                            {candidateStatus.state === "error" && (
+                                <Button
+                                    className="ks-reception-step"
+                                    onClick={candidateStatus.retry}
+                                >
+                                    Retry candidates
+                                </Button>
+                            )}
+                        </div>
+                    )}
+                    {!assessmentFailed && path.status === "Unavailable" && (
+                        <p className="reception-packet-note">No assessment recorded.</p>
+                    )}
+                </>
+            )}
+        </section>
+    );
+}
 
 const timestamp = new Intl.DateTimeFormat("en-GB", {
     day: "2-digit",
@@ -36,7 +179,7 @@ function Time({ value }: { value: string | null }) {
     );
 }
 
-function PacketPath({ path }: { path: ExactPacket["path"] }) {
+function PacketPath({ path, now }: { path: ExactPacket["path"]; now?: string }) {
     const title =
         path.kind === "flood"
             ? "Flood history"
@@ -76,7 +219,11 @@ function PacketPath({ path }: { path: ExactPacket["path"] }) {
                             <div>
                                 <dt>Assessed</dt>
                                 <dd>
-                                    <Time value={path.assessedAt} />
+                                    {now ? (
+                                        <EvidenceTime value={path.assessedAt} now={now} />
+                                    ) : (
+                                        <Time value={path.assessedAt} />
+                                    )}
                                 </dd>
                             </div>
                         )}
@@ -203,16 +350,80 @@ export function ReceptionPacketOverview({
     onSelectReception,
     parentGroup,
     fixture = true,
-}: {
+    ...inspection
+}: InspectionProps & {
     overview: PacketOverviewData;
     onSelectReception: (row: PacketTableRow) => void;
     parentGroup?: ReactNode;
     fixture?: boolean;
 }) {
     const { reception, packet, otherHearings } = overview;
-    const hearingContext = useId();
     const { row } = reception;
-    const hearings = otherHearings?.filter((hearing) => hearing.row.id !== row.id);
+    const { groupContext, onInspectNode, now } = inspection;
+    const related =
+        parentGroup !== undefined ? (
+            parentGroup
+        ) : (
+            <OtherHearings
+                hearings={otherHearings?.filter((hearing) => hearing.row.id !== row.id)}
+                onSelectReception={onSelectReception}
+                now={fixture ? now : undefined}
+            />
+        );
+    if (onInspectNode || fixture)
+        return (
+            <section
+                className="reception-packet-overview packet-inspection"
+                aria-label="Packet overview"
+                data-overview-reception={row.id}
+            >
+                {fixture && <p className="reception-packet-fixture">Synthetic fixture</p>}
+                <ReceptionFacts
+                    row={fixture && !packet ? { ...row, scopeUnavailable: true } : row}
+                    reception={reception}
+                    now={now}
+                    facts={packet?.facts}
+                    context={
+                        groupContext && (
+                            <div className="packet-group-context">
+                                Group <code>{groupContext.alias}</code> · {groupContext.scope}{" "}
+                                {groupContext.count}
+                                {groupContext.matchesWire && <strong>Matching wire packet</strong>}
+                                {groupContext.outside && <p>Outside current filters or search</p>}
+                                {groupContext.possibleRepeat && <p>⚠ Possible repeat</p>}
+                            </div>
+                        )
+                    }
+                />
+                {parentGroup}
+                {packet &&
+                    (onInspectNode ? (
+                        <AssessedPath path={packet.path} {...inspection} />
+                    ) : (
+                        <PacketPath path={packet.path} now={now} />
+                    ))}
+                {fixture && parentGroup === undefined && related}
+                <Collapsible className="packet-technical">
+                    <CollapsibleTrigger>Technical details</CollapsibleTrigger>
+                    <CollapsiblePanel>
+                        <dl className="packet-facts-grid">
+                            <dt>Reception ID</dt>
+                            <dd>
+                                <code>{row.id}</code>
+                            </dd>
+                            {packet && (
+                                <>
+                                    <dt>Packet ID</dt>
+                                    <dd>
+                                        <code>{packet.id}</code>
+                                    </dd>
+                                </>
+                            )}
+                        </dl>
+                    </CollapsiblePanel>
+                </Collapsible>
+            </section>
+        );
 
     return (
         <section
@@ -220,7 +431,6 @@ export function ReceptionPacketOverview({
             aria-label="Packet overview"
             data-overview-reception={row.id}
         >
-            {fixture && <p className="reception-packet-fixture">Synthetic fixture</p>}
             <section className="reception-packet-section" aria-label="Reception">
                 <h3>Reception</h3>
                 <dl className="reception-packet-facts">
@@ -303,53 +513,71 @@ export function ReceptionPacketOverview({
                 )}
             </section>
             {packet && <PacketPath path={packet.path} />}
-            {parentGroup !== undefined ? (
-                parentGroup
-            ) : (
-                <section className="reception-packet-section" aria-label="Other hearings">
-                    <h3>Other hearings</h3>
-                    {hearings?.length === 0 && <p className="reception-packet-note">None.</p>}
-                    {!!hearings?.length && (
-                        <>
-                            <Collapsible>
-                                <CollapsibleTrigger className="reception-packet-hearings-toggle">
-                                    Browse {hearings.length} hearings
-                                </CollapsibleTrigger>
-                                <CollapsiblePanel>
-                                    <ul className="reception-packet-hearings">
-                                        {hearings.map((hearing) => (
-                                            <li key={hearing.row.id}>
-                                                <Button
-                                                    className="reception-packet-hearing"
-                                                    aria-label={`Open hearing at ${hearing.observer}: ${hearing.row.code}, ${hearing.row.arrivedAt}`}
-                                                    aria-describedby={`${hearingContext}-${hearing.row.id}`}
-                                                    onClick={() => onSelectReception(hearing.row)}
-                                                >
-                                                    <span className="reception-packet-hearing-title">
-                                                        {hearing.observer}
-                                                        <span aria-hidden="true">→</span>
-                                                    </span>{" "}
-                                                    <code>{hearing.row.code}</code>
-                                                </Button>
-                                                <p
-                                                    className="reception-packet-hearing-context"
-                                                    id={`${hearingContext}-${hearing.row.id}`}
-                                                >
-                                                    {hearing.samePacket
-                                                        ? "Same exact packet"
-                                                        : "Different packet · shared payload"}
-                                                    <br />
-                                                    {hearing.row.region} ·{" "}
-                                                    <Time value={hearing.row.arrivedAt} />
-                                                </p>
-                                            </li>
-                                        ))}
-                                    </ul>
-                                </CollapsiblePanel>
-                            </Collapsible>
-                        </>
-                    )}
-                </section>
+            {related}
+        </section>
+    );
+}
+
+function OtherHearings({
+    hearings,
+    onSelectReception,
+    now,
+}: {
+    hearings: PacketOverviewData["otherHearings"];
+    onSelectReception: (row: PacketTableRow) => void;
+    now?: string;
+}) {
+    const hearingContext = useId();
+    return (
+        <section className="reception-packet-section" aria-label="Other hearings">
+            <h3>Other hearings</h3>
+            {hearings?.length === 0 && <p className="reception-packet-note">None.</p>}
+            {!!hearings?.length && (
+                <>
+                    <Collapsible>
+                        <CollapsibleTrigger className="reception-packet-hearings-toggle">
+                            Browse {hearings.length} hearings
+                        </CollapsibleTrigger>
+                        <CollapsiblePanel>
+                            <ul className="reception-packet-hearings">
+                                {hearings.map((hearing) => (
+                                    <li key={hearing.row.id}>
+                                        <Button
+                                            className="reception-packet-hearing"
+                                            aria-label={`Open hearing at ${hearing.observer}: ${hearing.row.code}, ${hearing.row.arrivedAt}`}
+                                            aria-describedby={`${hearingContext}-${hearing.row.id}`}
+                                            onClick={() => onSelectReception(hearing.row)}
+                                        >
+                                            <span className="reception-packet-hearing-title">
+                                                {hearing.observer}
+                                                <span aria-hidden="true">→</span>
+                                            </span>{" "}
+                                            <code>{hearing.row.code}</code>
+                                        </Button>
+                                        <p
+                                            className="reception-packet-hearing-context"
+                                            id={`${hearingContext}-${hearing.row.id}`}
+                                        >
+                                            {hearing.samePacket
+                                                ? "Same exact packet"
+                                                : "Different packet · shared payload"}
+                                            <br />
+                                            {hearing.row.region} ·{" "}
+                                            {now ? (
+                                                <EvidenceTime
+                                                    value={hearing.row.arrivedAt}
+                                                    now={now}
+                                                />
+                                            ) : (
+                                                <Time value={hearing.row.arrivedAt} />
+                                            )}
+                                        </p>
+                                    </li>
+                                ))}
+                            </ul>
+                        </CollapsiblePanel>
+                    </Collapsible>
+                </>
             )}
         </section>
     );

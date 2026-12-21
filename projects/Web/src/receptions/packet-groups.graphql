@@ -21,6 +21,18 @@ fragment GroupFields on MeshPacketGroup {
     payloadVersion
     payload {
         ...PacketSummaryFields
+        ... on GroupTextPayload @include(if: $includeSummary) {
+            chatMessage {
+                id
+                channel {
+                    id
+                }
+            }
+        }
+        ... on AdvertPayload @include(if: $includeSummary) {
+            publicKey
+            signatureStatus
+        }
     }
     summary {
         ...GroupCounts
@@ -43,6 +55,7 @@ query PacketGroupHistory(
     $aroundReceptionId: ID
     $filter: MeshPacketReceptionFilterInput!
     $search: MeshPacketSearchInput
+    $includeSummary: Boolean! = true
 ) {
     meshPacketGroups(
         first: $first
@@ -76,6 +89,7 @@ query PacketGroupsByIds(
     $ids: [ID!]!
     $filter: MeshPacketReceptionFilterInput!
     $search: MeshPacketSearchInput
+    $includeSummary: Boolean! = true
 ) {
     meshPacketGroupsByIds(ids: $ids, filter: $filter, search: $search) {
         ...GroupFields
@@ -86,6 +100,7 @@ query PacketGroup(
     $id: ID!
     $filter: MeshPacketReceptionFilterInput
     $search: MeshPacketSearchInput
+    $includeSummary: Boolean! = false
 ) {
     meshPacketGroupById(id: $id, filter: $filter, search: $search) {
         __typename
@@ -128,26 +143,12 @@ fragment RegionPage on MeshPacketGroupRegionConnection {
     }
 }
 
-fragment ObserverPage on MeshPacketGroupObserverConnection {
-    edges {
-        receptionCount
-        possibleRepeatCount
-        node {
-            id
-            name
-            publicKey
-        }
-    }
-    pageInfo {
-        ...GroupPage
-    }
-}
-
 query GroupOverview(
     $id: ID!
     $filter: MeshPacketReceptionFilterInput!
     $search: MeshPacketSearchInput
     $scope: MeshPacketEvidenceScope!
+    $includeSummary: Boolean! = true
 ) {
     meshPacketGroupById(id: $id, filter: $filter, search: $search) {
         __typename
@@ -159,9 +160,6 @@ query GroupOverview(
                 }
                 regions(first: 20) {
                     ...RegionPage
-                }
-                observers(first: 20) {
-                    ...ObserverPage
                 }
             }
         }
@@ -250,25 +248,6 @@ query GroupRegions(
             evidence(scope: $scope) {
                 regions(first: 20, after: $after) {
                     ...RegionPage
-                }
-            }
-        }
-    }
-}
-
-query GroupObservers(
-    $id: ID!
-    $filter: MeshPacketReceptionFilterInput!
-    $search: MeshPacketSearchInput
-    $scope: MeshPacketEvidenceScope!
-    $after: Cursor
-) {
-    meshPacketGroupById(id: $id, filter: $filter, search: $search) {
-        __typename
-        ... on MeshPacketGroup {
-            evidence(scope: $scope) {
-                observers(first: 20, after: $after) {
-                    ...ObserverPage
                 }
             }
         }

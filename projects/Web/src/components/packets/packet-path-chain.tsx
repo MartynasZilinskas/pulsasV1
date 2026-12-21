@@ -26,12 +26,15 @@ export type PacketPathCandidate = {
     publicKey: string;
     confidence: "Strong" | "Weak";
     reason: string;
+    assessment?: { nodeId: string; selected: boolean; supportCount: number };
 };
 
 export type PacketPathHop = {
     id: string;
     prefix: string;
     candidates: readonly PacketPathCandidate[];
+    outcome?: "Resolved" | "Ambiguous" | "Unresolved" | "Unknown";
+    candidateNote?: string;
 };
 export type PacketPathIndicator =
     | "squares"
@@ -52,23 +55,27 @@ type Inspector = ReturnType<typeof createPopoverController<HopContext>>;
 type HopTooltip = ReturnType<typeof createTooltipController<string>>;
 type OnSelect = (selection: PacketPathSelection) => void;
 
-function hopModel({ candidates }: PacketPathHop) {
+function hopModel({ candidates, outcome, candidateNote }: PacketPathHop) {
     const total = candidates.length;
     const strong = candidates.filter(({ confidence }) => confidence === "Strong").length;
     const weak = total - strong;
     const weakMarks = Math.min(3, strong ? weak : Math.max(0, weak - 1));
     const strongMarks = Math.min(3 - weakMarks, Math.max(0, strong - 1));
+    const counts = candidateNote ?? `${strong} strong · ${weak} weak`;
     return {
         total,
-        strong,
-        weak,
+        empty: !total && !candidateNote,
+        counts,
+        evidence: candidateNote ?? `${total} ${total === 1 ? "candidate" : "candidates"}`,
+        detail: `${outcome ? `${outcome} · ` : ""}${!total && !candidateNote ? "No candidates for this prefix." : counts}`,
         marks: [
             ...Array.from({ length: weakMarks }, () => "Weak"),
             ...Array.from({ length: strongMarks }, () => "Strong"),
         ],
         tone: strong ? "green" : weak ? "amber" : "neutral",
         state:
-            total > 1 ? "Ambiguous" : total === 0 ? "Missing" : strong ? "Resolved" : "Tentative",
+            outcome ??
+            (total > 1 ? "Ambiguous" : total === 0 ? "Missing" : strong ? "Resolved" : "Tentative"),
     };
 }
 
@@ -84,12 +91,11 @@ function HopTrigger({
     inspector?: Inspector;
 }) {
     const { hop, number, context } = entry;
-    const { total, strong, weak, marks, tone, state } = hopModel(hop);
+    const { total, marks, tone, state, counts, evidence, empty } = hopModel(hop);
     const alternativeCount =
         total > 1 && (indicator === "count" || indicator === "count-horizontal")
             ? `+${total - 1}`
             : null;
-    const counts = `${strong} strong · ${weak} weak`;
 
     return (
         <TooltipTrigger
@@ -99,10 +105,12 @@ function HopTrigger({
                 <PopoverTrigger controller={inspector} payload={inspector ? entry : undefined} />
             }
             className="ks-path-hop"
+            data-hop-id={hop.id}
             data-indicator={indicator}
             data-state={state.toLowerCase()}
+            data-empty={empty ? "" : undefined}
             data-tone={tone}
-            aria-label={`Inspect hop ${number}: ${hop.prefix}${alternativeCount ? ` ${alternativeCount}` : ""}, ${state}, ${total} ${total === 1 ? "candidate" : "candidates"}${context ? ` · ${context}` : ""}`}
+            aria-label={`Inspect hop ${number}: ${hop.prefix}${alternativeCount ? ` ${alternativeCount}` : ""}, ${state}, ${evidence}${context ? ` · ${context}` : ""}`}
             aria-description={counts}
         >
             {total > 1 && !alternativeCount && (
@@ -126,18 +134,14 @@ function HopTrigger({
 
 function HopDetails({ entry, onSelect }: { entry: HopContext; onSelect: OnSelect }) {
     const { hop, number } = entry;
-    const { total, strong, weak } = hopModel(hop);
+    const { total, detail } = hopModel(hop);
     return (
         <>
             <div className="ks-path-header">
                 <PopoverTitle render={<h3 />} className="ks-path-title">
                     Hop {number} · {hop.prefix}
                 </PopoverTitle>
-                <PopoverDescription className="ks-path-detail">
-                    {total === 0
-                        ? "No candidates for this prefix."
-                        : `${strong} strong · ${weak} weak`}
-                </PopoverDescription>
+                <PopoverDescription className="ks-path-detail">{detail}</PopoverDescription>
             </div>
             {total > 0 && (
                 <ul className="ks-path-candidates">
@@ -153,7 +157,9 @@ function HopDetails({ entry, onSelect }: { entry: HopContext; onSelect: OnSelect
                                 {/* Flex and grid gaps don't separate words in the button's textContent. */}
                                 <span className="ks-candidate-heading">
                                     <span>
-                                        <span className="ks-visually-hidden">Select </span>
+                                        <span className="ks-visually-hidden">
+                                            {item.assessment ? "View node " : "Select "}
+                                        </span>
                                         {item.name}
                                     </span>{" "}
                                     <span
@@ -163,8 +169,24 @@ function HopDetails({ entry, onSelect }: { entry: HopContext; onSelect: OnSelect
                                         {item.confidence}
                                     </span>
                                 </span>{" "}
-                                <PublicKey value={item.publicKey} />{" "}
+                                {item.assessment ? (
+                                    <>
+                                        <span>
+                                            {item.assessment.selected
+                                                ? "Assessment pick"
+                                                : "Alternative"}
+                                        </span>
+                                        <code>{item.publicKey}</code>
+                                    </>
+                                ) : (
+                                    <PublicKey value={item.publicKey} />
+                                )}{" "}
                                 <span className="ks-path-detail">{item.reason}</span>
+                                {item.assessment && (
+                                    <span className="ks-path-detail">
+                                        Support: {item.assessment.supportCount}
+                                    </span>
+                                )}
                             </PopoverClose>
                         </li>
                     ))}
@@ -251,13 +273,18 @@ export function PacketPathChain({
                         collisionPadding={8}
                         keepMounted
                     >
-                        {({ payload }) =>
-                            payload ? (
-                                <HopDetails entry={payload} onSelect={onSelect} />
+                        {({ payload }) => {
+                            const current =
+                                payload && hops.find((hop) => hop.id === payload.hop.id);
+                            return payload && current ? (
+                                <HopDetails
+                                    entry={{ ...payload, hop: current }}
+                                    onSelect={onSelect}
+                                />
                             ) : (
                                 <PopoverTitle render={<h3 />}>{label} hop details</PopoverTitle>
-                            )
-                        }
+                            );
+                        }}
                     </PopoverContent>
                 </Popover>
             )}

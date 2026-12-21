@@ -80,6 +80,7 @@ const hideFilters = (page) => page.getByRole("button", { name: "Hide filters", e
 const closeFilters = (page) =>
     page.getByRole("button", { name: "Close filters", exact: true }).or(hideFilters(page));
 const inspector = (page) => page.getByRole("region", { name: "Reception details", exact: true });
+const serverArrival = (details) => details.locator('dt:text-is("Server arrival") + dd time');
 const resizeFilters = (page) =>
     page.getByRole("separator", { name: "Resize packet filters", exact: true });
 const resizeDetails = (page) =>
@@ -745,7 +746,7 @@ test("desktop reception details opens an inline inspector, browses, and restores
         await first.locator("td").first().click();
         const details = inspector(page);
         await details.waitFor();
-        const timestamp = details.locator("time");
+        const timestamp = serverArrival(details);
         const initial = await timestamp.getAttribute("datetime");
         await page.keyboard.press("ArrowDown");
         assert.notEqual(await timestamp.getAttribute("datetime"), initial);
@@ -841,15 +842,15 @@ test("mobile light/dark and enlarged text keep search, filters, details and navi
                         await opener.press("Enter");
                         const drawer = detailDrawer(page);
                         await verifyDrawerEdge(drawer, "right", page.viewportSize());
-                        const previous = await drawer.locator("time").getAttribute("datetime");
+                        const previous = await serverArrival(drawer).getAttribute("datetime");
                         await drawer.getByRole("button", { name: "Next", exact: true }).tap();
                         assert.notEqual(
-                            await drawer.locator("time").getAttribute("datetime"),
+                            await serverArrival(drawer).getAttribute("datetime"),
                             previous,
                         );
                         await drawer.getByRole("button", { name: "Previous", exact: true }).tap();
                         assert.equal(
-                            await drawer.locator("time").getAttribute("datetime"),
+                            await serverArrival(drawer).getAttribute("datetime"),
                             previous,
                         );
                         await drawer
@@ -1331,7 +1332,7 @@ test("resizing between desktop panels and mobile drawers preserves filters, sear
         await search.fill("a41000");
         assert.equal(await rows(page).count(), 2);
         await rows(page).first().press("Enter");
-        const selected = await inspector(page).locator("time").getAttribute("datetime");
+        const selected = await serverArrival(inspector(page)).getAttribute("datetime");
         const rails = [filterRail(page), inspector(page)];
         const widths = () =>
             Promise.all(rails.map(async (panel) => (await panel.boundingBox()).width));
@@ -1347,7 +1348,7 @@ test("resizing between desktop panels and mobile drawers preserves filters, sear
         await verifyDrawerEdge(drawer, "right", page.viewportSize());
         assert.equal(await resizeFilters(page).count(), 0);
         assert.equal(await resizeDetails(page).count(), 0);
-        assert.equal(await drawer.locator("time").getAttribute("datetime"), selected);
+        assert.equal(await serverArrival(drawer).getAttribute("datetime"), selected);
         assert.ok(await drawer.evaluate((node) => node.contains(document.activeElement)));
         await drawer.getByRole("button", { name: "Close reception details" }).focus();
         await page.setViewportSize({ width: 1440, height: 900 });
@@ -1358,7 +1359,7 @@ test("resizing between desktop panels and mobile drawers preserves filters, sear
             "Desktop widths survive the mobile layout",
         );
         assert.equal(await drawer.count(), 0);
-        assert.equal(await inspector(page).locator("time").getAttribute("datetime"), selected);
+        assert.equal(await serverArrival(inspector(page)).getAttribute("datetime"), selected);
         assert.ok(await inspector(page).evaluate((node) => node.contains(document.activeElement)));
         assert.equal(await search.inputValue(), "a41000");
         assert.equal(await rows(page).count(), 2);
@@ -1689,7 +1690,7 @@ test("the compact toolbar fits arrival filter and reception actions without orph
                 );
             }
             await page.keyboard.press("Enter");
-            assert.equal(await drawer.locator("time").getAttribute("datetime"), arrival);
+            assert.equal(await serverArrival(drawer).getAttribute("datetime"), arrival);
             await hideDetails(drawer).press("Enter");
             await reopen.and(page.locator(":focus")).waitFor();
             assert.equal(await rows(page).count(), 1);
@@ -1755,7 +1756,10 @@ test("disabled reception arrows lose pointer affordances without losing keyboard
             );
             await page.keyboard.press("Enter");
             await page.keyboard.press("Space");
-            assert.deepEqual(await dateTimes(details), ["2026-11-19T14:00:16.071Z"]);
+            assert.equal(
+                await serverArrival(details).getAttribute("datetime"),
+                "2026-11-19T14:00:16.071Z",
+            );
             await next.press("Enter");
             assert.ok((await previous.isEnabled()) && (await next.isDisabled()));
             assert.equal((await appearance(previous)).color, enabled.color);
@@ -1764,7 +1768,7 @@ test("disabled reception arrows lose pointer affordances without losing keyboard
     }
 });
 
-test("the inspector toolbar opens the full overview and follows an excluded same-code hearing by identity", async () => {
+test("the inspector opens full details directly and follows an excluded same-code hearing by identity", async () => {
     await withPackets({ viewport: { width: 1024, height: 844 } }, async (page) => {
         const search = page.getByRole("searchbox", { name: "Search by packet code" });
         await search.fill("a41000");
@@ -1773,30 +1777,35 @@ test("the inspector toolbar opens the full overview and follows an excluded same
         const summary = inspector(page);
         const previous = summary.getByRole("button", { name: "Previous", exact: true });
         const next = summary.getByRole("button", { name: "Next", exact: true });
-        const view = summary.getByRole("button", { name: "Full overview", exact: true });
+        const overview = summary.getByRole("region", { name: "Packet overview", exact: true });
+        assert.equal(await overview.getAttribute("data-overview-reception"), "reception-0-1");
+        assert.equal(await summary.getByRole("button", { name: "Show full details" }).count(), 0);
         assert.ok(await previous.isDisabled());
         await next.press("Enter");
-        assert.deepEqual(await dateTimes(summary), ["2026-11-19T14:00:00.000Z"]);
+        assert.equal(await overview.getAttribute("data-overview-reception"), "reception-0-0");
         assert.ok(await next.isDisabled());
         await next.press("ArrowUp");
-        assert.deepEqual(await dateTimes(summary), ["2026-11-19T14:00:16.071Z"]);
+        assert.equal(await overview.getAttribute("data-overview-reception"), "reception-0-1");
         await resizeDetails(page).press("End");
-        const [upBox, downBox, viewBox, frame] = await Promise.all(
-            [previous, next, view, summary].map((node) => node.boundingBox()),
+        const copy = summary.getByRole("button", { name: "Copy link", exact: true });
+        const [upBox, downBox, copyBox, frame] = await Promise.all(
+            [previous, next, copy, summary].map((node) => node.boundingBox()),
         );
-        assert.ok(Math.abs(upBox.y - viewBox.y) <= 1 && Math.abs(downBox.y - viewBox.y) <= 1);
+        const center = (box) => box.y + box.height / 2;
+        assert.ok(
+            [upBox, downBox].every((box) => Math.abs(center(box) - center(copyBox)) <= 1),
+            JSON.stringify({ upBox, downBox, copyBox, frame }),
+        );
         assert.ok(
             upBox.width <= 44 &&
                 downBox.width <= 44 &&
-                frame.x + frame.width - viewBox.x - viewBox.width <= 13,
+                downBox.x + downBox.width <= copyBox.x &&
+                frame.x + frame.width - copyBox.x - copyBox.width <= 13,
         );
-        const glyph = view.locator('svg[data-glyph="arrow-up-right"]');
-        assert.equal(await glyph.getAttribute("aria-hidden"), "true");
-        const restingFill = await view.evaluate((node) => getComputedStyle(node).backgroundColor);
-        assert.equal(restingFill, "rgba(0, 0, 0, 0)");
-        await view.hover();
+        const restingFill = await copy.evaluate((node) => getComputedStyle(node).backgroundColor);
+        await copy.hover();
         assert.notEqual(
-            await view.evaluate((node) => getComputedStyle(node).backgroundColor),
+            await copy.evaluate((node) => getComputedStyle(node).backgroundColor),
             restingFill,
         );
 
@@ -1809,11 +1818,7 @@ test("the inspector toolbar opens the full overview and follows an excluded same
         assert.equal(await rows(page).count(), 1);
         const listScroll = () => scroller(page).evaluate((node) => node.scrollTop);
         const before = await listScroll();
-        await view.press("Enter");
-        const panel = page.getByRole("region", { name: "Reception inspector", exact: true });
-        const overview = panel.getByRole("region", { name: "Packet overview", exact: true });
-        const heading = panel.getByRole("heading", { name: "Packet overview", exact: true });
-        await heading.and(page.locator(":focus")).waitFor();
+        const heading = summary.getByRole("heading", { name: "Reception details", exact: true });
         assert.equal(await overview.getAttribute("data-overview-reception"), "reception-0-1");
         assert.match(
             await overview.getByRole("region", { name: "Reception", exact: true }).innerText(),
@@ -1821,15 +1826,13 @@ test("the inspector toolbar opens the full overview and follows an excluded same
         );
         assert.match(
             await overview.getByRole("region", { name: "Exact packet", exact: true }).innerText(),
-            /Hilltop repeater/,
+            /Hilltop/,
         );
         assert.ok(
             await overview
                 .getByRole("region", { name: "Remaining route", exact: true })
                 .isVisible(),
         );
-        await heading.press("ArrowDown");
-        assert.equal(await overview.getAttribute("data-overview-reception"), "reception-0-1");
         await overview.getByRole("button", { name: /^Browse \d+ hearings$/ }).press("Enter");
         const duplicate = overview.getByRole("button", {
             name: "Open hearing at Vilnius 1: A41000, 2026-11-19T14:00:00.000Z",
@@ -1840,29 +1843,30 @@ test("the inspector toolbar opens the full overview and follows an excluded same
         assert.equal(await overview.getAttribute("data-overview-reception"), "reception-0-0");
         assert.equal(await listScroll(), before);
         assert.equal(await opener.getAttribute("aria-current"), null);
-        await panel
-            .getByRole("button", { name: "Back to reception details", exact: true })
-            .press("Enter");
-        await view.and(page.locator(":focus")).waitFor();
-        assert.deepEqual(await dateTimes(summary), ["2026-11-19T14:00:00.000Z"]);
+        assert.equal(
+            await serverArrival(summary).getAttribute("datetime"),
+            "2026-11-19T14:00:00.000Z",
+        );
         assert.ok(
             await summary.getByText("Outside the current filter", { exact: true }).isVisible(),
         );
         assert.ok((await previous.isDisabled()) && (await next.isDisabled()));
         assert.equal(await listScroll(), before);
-        await view.press("Enter");
-        await detailClose(panel).press("Enter");
-        await panel.waitFor({ state: "hidden" });
+        await detailClose(summary).press("Enter");
+        await summary.waitFor({ state: "hidden" });
         await opener.and(page.locator(":focus")).waitFor();
         assert.equal(await search.inputValue(), "a41000");
         assert.equal(await rows(page).count(), 1);
         await opener.press("Enter");
-        assert.deepEqual(await dateTimes(summary), ["2026-11-19T14:00:16.071Z"]);
+        assert.equal(
+            await serverArrival(summary).getAttribute("datetime"),
+            "2026-11-19T14:00:16.071Z",
+        );
         await noDocumentOverflow(page);
     });
 });
 
-test("the touch reception toolbar opens overview in the same drawer and restores focus on Back and close", async () => {
+test("touch opens full details and browses in the same drawer, restoring focus on hide and close", async () => {
     await withPackets(
         { viewport: { width: 320, height: 700 }, isMobile: true, hasTouch: true },
         async (page) => {
@@ -1872,8 +1876,11 @@ test("the touch reception toolbar opens overview in the same drawer and restores
             const summary = detailDrawer(page);
             const previous = summary.getByRole("button", { name: "Previous", exact: true });
             const next = summary.getByRole("button", { name: "Next", exact: true });
-            const view = summary.getByRole("button", { name: "Full overview", exact: true });
-            for (const control of [previous, next, view]) {
+            const copy = summary.getByRole("button", { name: "Copy link", exact: true });
+            const sameDrawer = await summary.elementHandle();
+            const overview = summary.getByRole("region", { name: "Packet overview", exact: true });
+            assert.equal(await overview.getAttribute("data-overview-reception"), "reception-0-3");
+            for (const control of [previous, next, copy]) {
                 const box = await control.boundingBox();
                 const nextBox = await next.boundingBox();
                 assert.ok(box.width >= 44 && box.height >= 44 && Math.abs(box.y - nextBox.y) <= 1);
@@ -1886,30 +1893,21 @@ test("the touch reception toolbar opens overview in the same drawer and restores
             );
             assert.equal(await opener.getAttribute("aria-current"), "true");
             await next.tap();
-            assert.deepEqual(await dateTimes(summary), ["2026-11-19T14:00:32.142Z"]);
-            const sameDrawer = await summary.elementHandle();
-            await view.tap();
-            const drawer = page.getByRole("dialog", { name: "Packet overview", exact: true });
-            const overview = drawer.getByRole("region", { name: "Packet overview", exact: true });
-            assert.ok(await drawer.evaluate((node, original) => node === original, sameDrawer));
+            assert.ok(await summary.evaluate((node, original) => node === original, sameDrawer));
             assert.equal(await overview.getAttribute("data-overview-reception"), "reception-0-2");
             const prefix = overview.getByRole("button", { name: /^Inspect prefix 1:/ });
             await prefix.press("ArrowDown");
             assert.equal(await overview.getAttribute("data-overview-reception"), "reception-0-2");
             await prefix.tap();
             assert.ok(await overview.getByText("Assessment pick", { exact: true }).isVisible());
-            await drawer
-                .getByRole("button", { name: "Back to reception details", exact: true })
-                .tap();
-            await view.and(page.locator(":focus")).waitFor();
-            await view.tap();
-            await hideDetails(drawer).tap();
+            await hideDetails(summary).tap();
             await opener.and(page.locator(":focus")).waitFor();
             await showDetails(page).tap();
-            await drawer
-                .getByRole("button", { name: "Back to reception details", exact: true })
-                .tap();
-            assert.deepEqual(await dateTimes(summary), ["2026-11-19T14:00:32.142Z"]);
+            assert.equal(await overview.getAttribute("data-overview-reception"), "reception-0-2");
+            assert.equal(
+                await serverArrival(summary).getAttribute("datetime"),
+                "2026-11-19T14:00:32.142Z",
+            );
             await detailClose(summary).tap();
             await opener.and(page.locator(":focus")).waitFor();
             assert.equal(await showDetails(page).count(), 0);
@@ -1922,32 +1920,25 @@ test("packet overview keeps the exact hearing while crossing the inspector and d
     await withPackets({ viewport: { width: 1440, height: 844 } }, async (page) => {
         await page.getByRole("searchbox", { name: "Search by packet code" }).fill("a41000");
         await reception(page, "reception-0-0").press("Enter");
-        const view = page.getByRole("button", { name: "Full overview", exact: true });
-        await view.press("Enter");
-        const panel = page.getByRole("region", { name: "Reception inspector", exact: true });
-        const heading = page.getByRole("heading", { name: "Packet overview", exact: true });
-        await heading.and(page.locator(":focus")).waitFor();
+        const panel = inspector(page);
+        await panel.getByRole("button", { name: "Copy link" }).focus();
         for (const width of [390, 1440]) {
             await page.setViewportSize({ width, height: 844 });
-            const surface =
-                width < 1024
-                    ? page.getByRole("dialog", { name: "Packet overview", exact: true })
-                    : panel;
+            const surface = width < 1024 ? detailDrawer(page) : panel;
             const overview = surface.getByRole("region", { name: "Packet overview", exact: true });
             await overview.waitFor();
             assert.equal(await overview.getAttribute("data-overview-reception"), "reception-0-0");
             await surface.and(page.locator(":focus-within")).waitFor();
             assert.ok(await overview.evaluate((node) => node.clientWidth === node.scrollWidth));
         }
-        await panel
-            .getByRole("button", { name: "Back to reception details", exact: true })
-            .press("Enter");
-        await view.and(page.locator(":focus")).waitFor();
-        assert.deepEqual(await dateTimes(inspector(page)), ["2026-11-19T14:00:00.000Z"]);
+        assert.equal(
+            await serverArrival(panel).getAttribute("datetime"),
+            "2026-11-19T14:00:00.000Z",
+        );
     });
 });
 
-test("reception facts are compact and overview Back fits in the title bar through enlarged text", async () => {
+test("full reception facts and title bar fit through enlarged text", async () => {
     for (const [width, fontSize] of [
         [390, 16],
         [1440, 16],
@@ -1963,70 +1954,54 @@ test("reception facts are compact and overview Back fits in the title bar throug
                 await page.getByRole("searchbox", { name: "Search by packet code" }).fill("a41001");
                 await reception(page, "reception-0-3").press("Enter");
                 const summary = touch ? detailDrawer(page) : inspector(page);
-                const facts = summary.locator("dl");
-                assert.ok(await facts.evaluate((node) => node.scrollWidth <= node.clientWidth));
+                const facts = summary.locator(".packet-inspection-facts dl");
+                assert.equal(await facts.count(), 2);
+                assert.ok(
+                    await facts.evaluateAll((lists) =>
+                        lists.every((node) => node.scrollWidth <= node.clientWidth),
+                    ),
+                );
                 if (fontSize === 16) {
-                    const first = await summary.getByText("Code", { exact: true }).boundingBox();
-                    const end = await summary
-                        .getByText("Group text · channel hash 2c", { exact: true })
-                        .boundingBox();
+                    const first = await summary.locator(".packet-identity-line").boundingBox();
+                    const end = await summary.getByText("Broker", { exact: true }).boundingBox();
                     const scope = await summary.getByText("Scope", { exact: true }).boundingBox();
                     const arrival = await summary
-                        .getByText("Arrival (Vilnius)", { exact: true })
+                        .getByText("Server arrival", { exact: true })
                         .boundingBox();
                     const panel = await summary.boundingBox();
                     assert.ok(
-                        first.y - panel.y <= (touch ? 110 : 85),
-                        "The fact grid starts directly below the compact controls",
+                        first.y < arrival.y && arrival.y < end.y,
+                        "Identity, arrival and observer facts are visible in reading order",
                     );
                     assert.ok(
                         end.y + end.height - panel.y <= 310,
-                        "The summary remains in the initial reading area",
+                        "The full reception remains in the initial reading area",
                     );
                     assert.ok(
-                        Math.abs(scope.y - arrival.y) <= 1 && scope.x < arrival.x,
-                        "Scope and Arrival share one row",
+                        Math.abs(scope.x - arrival.x) <= 1 && arrival.y < scope.y,
+                        "Reception comes before exact-packet facts, with aligned labels",
                     );
                 }
 
-                const view = summary.getByRole("button", { name: "Full overview", exact: true });
-                await view.press("Enter");
                 const overview = page.getByRole("region", { name: "Packet overview", exact: true });
-                const heading = page.getByRole("heading", { name: "Packet overview", exact: true });
-                const back = page.getByRole("button", {
-                    name: "Back to reception details",
+                const heading = page.getByRole("heading", {
+                    name: "Reception details",
                     exact: true,
                 });
-                const close = detailClose(
-                    touch
-                        ? page.getByRole("dialog", { name: "Packet overview", exact: true })
-                        : page.getByRole("region", { name: "Reception inspector", exact: true }),
-                );
-                await heading.and(page.locator(":focus")).waitFor();
-                const [backBox, titleBox, closeBox, overviewBox] = await Promise.all(
-                    [back, heading, close, overview].map((node) => node.boundingBox()),
+                const [titleBox, hideBox, closeBox] = await Promise.all(
+                    [heading, hideDetails(summary), detailClose(summary)].map((node) =>
+                        node.boundingBox(),
+                    ),
                 );
                 assert.ok(
-                    backBox.x + backBox.width <= titleBox.x + 1 &&
-                        titleBox.x + titleBox.width <= closeBox.x + 1,
-                );
-                assert.ok(
-                    overviewBox.y -
-                        Math.max(
-                            backBox.y + backBox.height,
-                            titleBox.y + titleBox.height,
-                            closeBox.y + closeBox.height,
-                        ) <=
-                        8,
-                    "Back and Close stay in the title bar rather than consuming a separate strip",
+                    titleBox.x + titleBox.width <= hideBox.x + 1 &&
+                        hideBox.x + hideBox.width <= closeBox.x + 1,
                 );
                 if (touch)
                     assert.ok(
-                        [backBox, closeBox].every((box) => box.width >= 44 && box.height >= 44),
+                        [hideBox, closeBox].every((box) => box.width >= 44 && box.height >= 44),
                     );
                 assert.ok(await overview.evaluate((node) => node.scrollWidth <= node.clientWidth));
-                await back.press("Enter");
-                await view.and(page.locator(":focus")).waitFor();
             },
         );
     }
@@ -2192,7 +2167,10 @@ test("keyboard activates exact duplicate-code receptions and continues through v
                     ),
                 ),
         );
-        assert.deepEqual(await dateTimes(details), ["2026-11-20T13:59:49.285Z"]);
+        assert.equal(
+            await serverArrival(details).getAttribute("datetime"),
+            "2026-11-20T13:59:49.285Z",
+        );
         await page.keyboard.press("Escape");
         await details.waitFor({ state: "hidden" });
         assert.equal(
@@ -2207,7 +2185,10 @@ test("keyboard activates exact duplicate-code receptions and continues through v
         await page.keyboard.press("Space");
         await details.waitFor();
         assert.equal(await selected.getAttribute("data-reception-id"), "reception-95-82");
-        assert.deepEqual(await dateTimes(details), ["2026-11-20T13:59:38.571Z"]);
+        assert.equal(
+            await serverArrival(details).getAttribute("datetime"),
+            "2026-11-20T13:59:38.571Z",
+        );
         await page.keyboard.press("Escape");
         await details.waitFor({ state: "hidden" });
         assert.ok(await duplicateRows.nth(1).evaluate((node) => node === document.activeElement));
@@ -2267,8 +2248,11 @@ test("the inline packet inspector updates in place and retains an excluded exact
         await code.click();
         await details.waitFor();
         assert.ok(await first.evaluate((node) => node === document.activeElement));
-        assert.ok(await details.getByText("Tag 4294967295", { exact: true }).isVisible());
-        assert.match(await details.locator("time").innerText(), /15:59:49/);
+        assert.equal(
+            await details.locator('dt:text-is("Trace tag") + dd').innerText(),
+            "4294967295",
+        );
+        assert.match(await serverArrival(details).innerText(), /15:59:49/);
         const original = await details.elementHandle();
 
         const region = second.getByRole("cell", { name: "VNO", exact: true });
@@ -2278,7 +2262,10 @@ test("the inline packet inspector updates in place and retains an excluded exact
         assert.equal(await second.getAttribute("aria-current"), "true");
         assert.equal(await second.getAttribute("aria-haspopup"), null);
         assert.equal(await selected.getAttribute("data-reception-id"), "reception-95-82");
-        assert.deepEqual(await dateTimes(details), ["2026-11-20T13:59:38.571Z"]);
+        assert.equal(
+            await serverArrival(details).getAttribute("datetime"),
+            "2026-11-20T13:59:38.571Z",
+        );
         await list.getByRole("columnheader", { name: "Code", exact: true }).click();
         assert.ok(await details.isVisible(), "A column header click leaves details open");
         await region.click();
@@ -2311,7 +2298,10 @@ test("the inline packet inspector updates in place and retains an excluded exact
             await selected.evaluate(hasUniformBorder, "2px"),
             "Keyboard focus has a continuous, thicker border",
         );
-        assert.deepEqual(await dateTimes(details), ["2026-11-20T13:59:27.857Z"]);
+        assert.equal(
+            await serverArrival(details).getAttribute("datetime"),
+            "2026-11-20T13:59:27.857Z",
+        );
 
         const edit = arrivalEdit(page);
         await edit.click();
@@ -2322,7 +2312,10 @@ test("the inline packet inspector updates in place and retains an excluded exact
         assert.ok(
             await details.getByText("Outside the current filter", { exact: true }).isVisible(),
         );
-        assert.deepEqual(await dateTimes(details), ["2026-11-20T13:59:27.857Z"]);
+        assert.equal(
+            await serverArrival(details).getAttribute("datetime"),
+            "2026-11-20T13:59:27.857Z",
+        );
         assert.equal(await selected.count(), 0);
         for (const name of ["Previous", "Next"])
             assert.ok(await details.getByRole("button", { name, exact: true }).isDisabled());
@@ -2428,7 +2421,10 @@ test("inspector navigation prefetches before loaded history ends and scrolls onl
 
         for (let index = 0; index < 14; index += 1) await page.keyboard.press("ArrowDown");
         assert.equal(await selected.getAttribute("data-reception-id"), "reception-95-51");
-        assert.deepEqual(await dateTimes(details), ["2026-11-20T13:54:06.428Z"]);
+        assert.equal(
+            await serverArrival(details).getAttribute("datetime"),
+            "2026-11-20T13:54:06.428Z",
+        );
         assert.ok(await close.evaluate((node) => node === document.activeElement));
         const end = await position();
         assert.ok(end.top > start.top && end.left === start.left && end.pageTop === start.pageTop);
@@ -2478,7 +2474,10 @@ test("the mobile details drawer keeps focus while keyboard navigation skips feed
             assert.equal(await selected.getAttribute("data-reception-id"), "reception-95-83");
             await page.keyboard.press("ArrowDown");
             assert.equal(await selected.getAttribute("data-reception-id"), "reception-95-82");
-            assert.deepEqual(await dateTimes(details), ["2026-11-20T13:59:38.571Z"]);
+            assert.equal(
+                await serverArrival(details).getAttribute("datetime"),
+                "2026-11-20T13:59:38.571Z",
+            );
             assert.match(await status.innerText(), /A46F29.*VNO/);
             assert.ok(await details.evaluate((node, original) => node === original, drawer));
             assert.ok(await focus.evaluate((node) => node === document.activeElement));
@@ -2494,7 +2493,10 @@ test("the mobile details drawer keeps focus while keyboard navigation skips feed
             await details.waitFor({ state: "hidden" });
             await opener.and(page.locator(":focus")).waitFor();
             await showDetails(page).tap();
-            assert.deepEqual(await dateTimes(details), ["2026-11-20T13:59:06.428Z"]);
+            assert.equal(
+                await serverArrival(details).getAttribute("datetime"),
+                "2026-11-20T13:59:06.428Z",
+            );
             await close.press("Enter");
             await details.waitFor({ state: "hidden" });
             await opener.and(page.locator(":focus")).waitFor();
@@ -2520,15 +2522,12 @@ test("reception details separate Transport and Scope in the desktop inspector an
                     await row.getByRole("cell", { name: "T·Direct #baltics", exact: true }).click();
                 const details = touch ? detailDrawer(page) : inspector(page);
                 await details.waitFor();
-                const fact = (name) =>
-                    details
-                        .locator("dl > div")
-                        .filter({ has: page.getByText(name, { exact: true }) });
+                const fact = (name) => details.locator(`dt:text-is("${name}") + dd`);
                 const transport = fact("Transport");
                 const scope = fact("Scope");
-                const arrival = fact("Arrival (Vilnius)");
-                assert.equal(await transport.locator("dd").innerText(), "T·Direct");
-                const scopeValue = scope.locator("dd code");
+                const arrival = fact("Server arrival");
+                assert.equal(await transport.innerText(), "T·Direct");
+                const scopeValue = scope.locator("code");
                 assert.equal(await scopeValue.innerText(), "#baltics");
                 assert.equal(
                     await scopeValue.evaluate((node) => getComputedStyle(node).color),
@@ -2541,7 +2540,7 @@ test("reception details separate Transport and Scope in the desktop inspector an
                 if (touch)
                     await details.getByRole("button", { name: "Previous", exact: true }).tap();
                 else await page.keyboard.press("ArrowUp");
-                const noScope = scope.getByText("No scope", { exact: true });
+                const noScope = details.getByText("No scope", { exact: true });
                 assert.ok(await noScope.isVisible());
                 assert.notEqual(
                     await noScope.evaluate((node) => getComputedStyle(node).color),

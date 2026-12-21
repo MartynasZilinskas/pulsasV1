@@ -24,6 +24,11 @@ public class MeshChannelMessage(IMeshChannelReadManager.MessageRow row)
     public Instant LastArrivedAt => row.LastArrivedAt;
     public long ReceptionCount => row.ReceptionCount;
 
+    public Task<MeshChannel?> GetChannelAsync(
+        MeshChannelByIdDataLoader channels,
+        CancellationToken cancellationToken
+    ) => channels.LoadAsync(ChannelId, cancellationToken);
+
     public async Task<MeshPacket> GetFirstPacketAsync(
         PacketByIdDataLoader packets,
         CancellationToken cancellationToken

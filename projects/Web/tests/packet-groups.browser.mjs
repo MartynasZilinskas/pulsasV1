@@ -11,12 +11,23 @@ const group = uuid(10),
     standalone = uuid(3);
 const at = (second) => `2026-11-20T14:00:0${second}Z`;
 const sequenceTime = (n) => new Date(Date.parse(at(0)) + n * 2).toISOString();
-const observer = { id: uuid(20), name: "Vilnius 1", publicKey: "abcd" };
+const observer = { id: uuid(20), name: "Vilnius 1", publicKey: `0c3222${"8".repeat(52)}c4878a` };
+const advertiser = {
+    id: uuid(21),
+    publicKey: `A1${"e".repeat(62)}`,
+    name: "Hilltop",
+    role: "REPEATER",
+    advertPathPrefixWidth: "ONE_BYTE",
+    sourceType: "ObservedAdvert",
+    regionCode: "VNO",
+    location: null,
+};
 const payload = {
     __typename: "AdvertPayload",
     type: 4,
-    name: "Hilltop",
+    name: "LT-KM Panerys C14A 🦗",
     role: "REPEATER",
+    publicKey: advertiser.publicKey.toLowerCase(),
     signatureStatus: "VERIFIED",
 };
 const hearing = (id) => ({
@@ -85,6 +96,7 @@ const nodes = (items, cursor) =>
 
 test("Groups use authoritative history, bounded evidence and shared reception selection", async (t) => {
     const vite = await createServer({
+        envFile: false,
         cacheDir: "../../.tmp/vite-group-test",
         server: { port: 0, hmr: false, watch: null },
         define: { "import.meta.env.PULSAS_GRAPHQL_SOCKET_URL": '"ws://127.0.0.1:1/graphql/ws"' },
@@ -138,6 +150,9 @@ test("Groups use authoritative history, bounded evidence and shared reception se
         sequence,
         holdHistogram,
         scopeName = "#lt",
+        groupPayload = payload,
+        lastArrival,
+        adjacentGroup,
         updated = 0,
         offPage = false,
         failMembership = false,
@@ -175,7 +190,49 @@ test("Groups use authoritative history, bounded evidence and shared reception se
             });
         }
         if (url.pathname !== "/graphql") return route.continue();
-        const { operationName, variables: v = {} } = route.request().postDataJSON();
+        const { operationName, variables: v = {}, query } = route.request().postDataJSON();
+        if (!operationName && query.startsWith("query Channels("))
+            return route.fulfill({ json: { data: { meshChannels: nodes([]) } } });
+        if (!operationName && query.startsWith("query ChannelMessages(")) {
+            const chat = groupPayload.chatMessage;
+            const message = {
+                ...chat,
+                sentAt: at(1),
+                firstArrivedAt: at(2),
+                lastArrivedAt: at(6),
+                firstPacket: { ...hearing(rx).packet, payload: groupPayload },
+                receptionCount: 7,
+            };
+            return route.fulfill({
+                json: {
+                    data: {
+                        meshChannelById: {
+                            ...chat.channel,
+                            __typename: "MeshChannel",
+                            kind: "HASHTAG",
+                            latestMessage: message,
+                            messages: nodes([
+                                { ...message, id: uuid(94), text: "A different message" },
+                                message,
+                            ]),
+                        },
+                    },
+                },
+            });
+        }
+        if (!operationName && query.startsWith("query MessageReceptions(")) {
+            requests.push({ operationName: "MessageReceptions", ...v });
+            return route.fulfill({
+                json: {
+                    data: {
+                        meshChannelMessageById: {
+                            __typename: "MeshChannelMessage",
+                            receptions: { ...nodes([hearing(rx)]), totalCount: 1 },
+                        },
+                    },
+                },
+            });
+        }
         requests.push({ operationName, ...v });
         if (operationName === "GroupOverview") {
             await holdOverview;
@@ -213,8 +270,8 @@ test("Groups use authoritative history, bounded evidence and shared reception se
             displayAlias: "G-7K3M9X2W",
             scopeName: updated ? null : scopeName,
             unresolvedScopeCode: updated ? "BEEF" : null,
-            payload,
-            payloadType: "ADVERT",
+            payload: groupPayload,
+            payloadType: groupPayload.type === 5 ? "GROUP_TEXT" : "ADVERT",
             payloadVersion: 0,
             summary:
                 updated && !v.filter?.arrivedFrom
@@ -224,7 +281,7 @@ test("Groups use authoritative history, bounded evidence and shared reception se
                           pathCount: 3 + updated,
                           firstArrivedAt: at(0),
                       }
-                    : summary,
+                    : { ...summary, lastArrivedAt: lastArrival ?? summary.lastArrivedAt },
             full: { ...summary, receptionCount: 11 + updated, pathCount: 4 + updated },
         };
         const failure = {
@@ -258,13 +315,23 @@ test("Groups use authoritative history, bounded evidence and shared reception se
                     firstArrivedAt: at(2),
                     firstReceptionId: rx,
                 },
+                {
+                    node: { code: "KUN" },
+                    receptionCount: 3,
+                    firstArrivedAt: lastArrival ?? at(5),
+                    firstReceptionId: other,
+                },
             ]),
-            observers: connection([{ node: observer, receptionCount: 3, possibleRepeatCount: 1 }]),
             receptions: v.reception
                 ? connection([edge(v.reception)])
                 : connection([edge(v.after ? other : rx)], v.after ? null : "next-rx"),
         };
         let history = nodes(updated ? [failure, item] : [item, failure]);
+        if (adjacentGroup) {
+            item.summary = { ...summary, pathCount: 1, observerCount: 1 };
+            evidence.paths = nodes(paths.slice(0, 1));
+            history = nodes([item, { ...item, ...adjacentGroup }]);
+        }
         if (sequence) {
             const makeRow = (n) =>
                 n === 956.5
@@ -303,7 +370,10 @@ test("Groups use authoritative history, bounded evidence and shared reception se
         }
         const data =
             {
-                NodeRegistry: { meshNodes: connection() },
+                NodeRegistry: {
+                    minimumAdvertPrefixBytes: 1,
+                    meshNodes: nodes([advertiser]),
+                },
                 InitialMapCenter: { initialMapCenter: null },
                 GroupMapAssessments: {
                     first: { ...hearing(v.id), pathAssessment: null },
@@ -321,7 +391,11 @@ test("Groups use authoritative history, bounded evidence and shared reception se
                     meshPacketGroupById:
                         revoked || absentOverview
                             ? { __typename: "MeshPacketGroupNotFoundError" }
-                            : { ...item, evidence },
+                            : {
+                                  ...item,
+                                  ...(adjacentGroup?.id === v.id && adjacentGroup),
+                                  evidence,
+                              },
                 },
                 PacketGroup: {
                     meshPacketGroupById: revoked
@@ -359,6 +433,10 @@ test("Groups use authoritative history, bounded evidence and shared reception se
     const table = page.locator("[data-packet-table-scroll] table");
     const mode = page.locator('[aria-label="Packet view"]');
     const panel = page.locator("[data-overview-group]");
+    const observations = panel.getByRole("region", { name: "Observations", exact: true });
+    const directPath = observations.getByRole("button", { name: /^Direct\b/ });
+    const shortPath = observations.getByRole("button", { name: /^2H a1 b2\b/i });
+    const longPath = observations.getByRole("button", { name: /^3H a1 b2 d4\b/i });
     const advanceReconciliation = () => page.evaluate(() => window.reconcile());
     const waitForLive = (id) =>
         page.waitForFunction(
@@ -368,12 +446,220 @@ test("Groups use authoritative history, bounded evidence and shared reception se
             id,
         );
     await t.test(
+        "group transport adapts to the space left by Scope without moving the row",
+        async () => {
+            const routing = panel.locator(".group-routing");
+            const label = routing.locator(".ks-route-label");
+            const grip = page.getByRole("separator", { name: "Resize group overview" });
+            try {
+                await page.goto(`${origin}/packets?group=${group}`);
+                await shortPath.waitFor();
+                await page.evaluate(() => document.fonts.ready.then(() => true));
+                assert.equal(await label.innerText(), "Transport Flood");
+                const height = (await routing.boundingBox()).height;
+                scopeName = "#the-western-baltics-extra-long";
+                await page.reload();
+                await shortPath.waitFor();
+                for (const width of ["End", "Home"]) {
+                    await grip.press(width);
+                    assert.equal(await label.innerText(), "T-Flood");
+                    const transport = await label.boundingBox();
+                    const scope = await routing.locator(".group-scope").boundingBox();
+                    assert.ok(transport.x + transport.width < scope.x);
+                    assert.equal((await routing.boundingBox()).height, height);
+                    assert.ok(await routing.evaluate((el) => el.scrollWidth <= el.clientWidth));
+                }
+            } finally {
+                scopeName = "#lt";
+            }
+        },
+    );
+    await t.test("Last heard and regional offsets start at First heard", async () => {
+        const times = panel.locator(".group-arrivals time");
+        const regionalTimes = panel.getByRole("region", { name: "Regions" }).locator("time");
+        try {
+            lastArrival = "2026-11-20T14:00:02.201Z";
+            await page.goto(`${origin}/packets?group=${group}`);
+            await shortPath.waitFor();
+            assert.deepEqual(await times.allInnerTexts(), ["1m ago", "+201ms"]);
+            assert.deepEqual(await regionalTimes.allInnerTexts(), ["1m ago", "+201ms"]);
+            assert.equal(await times.last().getAttribute("datetime"), lastArrival);
+            await panel.getByText("All 11").click();
+            await directPath.waitFor();
+            assert.equal(await times.last().innerText(), "+4s");
+            await panel.getByText("Matching 7").click();
+            await shortPath.waitFor();
+            assert.equal(await times.last().innerText(), "+201ms");
+            lastArrival = at(2);
+            await page.reload();
+            await shortPath.waitFor();
+            assert.deepEqual(await times.allInnerTexts(), ["1m ago", "+0ms"]);
+            assert.deepEqual(await regionalTimes.allInnerTexts(), ["1m ago", "1m ago"]);
+        } finally {
+            lastArrival = undefined;
+        }
+    });
+    await t.test(
+        "unverified adverts show only the advertised identity and never link",
+        async () => {
+            try {
+                groupPayload = {
+                    ...payload,
+                    name: "LT-KM Panerys C14A",
+                    signatureStatus: "NOT_CHECKED",
+                };
+                await page.goto(`${origin}/packets?group=${group}`);
+                await shortPath.waitFor();
+                const summary = panel.getByRole("region", { name: "Summary" });
+                await summary.getByText("PC", { exact: true }).waitFor();
+                await summary.getByText("a1eeee..eeeeee", { exact: true }).waitFor();
+                assert.equal(await summary.getByRole("link").count(), 0);
+                assert.equal(await summary.locator('[data-glyph="arrow-up-right"]').count(), 0);
+                groupPayload = { ...groupPayload, name: null, publicKey: null };
+                await page.reload();
+                await shortPath.waitFor();
+                await summary.locator(".ks-role-badge").filter({ hasText: "Repeater" }).waitFor();
+                assert.equal(await summary.getByRole("link").count(), 0);
+                assert.equal(await summary.locator(".ks-public-key").count(), 0);
+            } finally {
+                groupPayload = payload;
+            }
+        },
+    );
+    await t.test(
+        "switching groups renders the final Summary and reserves evidence rows",
+        async () => {
+            const chat = {
+                id: uuid(92),
+                claimedSenderName: "Ada",
+                text: "Ada: Hello",
+                channel: { id: uuid(93), name: "#test" },
+            };
+            adjacentGroup = {
+                id: uuid(11),
+                displayAlias: "G-00000011",
+                payloadType: "GROUP_TEXT",
+                payload: {
+                    __typename: "GroupTextPayload",
+                    type: 5,
+                    channelHash: "d9",
+                    chatMessage: chat,
+                },
+            };
+            try {
+                await page.goto(`${origin}/packets`);
+                await row.waitFor();
+                const summary = panel.getByRole("region", { name: "Summary" });
+                const snapshot = async () => ({
+                    text: await summary.innerText(),
+                    bounds: await summary.boundingBox(),
+                    href: await summary.getByRole("link").getAttribute("href"),
+                    regions: (await panel.getByRole("region", { name: "Regions" }).boundingBox()).y,
+                    observations: (await observations.boundingBox()).y,
+                });
+                for (const id of [group, adjacentGroup.id, group]) {
+                    const gate = Promise.withResolvers();
+                    holdOverview = gate.promise;
+                    const requested = page.waitForRequest((request) => {
+                        if (request.url() !== `${origin}/graphql`) return false;
+                        const { operationName, variables } = request.postDataJSON();
+                        return operationName === "GroupOverview" && variables.id === id;
+                    });
+                    let before;
+                    try {
+                        await page.locator(`tr[data-reception-id="${id}"]`).click();
+                        await requested;
+                        await page.locator(`[data-overview-group="${id}"]`).waitFor();
+                        before = await snapshot();
+                        assert.equal(
+                            before.href,
+                            id === group
+                                ? `/nodes/${advertiser.id}`
+                                : `/channels?channel=${chat.channel.id}&message=${chat.id}`,
+                        );
+                        assert.match(before.text, id === group ? /a1eeee\.\.eeeeee/ : /Hello/);
+                    } finally {
+                        gate.resolve();
+                        holdOverview = undefined;
+                    }
+                    await shortPath.waitFor();
+                    await panel
+                        .getByText(/Refreshing (paths|regions)…/)
+                        .first()
+                        .waitFor({ state: "detached" });
+                    assert.deepEqual(await snapshot(), before);
+                }
+            } finally {
+                adjacentGroup = undefined;
+            }
+        },
+    );
+    await t.test("group chat links select the decoded message, never a hash match", async () => {
+        const body = "Ready at the station (6c7c01b881bdc5b2)";
+        const chat = {
+            id: uuid(92),
+            claimedSenderName: "Ąžuolas",
+            text: `Ąžuolas: ${body}`,
+            channel: { id: uuid(93), name: "#test" },
+        };
+        const url = `${origin}/packets?group=${group}`;
+        try {
+            groupPayload = {
+                __typename: "GroupTextPayload",
+                type: 5,
+                channelHash: "d9",
+                chatMessage: null,
+            };
+            await page.goto(url);
+            await shortPath.waitFor();
+            await panel
+                .locator('[data-tone="amber"]')
+                .filter({ hasText: "Channel hash d9" })
+                .waitFor();
+            assert.equal(await panel.locator('a[href^="/channels"]').count(), 0);
+            groupPayload = { ...groupPayload, chatMessage: chat };
+            await page.reload();
+            const preview = row.getByText(`#test ${chat.text}`, { exact: true });
+            await preview.waitFor();
+            assert.equal(await preview.getAttribute("title"), `#test ${chat.text}`);
+            const channel = preview.getByText("#test", { exact: true });
+            assert.equal(await channel.getAttribute("data-tone"), "blue");
+            assert.equal(
+                await channel.evaluate((badge) => getComputedStyle(badge).borderWidth),
+                "0px",
+            );
+            await panel.getByText(body, { exact: true }).waitFor();
+            await panel.getByText(chat.claimedSenderName, { exact: true }).waitFor();
+            assert.doesNotMatch(await panel.innerText(), /Claimed sender|Ąžuolas:/i);
+            const evidenceRequest = page.waitForRequest(
+                (request) =>
+                    request.url() === `${origin}/graphql` &&
+                    request.postDataJSON().query.startsWith("query MessageReceptions("),
+            );
+            await panel.locator('a[href^="/channels"]').click();
+            await page.waitForURL(
+                (url) =>
+                    url.pathname === "/channels" &&
+                    url.searchParams.get("channel") === chat.channel.id &&
+                    url.searchParams.get("message") === chat.id,
+            );
+            await page.locator(`[data-message-id="${chat.id}"] [aria-expanded="true"]`).waitFor();
+            await page
+                .getByRole("region", { name: "Packet evidence" })
+                .getByText(chat.text, { exact: true })
+                .waitFor();
+            assert.equal((await evidenceRequest).postDataJSON().variables.id, chat.id);
+        } finally {
+            groupPayload = payload;
+        }
+    });
+    await t.test(
         "bounded history stays frozen while full totals and evidence refresh",
         async () => {
             await page.goto(
                 `${origin}/packets?group=${group}&from=${at(0)}&to=${at(7)}&evidence=all`,
             );
-            await panel.getByText("No recorded hops").waitFor();
+            await directPath.waitFor();
             const beforeRange = requests.length;
             updated = 1;
             send({ ...hearing(uuid(5002)), arrivedAt: at(9) });
@@ -388,7 +674,7 @@ test("Groups use authoritative history, bounded evidence and shared reception se
                 !requests.slice(beforeRange).some((r) => r.operationName === "PacketGroupHistory"),
             );
             await panel.getByText("Matching 7").click();
-            await panel.getByText("a1 → b2", { exact: true }).waitFor();
+            await shortPath.waitFor();
             updated = 2;
             send({ ...hearing(uuid(5003)), arrivedAt: at(9) });
             await panel.getByText("All 13").waitFor();
@@ -811,13 +1097,144 @@ test("Groups use authoritative history, bounded evidence and shared reception se
         assert.ok(gaps.fits && Math.abs(gaps.left - gaps.right) <= 2, JSON.stringify(gaps));
     };
     await checkColumns(false);
-    const labels = await page.evaluate(async () =>
-        (await import("/tests/app-agent.mjs")).agent.snapshot().map((entry) => entry.label),
-    );
+    const controlLabels = () =>
+        page.evaluate(async () =>
+            (await import("/tests/app-agent.mjs")).agent
+                .snapshot()
+                .filter((entry) => !entry.offPage)
+                .map((entry) => entry.label),
+        );
+    const labels = await controlLabels();
     assert.ok(labels.includes("Packet view"), labels.join(","));
     const opening = requests.length;
-    await row.press("Enter");
-    await panel.getByText("a1 → b2", { exact: true }).waitFor();
+    const firstOverview = Promise.withResolvers();
+    holdOverview = firstOverview.promise;
+    try {
+        await row.press("Enter");
+        await panel.getByText(scopeName, { exact: true }).waitFor();
+        assert.equal(await panel.getByText("Refreshing group…").count(), 0);
+    } finally {
+        firstOverview.resolve();
+        holdOverview = undefined;
+    }
+    await shortPath.waitFor();
+    await row.press("ArrowRight");
+    await page
+        .getByRole("region", { name: "Group overview", exact: true })
+        .and(page.locator(":focus"))
+        .waitFor();
+    await row.focus();
+    await shortPath.getByText("2H", { exact: true }).waitFor();
+    assert.deepEqual(await shortPath.locator("code").allInnerTexts(), ["a1", "b2"]);
+    assert.doesNotMatch(await shortPath.innerText(), /→/);
+    assert.equal(await observations.getByRole("button", { name: /Inspect hop/i }).count(), 0);
+    const advert = panel.getByRole("region", { name: "Summary" });
+    const nodeLink = advert.locator(`a[href="/nodes/${advertiser.id}"]`);
+    await nodeLink.waitFor();
+    const advertTitle = advert.getByText(payload.name, { exact: true });
+    await advert.getByText("🦗", { exact: true }).waitFor();
+    const advertRole = advert.locator(".ks-role-badge");
+    await advertRole.getByText("Repeater", { exact: true }).waitFor();
+    const advertKey = advert.locator(".ks-public-key");
+    assert.equal(await advertKey.innerText(), "a1eeee..eeeeee");
+    assert.equal(await advertKey.getAttribute("title"), payload.publicKey);
+    const titleBox = await advertTitle.boundingBox();
+    const keyBox = await advertKey.boundingBox();
+    const roleBox = await advertRole.boundingBox();
+    assert.ok(titleBox.y < roleBox.y && Math.abs(titleBox.x - roleBox.x) < 1);
+    assert.ok(keyBox.x > roleBox.x + roleBox.width && roleBox.y < keyBox.y + keyBox.height);
+    const region = panel.getByRole("region", { name: "Regions" });
+    assert.ok((await advert.boundingBox()).y < (await region.boundingBox()).y);
+    assert.ok((await region.boundingBox()).y < (await observations.boundingBox()).y);
+    assert.equal(await region.getByRole("button", { name: /Open first reception in/ }).count(), 2);
+    assert.equal(await panel.getByRole("heading", { name: "Observers" }).count(), 0);
+    assert.equal(await shortPath.getAttribute("aria-expanded"), "false");
+    assert.doesNotMatch(await observations.innerText(), /Heard by|Flood history|byte prefixes/);
+    const overviewLabels = await controlLabels();
+    assert.ok(overviewLabels.includes("Path receptions"), overviewLabels.join(","));
+    const center = async (label) => {
+        const box = await label.boundingBox();
+        return box.y + box.height / 2;
+    };
+    const checkArrow = async (link, label) => {
+        const arrow = link.locator('[data-glyph="arrow-up-right"]');
+        const text = await label.boundingBox();
+        assert.ok((await arrow.boundingBox()).x > text.x + text.width);
+        assert.ok(Math.abs((await center(arrow)) - (await center(label))) < 2);
+    };
+    await checkArrow(nodeLink, advertTitle);
+    assert.doesNotMatch(await advert.innerText(), /Public key/i);
+    assert.equal(await advert.getByRole("button", { name: "Copy public key" }).count(), 0);
+    const codeStyle = (root) =>
+        root.locator(".packet-reception-code").evaluate((el) => {
+            const { color, font } = getComputedStyle(el);
+            return { color, font };
+        });
+    assert.deepEqual(await codeStyle(panel), await codeStyle(row));
+    const checkRouting = async () => {
+        const tops = await panel
+            .locator(".group-routing dd")
+            .evaluateAll((cells) => cells.map((cell) => cell.offsetTop));
+        assert.equal(tops.length, 2);
+        assert.equal(tops[0], tops[1]);
+        assert.ok(
+            await panel
+                .locator(".group-routing")
+                .evaluate(
+                    (line) =>
+                        Math.abs(
+                            line.getBoundingClientRect().right -
+                                line.querySelector(".group-scope").getBoundingClientRect().right,
+                        ) < 1,
+                ),
+        );
+        assert.ok(await panel.evaluate((element) => element.scrollWidth <= element.clientWidth));
+    };
+    await checkRouting();
+    const arrivals = panel.locator(".group-arrivals");
+    assert.deepEqual(await arrivals.locator("dt").allInnerTexts(), ["First heard", "Last heard"]);
+    assert.deepEqual(await arrivals.locator("time").allInnerTexts(), ["1m ago", "+4s"]);
+    assert.deepEqual(await region.locator("time").allInnerTexts(), ["1m ago", "+3s"]);
+    assert.ok(
+        (await arrivals.boundingBox()).y <
+            (await panel.getByRole("heading", { name: "Summary" }).boundingBox()).y,
+    );
+    const openRegion = region.getByRole("button", { name: /Open first reception in VNO/ });
+    assert.equal(
+        await openRegion.evaluate((button) => getComputedStyle(button).borderBlockStartWidth),
+        "0px",
+    );
+    for (const [time, expected] of [
+        [arrivals.locator("time").first(), /16:00:02/],
+        [arrivals.locator("time").last(), /16:00:06/],
+        [region.getByRole("button", { name: /VNO first arrival/ }).locator("time"), /16:00:02/],
+        [region.getByRole("button", { name: /KUN first arrival/ }).locator("time"), /16:00:05/],
+    ]) {
+        assert.doesNotMatch(await time.innerText(), /2026|GMT/);
+        await time.hover();
+        const hint = page.getByRole("tooltip").filter({ hasText: expected });
+        await hint.waitFor();
+        assert.match(await hint.innerText(), /2026.*GMT\+2/);
+        assert.doesNotMatch(await hint.innerText(), /First heard|Last heard|First arrival/i);
+        assert.ok(
+            await hint.evaluate((element) => {
+                const range = document.createRange();
+                range.selectNodeContents(element);
+                const rect = element.getBoundingClientRect();
+                return (
+                    range.getBoundingClientRect().height <=
+                        parseFloat(getComputedStyle(element).lineHeight) + 1 &&
+                    rect.left >= 0 &&
+                    rect.right <= innerWidth
+                );
+            }),
+        );
+    }
+    await page.mouse.move(1, 1);
+    assert.doesNotMatch(
+        await panel.innerText(),
+        /Technical details|Vilnius time|\bEvidence\b|All \w+ shown\.|Hops show registry/,
+    );
     assert.deepEqual(
         requests
             .slice(opening)
@@ -825,11 +1242,11 @@ test("Groups use authoritative history, bounded evidence and shared reception se
             .map((r) => r.operationName),
         ["GroupOverview"],
     );
-    await panel.locator(".ks-route-badge").getByText(scopeName, { exact: true }).waitFor();
+    await panel.getByText(scopeName, { exact: true }).waitFor();
     await row.press("ArrowDown");
     await page.locator(`[data-overview-reception="${standalone}"]`).waitFor();
     await page.keyboard.press("ArrowUp");
-    await panel.getByText("a1 → b2", { exact: true }).waitFor();
+    await shortPath.waitFor();
     assert.ok(!requests.slice(defaultStart).some((r) => r.operationName === "GroupReceptions"));
     const grip = page.getByRole("separator", { name: "Resize group overview" });
     const start = await grip.boundingBox();
@@ -841,10 +1258,22 @@ test("Groups use authoritative history, bounded evidence and shared reception se
     await page.mouse.move(moved.x + 45, moved.y + 20, { steps: 5 });
     await page.mouse.up();
     assert.ok((await grip.boundingBox()).x > moved.x);
+    await grip.press("End");
+    await checkRouting();
+    assert.equal(
+        await advertKey.evaluate((key) => {
+            const text = document.createRange();
+            text.selectNodeContents(key);
+            return text.getClientRects().length;
+        }),
+        1,
+    );
+    assert.ok(await advert.evaluate((el) => el.scrollWidth <= el.clientWidth));
+    await grip.press("Home");
+    await checkRouting();
     await page.setViewportSize({ width: 1100, height: 900 });
     await checkColumns(true);
     await page.setViewportSize({ width: 1440, height: 900 });
-    await panel.getByRole("region", { name: "Observers" }).getByText(observer.name).waitFor();
     const firstHeard = row.locator("time");
     const age = await firstHeard.evaluate((time) => time.firstChild.textContent);
     assert.equal(
@@ -856,23 +1285,66 @@ test("Groups use authoritative history, bounded evidence and shared reception se
     );
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
     await panel.getByText("All 11").click();
-    await panel.getByText("No recorded hops").waitFor();
+    await directPath.waitFor();
     await panel.getByText("Matching 7").click();
-    await panel.getByText("Load more paths").click();
-    await panel.getByText("a1 → b2 → d4").click();
+    await observations.getByRole("button", { name: "Load more paths (2 left)" }).click();
+    await longPath.waitFor();
+    assert.equal(await panel.getByText("All paths shown.").count(), 0);
+    await longPath.getByText("3H", { exact: true }).waitFor();
+    const restingPath = await longPath.boundingBox();
+    await longPath.hover();
+    assert.deepEqual(await longPath.boundingBox(), restingPath);
+    await longPath.press("Enter");
     await panel.getByText("Load more receptions").click();
+    await panel.getByText("Matching wire packet").waitFor();
+    const receptionCard = panel.locator(".group-reception").first();
+    assert.doesNotMatch(await observations.innerText(), /Heard by|Flood history|byte prefixes/);
+    const observerName = receptionCard
+        .locator(".node-reference")
+        .getByText("0c3222", { exact: true });
+    const observerKey = receptionCard.locator(".ks-public-key");
+    const observerRole = receptionCard.locator(".ks-role-badge");
+    const observerRegion = receptionCard.getByText("VNO", { exact: true });
+    await checkArrow(receptionCard, observerRegion);
+    assert.match(await observerRole.innerText(), /Unknown/);
+    assert.equal(await receptionCard.locator('[data-slot="avatar"]').count(), 0);
+    assert.ok(Math.abs((await center(observerName)) - (await center(observerRegion))) < 2);
+    assert.ok(Math.abs((await center(observerKey)) - (await center(observerRole))) < 2);
+    assert.ok((await observerRole.boundingBox()).x < (await observerKey.boundingBox()).x);
+    assert.ok((await center(observerRole)) > (await center(observerName)));
+    assert.match(await receptionCard.innerText(), /0c3222\.\.c4878a/);
+    assert.doesNotMatch(await receptionCard.innerText(), /Vilnius 1|8WX2N7KM4P|2026/);
+    assert.match(await receptionCard.innerText(), /-96 dBm.*5\.5 dB/s);
+    const rxTime = receptionCard.locator("time");
+    assert.equal(await rxTime.innerText(), age);
+    assert.match(await rxTime.getAttribute("title"), /16:00:02/);
+    for (const metric of ["RSSI -96 dBm", "SNR 5.5 dB"]) {
+        assert.ok(
+            Math.abs((await center(receptionCard.getByText(metric))) - (await center(rxTime))) < 2,
+        );
+    }
+    assert.ok(!(await receptionCard.innerText()).includes(observer.publicKey));
+    assert.equal(
+        await receptionCard.locator(".ks-public-key").getAttribute("title"),
+        observer.publicKey,
+    );
+    assert.equal(await panel.getByText("All receptions shown.").count(), 0);
     await panel.getByText(/Possible repeat · 2 receptions/).waitFor();
     await panel.getByText("Matching wire packet").click();
-    await page.locator(`[data-overview-reception="${other}"]`).waitFor();
-    await page.getByText("View packet group").waitFor();
+    const child = page.locator(`[data-overview-reception="${other}"]`);
+    await child.getByText("G-7K3M9X2W").waitFor();
+    assert.match(await child.innerText(), /Matching 7/);
+    await child.getByText("Matching wire packet").waitFor();
+    await child.getByText(/Possible repeat/).waitFor();
+    assert.equal(await page.getByText("View packet group").count(), 0);
     await page.getByRole("button", { name: "Back to group overview" }).click();
     await panel.locator('[aria-current="true"]').waitFor();
-    await panel.getByText("a1 → b2 → d4").click();
+    await longPath.click();
     await page.waitForURL(
         (url) => !url.searchParams.has("reception") && !url.searchParams.has("path"),
     );
     await panel.getByText("All 11").click();
-    await panel.getByText("No recorded hops").click();
+    await directPath.click();
     const pathGate = Promise.withResolvers();
     holdOverview = pathGate.promise;
     failOverview = true;
@@ -907,7 +1379,7 @@ test("Groups use authoritative history, bounded evidence and shared reception se
         );
         assert.equal(await cell.evaluate((el) => getComputedStyle(el).textOverflow), "ellipsis");
     }
-    await page.getByRole("button", { name: "Full overview" }).click();
+    await child.waitFor();
     const expectRetained = async (navigate) => {
         const gate = Promise.withResolvers();
         holdHistory = gate.promise;
@@ -944,6 +1416,7 @@ test("Groups use authoritative history, bounded evidence and shared reception se
     await row.getByText("4/5", { exact: true }).waitFor();
     await row.locator('.ks-route-badge [title="Unresolved MeshCore scope: BEEF"]').waitFor();
     await panel.getByText("Matching 8").waitFor();
+    await checkRouting();
     const refresh = requests.slice(liveStart);
     assert.equal(
         refresh.filter((r) => r.operationName === "GroupOverview" && r.id === group).length,
@@ -1015,9 +1488,9 @@ test("Groups use authoritative history, bounded evidence and shared reception se
     await row.getByText("6/7", { exact: true }).waitFor();
     offPage = false;
     await page.keyboard.press("ArrowUp");
-    await panel.getByText("a1 → b2", { exact: true }).waitFor();
-    await panel.getByText("Load more paths").click();
-    await panel.getByText("a1 → b2 → d4").click();
+    await shortPath.waitFor();
+    await observations.getByRole("button", { name: /Load more paths/i }).click();
+    await longPath.click();
     await panel.getByText("Load more receptions").click();
     await panel.getByText("Matching wire packet").click();
     await page.getByRole("button", { name: "Back to group overview" }).click();
@@ -1055,13 +1528,16 @@ test("Groups use authoritative history, bounded evidence and shared reception se
     for (let i = 0; i < 40; i++)
         send({ ...hearing(uuid(6000 + i)), sharedPayloadId: uuid(7000 + i) });
     await waitForLive(uuid(6039));
-    const refreshedInspector = page.waitForResponse(
-        (r) =>
-            r.url() === `${origin}/graphql` &&
-            r.request().postDataJSON().operationName === "GroupOverview",
-    );
-    send(hearing(uuid(6040)));
-    await refreshedInspector;
+    // Let React commit both transitions before advancing the reconciliation timer.
+    const refreshGate = Promise.withResolvers();
+    holdOverview = refreshGate.promise;
+    try {
+        send(hearing(uuid(6040)));
+        await panel.getByText("Refreshing group…").waitFor();
+    } finally {
+        refreshGate.resolve();
+        holdOverview = undefined;
+    }
     await panel.getByText("Refreshing group…").waitFor({ state: "hidden" });
     assert.equal(
         requests.slice(startUnrelated).filter((r) => r.operationName === "PacketGroupHistory")
@@ -1171,7 +1647,7 @@ test("Groups use authoritative history, bounded evidence and shared reception se
     authoritative.resolve();
     await panel.getByText("Matching 11").waitFor();
     await row.getByText("7/8", { exact: true }).waitFor();
-    await panel.getByText("a1 → b2", { exact: true }).click();
+    await shortPath.click();
     const pathButton = panel.locator("button.group-reception").first();
     await pathButton.focus();
     const failedRefresh = Promise.withResolvers();
@@ -1250,6 +1726,10 @@ test("Groups use authoritative history, bounded evidence and shared reception se
     await panel.locator('[aria-current="true"]').waitFor();
     await page.setViewportSize({ width: 390, height: 844 });
     await page.getByRole("dialog").locator("[data-overview-group]").waitFor();
+    await panel.locator('[aria-current="true"]').waitFor();
+    assert.ok((await region.boundingBox()).y < (await observations.boundingBox()).y);
+    assert.doesNotMatch(await observations.innerText(), /Heard by|Flood history|byte prefixes/);
+    assert.equal(await longPath.getAttribute("aria-expanded"), "true");
     assert.ok(await panel.evaluate((el) => el.scrollWidth <= el.clientWidth + 1));
     await page.getByRole("dialog").getByRole("button", { name: "Hide details" }).click();
     await row.locator('.ks-route-badge [title="Unresolved MeshCore scope: BEEF"]').waitFor();
@@ -1420,7 +1900,7 @@ test("Groups use authoritative history, bounded evidence and shared reception se
     updated = 0;
     await t.test("reopening hidden details refreshes the cached group exactly once", async () => {
         await page.goto(`${origin}/packets?group=${group}`);
-        await panel.getByText("a1 → b2", { exact: true }).waitFor();
+        await shortPath.waitFor();
         await page.getByText("Hide details", { exact: true }).click();
         const reopen = Promise.withResolvers();
         holdOverview = reopen.promise;
@@ -1430,7 +1910,7 @@ test("Groups use authoritative history, bounded evidence and shared reception se
         await panel.getByText("Refreshing group…").waitFor({ timeout: 2000 });
         scopeName = "#reopened";
         reopen.resolve();
-        await panel.locator(".ks-route-badge").getByText(scopeName, { exact: true }).waitFor();
+        await panel.getByText(scopeName, { exact: true }).waitFor();
         assert.equal(
             requests.slice(beforeReopen).filter((r) => r.operationName === "GroupOverview").length,
             1,
@@ -1441,7 +1921,7 @@ test("Groups use authoritative history, bounded evidence and shared reception se
         "a displaced path stays expanded and focused during lookup and failure",
         async () => {
             await page.goto(`${origin}/packets?group=${group}`);
-            await panel.getByText("a1 → b2", { exact: true }).click();
+            await shortPath.click();
             const readingPath = panel.locator("button.group-reception").first();
             await readingPath.focus();
             const readingY = (await readingPath.boundingBox()).y;
@@ -1475,9 +1955,9 @@ test("Groups use authoritative history, bounded evidence and shared reception se
         await page.goto(
             `${origin}/packets?group=${group}&reception=${other}&path=empty&evidence=all`,
         );
-        await panel.getByText("No recorded hops").waitFor();
-        await panel.getByText("No recorded hops").click();
-        await panel.getByText("No recorded hops").click();
+        await directPath.waitFor();
+        await directPath.click();
+        await directPath.click();
         const cleanupGate = Promise.withResolvers();
         holdPath = cleanupGate.promise;
         await panel.getByText("Matching 8").click();

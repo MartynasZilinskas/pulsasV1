@@ -1,3 +1,26 @@
+.ks-badge.packet-channel-badge {
+    display: inline-block;
+    vertical-align: middle;
+    border: 0;
+    border-radius: 0.1875rem;
+    padding: 0.0625rem 0.25rem;
+    font-size: 0.75rem;
+    line-height: 1.25;
+}
+.packet-reception-summary .packet-channel-badge {
+    max-inline-size: 45%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+.packet-reception-row[data-selected] .packet-channel-badge {
+    background: var(--ks-action);
+    color: var(--ks-on-accent);
+}
+.packet-chat-sender {
+    color: light-dark(var(--ks-ink), #fff);
+    font-weight: 700;
+}
 .packet-advert-summary {
     display: inline-flex;
     flex-wrap: wrap;

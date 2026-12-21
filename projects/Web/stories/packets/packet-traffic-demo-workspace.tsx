@@ -17,6 +17,7 @@ export function PacketTrafficDemoWorkspace() {
                 renderOverview={(row, onHearing) => (
                     <ReceptionPacketOverview
                         overview={getPacketOverview(row)}
+                        now={traffic.referenceTime}
                         onSelectReception={onHearing}
                         fixture
                     />

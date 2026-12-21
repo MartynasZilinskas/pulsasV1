@@ -16,12 +16,14 @@ export function PacketSplitLayout({
     filters,
     details,
     detailsResizeLabel = "Resize reception details",
+    preferredDetailsWidth,
     nodeOverview = false,
     children,
 }: {
     filters?: ReactNode;
     details?: ReactNode;
     detailsResizeLabel?: string;
+    preferredDetailsWidth?: number;
     nodeOverview?: boolean;
     children: ReactNode;
 }) {
@@ -74,14 +76,23 @@ export function PacketSplitLayout({
     const detailMax =
         detailMin +
         (hasDetails ? (headroom * detailHeadroom) / (filterHeadroom + detailHeadroom) : 0);
+    const defaultFilters = clamp(width * 0.2, 14.5 * rem, 15.5 * rem);
     const filterWidth = clamp(
-        preferred.filters === undefined
-            ? clamp(width * 0.2, 14.5 * rem, 15.5 * rem)
-            : preferred.filters * rem,
+        preferred.filters === undefined ? defaultFilters : preferred.filters * rem,
         filterMin,
         filterMax,
     );
-    const defaultDetails = nodeOverview ? 400 : clamp(width * 0.19, 14.5 * rem, 17 * rem);
+    // Leave room for the packet summary and scrollbar at the default split. Ignore
+    // manual filter resizing here so moving one grip never moves the other.
+    const defaultDetails =
+        preferredDetailsWidth !== undefined
+            ? Math.min(
+                  preferredDetailsWidth,
+                  available - (hasFilters ? defaultFilters : 0) - 43 * rem,
+              )
+            : nodeOverview
+              ? 400
+              : clamp(width * 0.19, 14.5 * rem, 17 * rem);
     const detailWidth = clamp(
         preferred.details === undefined ? defaultDetails : preferred.details * rem,
         detailMin,

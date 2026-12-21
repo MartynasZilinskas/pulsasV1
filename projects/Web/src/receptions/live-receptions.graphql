@@ -35,6 +35,13 @@ fragment PacketSummaryFields on PacketPayload {
     }
     ... on GroupTextPayload {
         channelHash
+        chatMessage {
+            claimedSenderName
+            text
+            channel {
+                name
+            }
+        }
     }
     ... on RequestPayload {
         sourceHash

@@ -180,6 +180,12 @@
     font-size: 0.9375rem;
     margin-inline-end: auto;
 }
+.node-identity-line h3 {
+    display: flex;
+    align-items: center;
+    min-inline-size: 0;
+    gap: 0.5rem;
+}
 .node-identity-line .ks-role-badge {
     --ks-badge-edge: transparent;
     padding: 0.125rem 0.3125rem;

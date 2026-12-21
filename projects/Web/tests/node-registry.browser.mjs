@@ -100,7 +100,7 @@ test(
         const quietRelays = [1, 2, 3].map((n) => ({
             ...relay,
             id: `68700f37-9f7d-4fed-8a67-98271c57622${n}`,
-            name: `Quiet ${n}`,
+            name: n === 3 ? "LT-KM Vilijampolė FF" : `Quiet ${n}`,
             publicKey: `558056a${n}`.repeat(8),
             advertPathPrefixWidth: null,
         }));
@@ -368,6 +368,17 @@ test(
         await overview.waitFor();
         await overview.getByText("Observed advert", { exact: true }).waitFor();
         await overview.locator(".node-identity").getByText("VNO", { exact: true }).waitFor();
+        const identity = overview.locator(".node-identity > .node-identity-line");
+        assert.equal(await identity.getByText("ef", { exact: true }).count(), 0);
+        await identity.getByRole("button", { name: /Prefix warning for Relay 10/ }).waitFor();
+        const avatar = identity.locator('[aria-hidden="true"]').filter({ hasText: /^R[1E]?$/ });
+        await avatar.waitFor();
+        const avatarColor = await avatar.evaluate((el) => getComputedStyle(el).backgroundColor);
+        assert.notEqual(avatarColor, "rgba(0, 0, 0, 0)");
+        assert.ok(
+            (await avatar.boundingBox()).x <
+                (await identity.getByText(relay.name, { exact: true }).boundingBox()).x,
+        );
         assert.ok(Math.abs((await overview.boundingBox()).width - 400) < 1);
         const selectedUrl = `${origin}/nodes?node=${relay.id}`;
         await page.waitForURL(selectedUrl);
@@ -525,7 +536,7 @@ test(
                     data: {
                         meshNodeChanged: {
                             ...node,
-                            name: "Live relay Šiauliai",
+                            name: "🧑‍🚀 Live relay Šiauliai",
                             regionCode: "SQQ",
                             location: { latitude: 55.93, longitude: 23.31 },
                             advertPathPrefixWidth: "TWO_BYTES",
@@ -534,15 +545,16 @@ test(
                 },
             }),
         );
-        await table.getByText("Live relay Šiauliai", { exact: true }).waitFor();
-        assert.equal((await readRegistry()).name, "Live relay Šiauliai");
+        await table.getByText("🧑‍🚀 Live relay Šiauliai", { exact: true }).waitFor();
+        assert.equal((await readRegistry()).name, "🧑‍🚀 Live relay Šiauliai");
         await search.fill("sialuiai");
         const live = table.getByRole("row").filter({ hasText: "Šiauliai" });
         assert.equal(await live.getByRole("cell").first().innerText(), "abcd");
         assert.equal(await live.getByRole("cell").nth(4).innerText(), "SQQ");
         assert.equal(await warning.count(), 0);
         await live.press("Space");
-        await overview.getByRole("heading", { name: "Live relay Šiauliai" }).waitFor();
+        await overview.getByRole("heading", { name: "🧑‍🚀 Live relay Šiauliai" }).waitFor();
+        await identity.getByText("🧑‍🚀", { exact: true }).waitFor();
         await overview.getByText("SQQ", { exact: true }).waitFor();
         await page.keyboard.press("Escape");
         await overview.waitFor({ state: "hidden" });
@@ -556,6 +568,13 @@ test(
         assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
         await relayRow.getByText("Relay 10", { exact: true }).click();
         const drawer = page.getByRole("dialog", { name: "Node overview" });
+        const drawerAvatar = drawer
+            .locator('.node-identity-line [aria-hidden="true"]')
+            .filter({ hasText: /^R[1E]?$/ });
+        assert.equal(
+            await drawerAvatar.evaluate((el) => getComputedStyle(el).backgroundColor),
+            avatarColor,
+        );
         await drawer.locator(".node-activity").getByRole("button").nth(2).tap();
         await signedTime.waitFor({ timeout: 500 });
         await drawer.getByRole("button", direction).tap();
@@ -688,6 +707,7 @@ test(
         });
         await table.getByText(quietRelays[2].name, { exact: true }).click();
         await overview.getByRole("heading", { name: quietRelays[2].name }).waitFor();
+        await identity.getByText("VF", { exact: true }).waitFor();
         await noNeighbors.waitFor();
         await noReceptions.waitFor();
         const incompleteFrames = await frameCheck.evaluate((finish) => finish());
@@ -710,6 +730,13 @@ test(
         await grip.press("End");
         assert.ok((await overview.boundingBox()).width < 240);
         assert.ok(await fitsPanel());
+        const shortKey = overview.locator(".node-identity > .node-facts .ks-public-key");
+        assert.equal(await shortKey.getAttribute("title"), relay.publicKey);
+        assert.equal(await shortKey.evaluate((key) => key.getClientRects().length), 1);
+        const keyBox = await shortKey.boundingBox();
+        const copyBox = await copyKey.boundingBox();
+        assert.ok(Math.round(keyBox.x + keyBox.width) <= Math.round(copyBox.x));
+        assert.ok(keyBox.y >= copyBox.y && keyBox.y + keyBox.height <= copyBox.y + copyBox.height);
         assert.ok(
             await overview.locator(".ks-observations").evaluate((count) => {
                 const text = document.createRange();
@@ -796,6 +823,7 @@ test(
         await page.waitForURL(`${origin}/nodes/${relay.id}`);
         await page.reload();
         const full = main.getByRole("region", { name: "Node details" });
+        await full.locator(".node-identity-line").getByText("ef", { exact: true }).waitFor();
         await full.getByText(relay.publicKey).waitFor();
         await full.getByText("Observed advert", { exact: true }).waitFor();
         await page.evaluate(() => {

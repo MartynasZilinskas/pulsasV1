@@ -1,11 +1,12 @@
 import { queryOptions, useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useEffectEvent, useMemo } from "react";
-import { useLocation } from "@tanstack/react-router";
+import { useLocation, useMatches } from "@tanstack/react-router";
+import { useStore } from "zustand";
+import { nodeRegistryStore } from "../../nodes/node-registry";
 import type { PacketTableRow } from "../../components/packets/packet-table";
 import {
     GroupPathsDocument,
     GroupOverviewDocument,
-    GroupObserversDocument,
     GroupRegionsDocument,
     GroupReceptionsDocument,
     type GroupPathsQueryVariables,
@@ -13,8 +14,8 @@ import {
     type GroupReceptionsQueryVariables,
     type PathPageFragment,
 } from "../../generated/graphql";
-import { useInvestigationSearch } from "../../receptions/investigation-search";
-import { nextPage, observerLabel, packetGraphQL } from "../../receptions/packet-data";
+import { investigationRoutes, useInvestigationSearch } from "../../receptions/investigation-search";
+import { messageBody, nextPage, observerLabel, packetGraphQL } from "../../receptions/packet-data";
 import { groupSelection } from "../../receptions/packet-groups";
 import { pathPrefixBytes } from "../../receptions/path-prefix";
 
@@ -47,6 +48,7 @@ async function readReceptions(variables: GroupReceptionsQueryVariables, signal: 
             id: node.id,
             arrivedAt: node.arrivedAt,
             observer: observerLabel(node.observer),
+            observerKey: node.observer?.publicKey,
             region: node.region?.code ?? "Unavailable",
             rssi: node.rssi,
             snr: node.snr,
@@ -88,6 +90,12 @@ function pathPage({ edges, pageInfo }: PathPageFragment, after: string | null) {
 
 export function useSubmission() {
     return useLocation({ select: (location) => location.state.packetSearchSubmission });
+}
+
+export function usePacketSummaryEnabled() {
+    return useMatches({
+        select: (matches) => matches.at(-1)?.routeId === investigationRoutes.packets,
+    });
 }
 
 export function overviewOptions(variables: GroupOverviewQueryVariables, submission?: string) {
@@ -201,9 +209,11 @@ export function useGroupEvidence(row: PacketTableRow) {
     const selectedPath = selected.data?.pathKey ?? search.path;
     const client = useQueryClient();
     const submission = useSubmission();
-    // The summary and three first pages share the current inspector read.
-    const initial = async () =>
-        evidence(await client.fetchQuery(overviewOptions(variables, submission)));
+    const group = row.group!;
+    const payload = group.payload;
+    const includeSummary = usePacketSummaryEnabled();
+    const overview = overviewOptions({ ...variables, includeSummary }, submission);
+    const initial = async () => evidence(await client.fetchQuery(overview));
     const paths = usePages(["paths", variables], async (after, signal) =>
         after
             ? readPaths({ ...variables, after }, signal)
@@ -282,30 +292,23 @@ export function useGroupEvidence(row: PacketTableRow) {
             })),
         };
     });
-    const observers = usePages(["observers", variables], async (after, signal) => {
-        const { edges, pageInfo } = after
-            ? evidence(
-                  (
-                      await packetGraphQL().request({
-                          document: GroupObserversDocument,
-                          variables: { ...variables, after },
-                          signal,
-                      })
-                  ).meshPacketGroupById,
-              ).observers
-            : (await initial()).observers;
-        return {
-            next: nextPage(pageInfo, after),
-            items: edges.map(({ node, receptionCount, possibleRepeatCount }) => ({
-                id: node.id,
-                name: observerLabel(node),
-                receptionCount: Number(receptionCount),
-                possibleRepeatCount: Number(possibleRepeatCount),
-            })),
-        };
-    });
-    const group = row.group!;
+    const advert = payload?.__typename === "AdvertPayload" ? payload : null;
+    const advertKey =
+        advert?.signatureStatus === "VERIFIED" ? advert.publicKey?.toLowerCase() : undefined;
+    const nodes = useStore(nodeRegistryStore, (state) =>
+        includeSummary && advertKey ? state.nodesById : undefined,
+    );
+    const advertNodeId = useMemo(() => {
+        if (!nodes) return;
+        for (const node of nodes.values())
+            if (node.publicKey.toLowerCase() === advertKey) return node.id;
+    }, [nodes, advertKey]);
+    const message = payload?.__typename === "GroupTextPayload" ? payload.chatMessage : null;
     return {
+        advertNodeId,
+        advertPublicKey: advert?.publicKey ?? undefined,
+        message: message ? { ...message, text: messageBody(message) } : null,
+        channelHash: payload?.__typename === "GroupTextPayload" ? payload.channelHash : null,
         full,
         summary: full ? { ...group, ...group.full } : group,
         paths: {
@@ -320,7 +323,6 @@ export function useGroupEvidence(row: PacketTableRow) {
             },
         },
         regions,
-        observers,
         selectedPath,
         selectedReception: selected.data?.id,
         selectPath: (path?: string) =>

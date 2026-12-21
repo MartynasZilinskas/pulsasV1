@@ -1,4 +1,4 @@
-import { useInfiniteQuery } from "@tanstack/react-query";
+import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import type { Client } from "graphql-ws";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { ChannelKind } from "../../components/channels/channel-kind-icon";
@@ -197,6 +197,53 @@ export function useChannelMessages(channelId: string | null) {
         retry: false,
         refetchOnWindowFocus: false,
     });
+}
+
+export function useLinkedMessage(
+    channelId: string | null,
+    messageId: string | undefined,
+    history: ReturnType<typeof useChannelMessages>["data"],
+) {
+    const channel = history?.pages[0]?.channel;
+    const loaded =
+        messageId && channel?.id === channelId
+            ? history?.pages.flatMap((page) => page.items).find((item) => item.id === messageId)
+            : undefined;
+    const lookup = useQuery({
+        queryKey: ["mesh-linked-message", channelId, messageId],
+        enabled: Boolean(channelId && messageId && channel?.id === channelId && !loaded),
+        queryFn: async ({ signal }) => {
+            const data = await request<{
+                meshChannelMessageById:
+                    | (MessageResponse & {
+                          __typename: "MeshChannelMessage";
+                          channel: { id: string } | null;
+                      })
+                    | { __typename: "MeshChannelMessageNotFoundError" }
+                    | null;
+            }>(
+                `query LinkedMessage($id: ID!) { meshChannelMessageById(id: $id) { __typename ... on MeshChannelMessage { ${messageFields} channel { id } } } }`,
+                { id: messageId },
+                signal,
+            );
+            const row = data.meshChannelMessageById;
+            return row?.__typename === "MeshChannelMessage" &&
+                row.id === messageId &&
+                row.channel?.id === channelId
+                ? message(row)
+                : null;
+        },
+        retry: false,
+        gcTime: 0,
+        refetchOnWindowFocus: false,
+    });
+    const unavailable = !channelId || (history && channel?.id !== channelId);
+    return {
+        data: unavailable ? null : (loaded ?? lookup.data),
+        isPending: !unavailable && !loaded && lookup.isPending,
+        isError: !loaded && lookup.isError,
+        refetch: lookup.refetch,
+    };
 }
 
 function arrivalKey(instant: string) {

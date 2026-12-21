@@ -126,6 +126,7 @@ public class MeshChannelGraphQLTests
         var newestAt = olderAt + Duration.FromSeconds(1);
         var reads = new MeshChannelReads
         {
+            Channels = [new(channel, "#public", ChannelKind.Hashtag)],
             Messages =
             [
                 new(
@@ -164,6 +165,7 @@ public class MeshChannelGraphQLTests
             }
             fragment Evidence on MeshChannelMessageByIdResult {
               ... on MeshChannelMessage {
+                channel { id name }
                 receptions(first: 1, after: $after) {
                   totalCount edges { cursor node { id } }
                   pageInfo { hasNextPage hasPreviousPage startCursor endCursor }
@@ -173,6 +175,9 @@ public class MeshChannelGraphQLTests
             """;
         using var head = await Execute(executor, query, new { id = first, other });
         var headPage = Page(head, "a");
+        var linked = head.RootElement.GetProperty("data").GetProperty("a").GetProperty("channel");
+        Assert.Equal(channel, linked.GetProperty("id").GetGuid());
+        Assert.Equal("#public", linked.GetProperty("name").GetString());
         Assert.Equal(2, headPage.GetProperty("totalCount").GetInt64());
         Assert.Equal(newest, ReceptionId(headPage));
         Assert.True(headPage.GetProperty("pageInfo").GetProperty("hasNextPage").GetBoolean());
@@ -481,7 +486,7 @@ public class MeshChannelGraphQLTests
         public Task<ImmutableArray<ChannelRow>> ReadPublicChannelsByIdAsync(
             IReadOnlyList<Guid> ids,
             CancellationToken cancellationToken
-        ) => Task.FromResult(ImmutableArray<ChannelRow>.Empty);
+        ) => Task.FromResult(Channels.Where(row => ids.Contains(row.Id)).ToImmutableArray());
 
         public Task<ImmutableArray<MessageRow>> ReadPublicMessagesByIdAsync(
             IReadOnlyList<Guid> ids,

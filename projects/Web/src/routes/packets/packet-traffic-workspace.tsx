@@ -32,12 +32,12 @@ import {
     type ReactNode,
     type Ref,
 } from "react";
-import { PacketSummaryContent } from "../../components/packets/packet-summary";
+import { useStore } from "zustand";
+import { nodeRegistryStore } from "../../nodes/node-registry";
+import { CopyButton, NodeOverview } from "../nodes/node-overview";
+import { ReceptionFacts } from "../../components/packets/reception-facts";
 import type { PacketTableRow } from "../../components/packets/packet-table";
-import { PacketTypeBadge } from "../../components/packets/packet-type-badge";
 import { PacketViewSwitch } from "../../components/packets/packet-view-switch";
-import { RouteBadge } from "../../components/packets/route-badge";
-import { LucideGlyph } from "../../components/ui/lucide-glyph";
 import { Panel, PanelActionBar, PanelHeader } from "../../components/ui/panel";
 import {
     TimeHistogram,
@@ -112,6 +112,7 @@ type RenderOverview = (
     onHearing: (row: PacketTableRow) => void,
     fallback: (ref: Ref<HTMLDivElement>, status?: ReactNode) => ReactNode,
     onFallbackFocusLost: () => void,
+    onInspectNode: (nodeId: string, hopId: string) => void,
 ) => ReactNode;
 
 const minimizeIcon = (
@@ -181,65 +182,54 @@ function receptionReturnTarget(workspace: HTMLElement | null, id?: string) {
         : scroller;
 }
 
-function ReceptionFacts({ row }: { row: PacketTableRow }) {
+type NodeInspection = { nodeId: string; hopId: string };
+
+function CandidateOverview({
+    nodeId,
+    onSelect,
+    onBack,
+    close,
+    hide,
+}: {
+    nodeId: string;
+    onSelect: (id: string) => void;
+    onBack: () => void;
+    close?: () => void;
+    hide: () => void;
+}) {
+    const node = useStore(nodeRegistryStore, (state) => state.nodesById.get(nodeId));
+    const Hide = close ? Button : DrawerClose;
     return (
-        <dl className="ks-reception-facts" data-drawer-no-drag="">
-            <div>
-                <dt>Code</dt>
-                <dd>
-                    <code>{row.code}</code>
-                </dd>
-            </div>
-            <div>
-                <dt>Region</dt>
-                <dd>{row.region}</dd>
-            </div>
-            <div>
-                <dt>Type</dt>
-                <dd>
-                    <PacketTypeBadge code={row.packetType} />
-                </dd>
-            </div>
-            <div>
-                <dt>Transport</dt>
-                <dd>
-                    <RouteBadge route={row.route} />
-                </dd>
-            </div>
-            <div>
-                <dt>Scope</dt>
-                <dd>
-                    {row.scope ? (
-                        <code data-tone="green">{row.scope}</code>
-                    ) : row.unresolvedScopeCode ? (
-                        <code data-tone="amber">
-                            <span className="ks-visually-hidden">Unresolved MeshCore scope: </span>
-                            {row.unresolvedScopeCode}
-                        </code>
-                    ) : (
-                        <span className="ks-reception-no-scope">
-                            {row.scopeUnavailable ? "Unavailable" : "No scope"}
-                        </span>
-                    )}
-                </dd>
-            </div>
-            <div>
-                <dt>Arrival ({timeZoneLabel})</dt>
-                <dd>
-                    <time dateTime={row.arrivedAt}>
-                        {timestamp.format(Date.parse(row.arrivedAt))}
-                    </time>
-                </dd>
-            </div>
-            {row.summary && (
-                <div className="ks-reception-summary ks-reception-fact-wide">
-                    <dt>Summary</dt>
-                    <dd>
-                        <PacketSummaryContent summary={row.summary} />
-                    </dd>
-                </div>
-            )}
-        </dl>
+        <NodeOverview
+            nodeId={nodeId}
+            node={node}
+            onSelect={onSelect}
+            close={close}
+            receptionActions={{
+                back: (
+                    <Button
+                        className="node-icon packets-reception-back"
+                        aria-label="Back to reception"
+                        title="Back to reception"
+                        data-drawer-no-drag=""
+                        onClick={onBack}
+                    >
+                        {browseArrow}
+                    </Button>
+                ),
+                hide: (
+                    <Hide
+                        className="node-icon"
+                        aria-label="Hide details"
+                        title="Hide details"
+                        data-drawer-no-drag=""
+                        onClick={close ? hide : undefined}
+                    >
+                        {minimizeIcon}
+                    </Hide>
+                ),
+            }}
+        />
     );
 }
 
@@ -247,6 +237,9 @@ function ReceptionDetails({
     drawer,
     groups,
     detailReception,
+    groupId,
+    now,
+    onInspectNode,
     open,
     title,
     hint,
@@ -254,10 +247,8 @@ function ReceptionDetails({
     filterNote,
     previous,
     next,
-    overviewId,
     unresolvedDetails,
     renderOverview,
-    onOverview,
     onHearing,
     onBack,
     hide,
@@ -266,6 +257,9 @@ function ReceptionDetails({
     drawer: boolean;
     groups: boolean;
     detailReception?: boolean;
+    groupId?: string;
+    now: string;
+    onInspectNode: (nodeId: string, hopId: string) => void;
     open: boolean;
     title: string;
     hint: string;
@@ -273,10 +267,8 @@ function ReceptionDetails({
     filterNote?: string;
     previous?: () => void;
     next?: () => void;
-    overviewId?: string;
     unresolvedDetails?: ReactNode;
     renderOverview: RenderOverview;
-    onOverview: () => void;
     onHearing: (row: PacketTableRow) => void;
     onBack: () => void;
     hide: () => void;
@@ -285,37 +277,33 @@ function ReceptionDetails({
     const Title = drawer ? DrawerTitle : "h3";
     const Hint = drawer ? DrawerDescription : "p";
     const HeaderAction = drawer ? DrawerClose : Button;
-    const groupOverview = groups && !detailReception && Boolean(row?.group);
-    const backLabel = detailReception ? "Back to group overview" : "Back to reception details";
-    const view = detailReception ? "reception" : overviewId;
-    const previousOverview = useRef(view);
+    const groupOverview = groups && !detailReception && Boolean(groupId || row?.group);
+    const previousDetailReception = useRef(detailReception);
     const heading = useRef<HTMLHeadingElement>(null);
-    const viewOverview = useRef<HTMLButtonElement>(null);
     const focusOverviewHeading = useCallback(() => {
         heading.current?.focus({ preventScroll: true });
     }, []);
 
     useLayoutEffect(() => {
-        if (previousOverview.current === view) return;
-        previousOverview.current = view;
-        if (!open) return;
+        if (previousDetailReception.current === detailReception) return;
+        previousDetailReception.current = detailReception;
+        if (!open || !groups) return;
         const active = heading.current?.ownerDocument.activeElement;
         if (active?.closest(".packets-segments")) return;
-        if (groups && active?.closest("[data-packet-table-scroll]")) return;
-        if (view || groups) focusOverviewHeading();
-        else viewOverview.current?.focus({ preventScroll: true });
-    }, [focusOverviewHeading, open, view, groups]);
+        if (active?.closest("[data-packet-table-scroll]")) return;
+        focusOverviewHeading();
+    }, [focusOverviewHeading, open, detailReception, groups]);
 
     return (
         <>
             <PanelHeader
                 className="packets-reception-header"
                 leading={
-                    view && (
+                    detailReception && (
                         <Button
                             className="ks-reception-step packets-reception-back"
-                            aria-label={backLabel}
-                            title={backLabel}
+                            aria-label="Back to group overview"
+                            title="Back to group overview"
                             onClick={onBack}
                             data-drawer-no-drag=""
                         >
@@ -330,13 +318,7 @@ function ReceptionDetails({
                         tabIndex={-1}
                         data-group-title={groupOverview ? "" : undefined}
                     >
-                        {detailReception
-                            ? "Reception details"
-                            : groupOverview
-                              ? "Group overview"
-                              : groups || overviewId
-                                ? "Packet overview"
-                                : detailsTitle}
+                        {groupOverview ? "Group overview" : detailsTitle}
                     </Title>
                 }
                 trailing={
@@ -366,12 +348,10 @@ function ReceptionDetails({
                 {detailReception
                     ? "Use Back to group overview to return to the selected group."
                     : groups
-                      ? "Use the Up and Down arrow keys on the browse controls to browse loaded groups."
-                      : overviewId
-                        ? "Use Back to reception details to return to the selected hearing."
-                        : detailsHint}
+                      ? "Use the Up and Down arrow keys on the browse controls to browse loaded groups and standalone receptions."
+                      : detailsHint}
             </Hint>
-            {!view && (
+            {!detailReception && (
                 <PanelActionBar className="ks-reception-browse" data-drawer-no-drag="">
                     <Button
                         className="ks-reception-step packets-reception-arrow"
@@ -395,58 +375,39 @@ function ReceptionDetails({
                     >
                         {browseArrow}
                     </Button>
-                    {groups ? (
-                        row?.group && (
-                            <code className="packet-group-alias">{row.group.displayAlias}</code>
-                        )
-                    ) : (
-                        <Button
-                            className="ks-reception-step packets-view-overview"
-                            ref={viewOverview}
-                            disabled={!row}
-                            onClick={onOverview}
-                        >
-                            <span>Full overview</span>
-                            <LucideGlyph name="arrow-up-right" />
-                        </Button>
-                    )}
+                    <CopyButton key={row?.id ?? groupId} />
                 </PanelActionBar>
             )}
-            {groups && filterNote && <p className="ks-reception-filter-note">{filterNote}</p>}
-            {groups || overviewId ? (
-                <div className="packets-reception-overview" key={row?.id} data-drawer-no-drag="">
-                    {row
-                        ? renderOverview(
-                              row,
-                              onHearing,
-                              (ref, status) => (
-                                  <div
-                                      className="ks-reception-details-scroll"
-                                      ref={ref}
-                                      data-drawer-no-drag=""
-                                  >
-                                      {row.group ? (
-                                          !status && (
-                                              <p className="ks-reception-filter-note" role="status">
-                                                  Loading reception details…
-                                              </p>
-                                          )
-                                      ) : (
-                                          <ReceptionFacts row={row} />
-                                      )}
-                                      {status}
-                                  </div>
-                              ),
-                              focusOverviewHeading,
-                          )
-                        : unresolvedDetails}
-                </div>
-            ) : (
-                <div className="ks-reception-details-scroll">
-                    {filterNote && <p className="ks-reception-filter-note">{filterNote}</p>}
-                    {row ? <ReceptionFacts row={row} /> : unresolvedDetails}
-                </div>
-            )}
+            {filterNote && <p className="ks-reception-filter-note">{filterNote}</p>}
+            <div className="packets-reception-overview" key={row?.id} data-drawer-no-drag="">
+                {row
+                    ? renderOverview(
+                          row,
+                          (hearing) => {
+                              focusOverviewHeading();
+                              onHearing(hearing);
+                          },
+                          (ref, status) => (
+                              <div
+                                  className="ks-reception-details-scroll"
+                                  ref={ref}
+                                  data-drawer-no-drag=""
+                              >
+                                  {row.group ? (
+                                      <p className="packet-group-context">
+                                          Group <code>{row.group.displayAlias}</code>
+                                      </p>
+                                  ) : (
+                                      <ReceptionFacts row={row} now={now} />
+                                  )}
+                                  {status}
+                              </div>
+                          ),
+                          focusOverviewHeading,
+                          onInspectNode,
+                      )
+                    : unresolvedDetails}
+            </div>
         </>
     );
 }
@@ -604,6 +565,8 @@ export function PacketTrafficWorkspace({
     renderOverview: RenderOverview;
     selection?: {
         id?: string;
+        groupId?: string;
+        inspectedReceptionId?: string;
         detailReception?: boolean;
         onBackToGroup?: () => void;
         onReopen?: () => void;
@@ -702,43 +665,64 @@ export function PacketTrafficWorkspace({
     const [fixtureRow, setFixtureRow] = useState<PacketTableRow>();
     const receptionId = selection ? selection.id : fixtureRow?.id;
     const historyNavigation = selection?.historyNavigation ?? 0;
+    const [inspection, setInspection] = useState<NodeInspection>();
+    const returningHop = useRef<string>(null);
     const [presentation, setPresentation] = useState({
         mode: traffic.mode,
         receptionId,
+        childId: selection?.inspectedReceptionId,
         historyNavigation,
         dismissed: false,
-        overview: false,
     });
-    const overviewNavigation = useRef<string>(null);
     const modeChanged = presentation.mode !== traffic.mode;
     if (
         modeChanged ||
+        presentation.childId !== selection?.inspectedReceptionId ||
         presentation.receptionId !== receptionId ||
         presentation.historyNavigation !== historyNavigation
     ) {
+        setInspection(undefined);
         setPresentation({
             mode: traffic.mode,
             receptionId,
+            childId: selection?.inspectedReceptionId,
             historyNavigation,
             dismissed:
                 modeChanged &&
                 presentation.historyNavigation === historyNavigation &&
                 presentation.dismissed,
-            overview:
-                presentation.historyNavigation === historyNavigation &&
-                overviewNavigation.current !== null &&
-                overviewNavigation.current === receptionId,
         });
     }
-    useLayoutEffect(() => {
-        overviewNavigation.current = null;
-    }, [receptionId, historyNavigation]);
     const detailsOpener = useRef<{ id?: string; toolbar?: boolean; historyNavigation: number }>(
         null,
     );
     const detailsFocus = useRef(false);
     const selectedId = presentation.dismissed ? undefined : receptionId;
-    const overviewId = !groups && presentation.overview ? selectedId : undefined;
+    const nodeId = selectedId && inspection?.nodeId;
+    const showGroup = Boolean(selection?.groupId && !selection.detailReception);
+    useLayoutEffect(() => {
+        const panel = inline ? inspector.current : receptionDrawer.current;
+        if (!panel) return;
+        if (nodeId) {
+            panel.focus({ preventScroll: true });
+        } else if (returningHop.current !== null) {
+            const hopId = returningHop.current;
+            returningHop.current = null;
+            panel.focus({ preventScroll: true });
+            // The SDK replaces the initial trigger as it connects the popover controller.
+            const frame = window.requestAnimationFrame(() => {
+                const { activeElement, body } = panel.ownerDocument;
+                if (!panel.isConnected || (activeElement !== panel && activeElement !== body))
+                    return;
+                const hop = panel.querySelector<HTMLElement>(
+                    `[data-hop-id="${CSS.escape(hopId)}"]`,
+                );
+                hop?.focus({ preventScroll: true });
+                hop?.scrollIntoView({ block: "nearest" });
+            });
+            return () => window.cancelAnimationFrame(frame);
+        }
+    }, [inline, nodeId, selectedId, selection?.inspectedReceptionId, historyNavigation]);
     const receptions = useMemo(
         () => rows.filter((row): row is PacketTableRow => !("status" in row)),
         [rows],
@@ -764,7 +748,6 @@ export function PacketTrafficWorkspace({
     const [announcedSelection, setAnnouncedSelection] = useState<{
         id: string;
         historyNavigation: number;
-        overviewId?: string;
         label?: string;
     }>();
     const announcementContext = useRef<{ id: string; resetKey: string; excluded: boolean }>(null);
@@ -772,8 +755,7 @@ export function PacketTrafficWorkspace({
         filterNote ??
         (announcedSelection &&
         announcedSelection.id === selectedId &&
-        announcedSelection.historyNavigation === historyNavigation &&
-        announcedSelection.overviewId === overviewId
+        announcedSelection.historyNavigation === historyNavigation
             ? announcedSelection.label
             : undefined);
     const renderResultsStatus = useReceptionResultsStatus(
@@ -838,7 +820,7 @@ export function PacketTrafficWorkspace({
             target?.focus({ preventScroll: true });
         }
         if (!selectedId) detailsFocus.current = false;
-    }, [inline, selectedId, selected, overviewId, selection?.unresolvedDetails]);
+    }, [inline, selectedId, selected, selection?.unresolvedDetails]);
 
     useEffect(() => {
         if (!selectedId) {
@@ -861,19 +843,17 @@ export function PacketTrafficWorkspace({
                 excluded: Boolean(outsideCurrentFilter),
             };
         }
-        if (!selected || filterNote || (overviewId && sameReception && !restoredByFilter)) return;
+        if (!selected || filterNote) return;
         setAnnouncedSelection((current) => {
             if (
                 current?.id === selectedId &&
                 current.historyNavigation === historyNavigation &&
-                current.overviewId === overviewId &&
                 !restoredByFilter
             )
                 return current;
             return {
                 id: selectedId,
                 historyNavigation,
-                overviewId,
                 label: receptionSelectionLabel(selected, selectedIndex, receptions.length),
             };
         });
@@ -882,7 +862,6 @@ export function PacketTrafficWorkspace({
         historyNavigation,
         historyReady,
         outsideCurrentFilter,
-        overviewId,
         receptions.length,
         resetKey,
         selected,
@@ -903,8 +882,8 @@ export function PacketTrafficWorkspace({
         if (previousView) return;
         if (presentation.dismissed && row.id === receptionId) selection?.onReopen?.();
         detailsOpener.current = { id: row.id, historyNavigation };
-        overviewNavigation.current = null;
-        setPresentation((current) => ({ ...current, dismissed: false, overview: false }));
+        setInspection(undefined);
+        setPresentation((current) => ({ ...current, dismissed: false }));
         commitReception(row, false);
     }
 
@@ -932,22 +911,9 @@ export function PacketTrafficWorkspace({
         else setFixtureRow(undefined);
     }
 
-    function openOverview() {
-        setPresentation((current) => ({ ...current, overview: true }));
-    }
-
-    function selectOverviewHearing(row: PacketTableRow) {
-        overviewNavigation.current = row.id;
-        commitReception(row, false);
-    }
-
-    function backToReception() {
-        if (selection?.detailReception) {
-            if (selection.onBackToGroup) selection.onBackToGroup();
-            else if (selected) selection.onChange(selected, false);
-            return;
-        }
-        setPresentation((current) => ({ ...current, overview: false }));
+    function backToGroup() {
+        if (selection?.onBackToGroup) selection.onBackToGroup();
+        else if (selected) commitReception(selected, false);
     }
 
     function detailsReturnTarget() {
@@ -999,17 +965,22 @@ export function PacketTrafficWorkspace({
             if (!event.repeat) closeDetails(false);
             return;
         }
-        if (inline && event.key === "Escape" && !isOpenTooltipTrigger(event.target)) {
+        if (
+            inline &&
+            event.key === "Escape" &&
+            !isOpenTooltipTrigger(event.target) &&
+            !event.currentTarget.querySelector(
+                '[data-slot="popover-content"][data-open], [data-slot="tooltip-content"][data-open]',
+            )
+        ) {
             event.preventDefault();
             closeDetails(false);
             return;
         }
         if (
-            overviewId ||
+            nodeId ||
             selection?.detailReception ||
-            (groups &&
-                event.target instanceof Element &&
-                event.target.closest(".packets-reception-overview"))
+            (event.target instanceof Element && event.target.closest(".packets-reception-overview"))
         )
             return;
         const row =
@@ -1035,6 +1006,18 @@ export function PacketTrafficWorkspace({
     }
 
     function onListKeys(event: KeyboardEvent<HTMLDivElement>) {
+        if (
+            inline &&
+            selectedId &&
+            isPlainKey(event) &&
+            event.key === "ArrowRight" &&
+            event.target instanceof HTMLTableRowElement &&
+            event.target.dataset.receptionId === selectedId
+        ) {
+            event.preventDefault();
+            inspector.current?.focus({ preventScroll: true });
+            return;
+        }
         if (
             !inline ||
             !selectedId ||
@@ -1372,39 +1355,50 @@ export function PacketTrafficWorkspace({
         </div>
     );
 
-    const receptionDetails = (
-        <ReceptionDetails
-            drawer={!inline}
-            groups={groups}
-            detailReception={selection?.detailReception}
-            open={Boolean(selectedId)}
-            title={title}
-            hint={hint}
-            row={selected}
-            filterNote={filterNote}
-            previous={previous && (() => browseReception(previous, false))}
-            next={next && (() => browseReception(next, false))}
-            overviewId={overviewId}
-            unresolvedDetails={selection?.unresolvedDetails}
-            renderOverview={renderOverview}
-            onOverview={openOverview}
-            onHearing={selectOverviewHearing}
-            onBack={backToReception}
-            hide={() => closeDetails(false)}
-            close={() => closeDetails(true)}
-        />
-    );
+    const receptionDetails =
+        nodeId && inspection ? (
+            <CandidateOverview
+                nodeId={nodeId}
+                onSelect={(next) => setInspection({ ...inspection, nodeId: next })}
+                onBack={() => {
+                    returningHop.current = inspection.hopId;
+                    setInspection(undefined);
+                }}
+                close={inline ? () => closeDetails(true) : undefined}
+                hide={() => closeDetails(false)}
+            />
+        ) : (
+            <ReceptionDetails
+                drawer={!inline}
+                groups={groups}
+                groupId={selection?.groupId}
+                now={traffic.referenceTime}
+                onInspectNode={(nodeId, hopId) => setInspection({ nodeId, hopId })}
+                detailReception={selection?.detailReception}
+                open={Boolean(selectedId)}
+                title={title}
+                hint={hint}
+                row={selected}
+                filterNote={filterNote}
+                previous={previous && (() => browseReception(previous, false))}
+                next={next && (() => browseReception(next, false))}
+                unresolvedDetails={selection?.unresolvedDetails}
+                renderOverview={renderOverview}
+                onHearing={(row) => commitReception(row, false)}
+                onBack={backToGroup}
+                hide={() => closeDetails(false)}
+                close={() => closeDetails(true)}
+            />
+        );
     const selectedReceptionStatus = (
         <div
             className="ks-visually-hidden"
             role="status"
-            aria-label={selected?.group ? "Selected group" : "Selected reception"}
+            aria-label={showGroup ? "Selected group" : "Selected reception"}
             aria-atomic="true"
         >
-            {selectionAnnouncement && (
-                <span key={overviewId && !filterNote ? `overview:${overviewId}` : selectedId}>
-                    {selectionAnnouncement}
-                </span>
+            {selectionAnnouncement && !nodeId && !selection?.detailReception && (
+                <span key={selectedId}>{selectionAnnouncement}</span>
             )}
         </div>
     );
@@ -1412,13 +1406,13 @@ export function PacketTrafficWorkspace({
     const receptionInspector =
         inline && selectedId ? (
             <Panel
-                className="ks-reception-details ks-reception-inspector"
+                className={`ks-reception-details ks-reception-inspector${nodeId ? " nodes-overview" : ""}`}
                 id={detailsId}
                 ref={inspector}
                 tabIndex={-1}
-                aria-label={overviewId ? "Reception inspector" : undefined}
-                aria-labelledby={overviewId ? undefined : title}
-                aria-describedby={hint}
+                aria-label={nodeId ? "Node overview" : undefined}
+                aria-labelledby={nodeId ? undefined : title}
+                aria-describedby={nodeId ? undefined : hint}
                 onKeyDown={onDetailsKeys}
                 {...trackDetailsFocus}
             >
@@ -1432,9 +1426,16 @@ export function PacketTrafficWorkspace({
                 Packet traffic
             </h2>
             <PacketSplitLayout
+                preferredDetailsWidth={320}
                 filters={pageFilterRail}
                 details={receptionInspector}
-                detailsResizeLabel={selected?.group ? "Resize group overview" : undefined}
+                detailsResizeLabel={
+                    nodeId
+                        ? "Resize node overview"
+                        : showGroup
+                          ? "Resize group overview"
+                          : undefined
+                }
             >
                 <div className="ks-traffic-workspace" ref={workspace}>
                     {receptionList}
@@ -1456,7 +1457,7 @@ export function PacketTrafficWorkspace({
                 >
                     <DrawerBackdrop className="ks-reception-drawer-backdrop" />
                     <DrawerContent
-                        className="ks-reception-details ks-reception-drawer packets-drawer packets-details-drawer"
+                        className={`ks-reception-details ks-reception-drawer packets-drawer packets-details-drawer${nodeId ? " nodes-overview" : ""}`}
                         id={detailsId}
                         render={<Panel />}
                         ref={receptionDrawer}

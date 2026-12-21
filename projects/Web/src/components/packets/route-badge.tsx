@@ -42,16 +42,22 @@ const routes = {
 
 export type RouteKind = keyof typeof routes;
 
+export function routeLabel(route: RouteKind) {
+    return routes[route].label;
+}
+
 export function RouteBadge({
     route,
     scope,
     unresolvedScopeCode,
     passive = false,
+    responsiveTransport = false,
 }: {
     route: RouteKind;
     scope?: string;
     unresolvedScopeCode?: string;
     passive?: boolean;
+    responsiveTransport?: boolean;
 }) {
     const { label, icon, explanation } = routes[route];
     const scopeLabel = scope ?? unresolvedScopeCode;
@@ -71,7 +77,17 @@ export function RouteBadge({
                 >
                     {routeGlyphs[icon]}
                 </svg>
-                {passive && route === "unavailable" ? "Unavailable" : label}
+                {responsiveTransport &&
+                (route === "transportFlood" || route === "transportDirect") ? (
+                    <>
+                        <span className="ks-route-full">Transport {routes[icon].label}</span>
+                        <span className="ks-route-short">T-{routes[icon].label}</span>
+                    </>
+                ) : passive && route === "unavailable" ? (
+                    "Unavailable"
+                ) : (
+                    label
+                )}
             </span>
             {scopeLabel && (
                 <>

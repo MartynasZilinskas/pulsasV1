@@ -18,7 +18,7 @@ import {
     type GroupSelection,
 } from "../../receptions/packet-groups";
 import { isInvalidHistoryCursor } from "../../receptions/reception-history";
-import { overviewOptions, useSubmission } from "./use-group-evidence";
+import { overviewOptions, usePacketSummaryEnabled, useSubmission } from "./use-group-evidence";
 
 type Row = PacketTableRow;
 type Page = Awaited<ReturnType<typeof readGroupPage>>;
@@ -97,7 +97,7 @@ function pendingChanges() {
 export function useGroupHistory(search: InvestigationSearch) {
     const enabled = packetMode(search) === "groups";
     const liveHistory = enabled && !search.from;
-    const selection = groupSelection(search);
+    const selection = { ...groupSelection(search), includeSummary: usePacketSummaryEnabled() };
     const submission = useSubmission();
     const scope = JSON.stringify([enabled, selection, submission]);
     const [chain, setChain] = useState<{ scope: string; anchor?: string; entry: number }>({

@@ -14,7 +14,7 @@
     );
     min-inline-size: 34rem;
 }
-.packet-reception-table :is(th, td) {
+table.packet-reception-table :is(th, td) {
     padding-inline: var(--packet-cell-padding);
 }
 .packet-reception-table:not([data-compact]) :is(th, td):last-child:not(:only-child) {
@@ -59,7 +59,7 @@
 .packet-reception-row[data-selected] {
     --packet-row-border: 1px solid var(--packet-selection-color, var(--ks-accent));
 }
-.packet-reception-row[data-selected] td {
+tr.packet-reception-row[data-selected] > td {
     background: var(--ks-accent-wash);
 }
 .packet-reception-row:focus-visible {

@@ -14,12 +14,16 @@ import {
     GroupReceptionsDocument,
     GroupPathsDocument,
     GroupRegionsDocument,
-    GroupObserversDocument,
     PacketReceptionOverviewDocument,
 } from "../src/generated/graphql.ts";
 import { receptionRow, readReceptionPage } from "../src/receptions/packet-data.ts";
 import { packetDisplayRows } from "../src/receptions/live-packet-receptions.ts";
-import { applyHearing, newerGroup, reconcileGroups } from "../src/receptions/packet-groups.ts";
+import {
+    applyHearing,
+    groupRow,
+    newerGroup,
+    reconcileGroups,
+} from "../src/receptions/packet-groups.ts";
 import { packetMode, validateInvestigationSearch } from "../src/receptions/investigation-search.ts";
 
 const schema = buildSchema(
@@ -158,6 +162,19 @@ test("selected summary fields reach the real history and live row mappers", asyn
         "advert",
         packet({ __typename: "AdvertPayload", type: 4, name: "Hilltop", role: "REPEATER" }),
     );
+    const chat = reception(
+        "chat",
+        packet({
+            __typename: "GroupTextPayload",
+            type: 5,
+            channelHash: "d9",
+            chatMessage: {
+                channel: { name: "#test" },
+                claimedSenderName: "Ąžuolas",
+                text: "Ąžuolas: Hello",
+            },
+        }),
+    );
     t.mock.method(globalThis, "fetch", async (url, init) => {
         assert.equal(url.href, "http://127.0.0.1:5173/graphql");
         const { query, variables } = JSON.parse(init.body);
@@ -169,7 +186,7 @@ test("selected summary fields reach the real history and live row mappers", asyn
             variableValues: variables,
             rootValue: {
                 meshPacketReceptions: {
-                    edges: [{ node }, { node: advert }],
+                    edges: [{ node }, { node: advert }, { node: chat }],
                     pageInfo: { hasPreviousPage: false, hasNextPage: false },
                 },
             },
@@ -183,6 +200,11 @@ test("selected summary fields reach the real history and live row mappers", asyn
     const history = await readReceptionPage({}, { after: null }, AbortSignal.timeout(1000));
     assert.equal(history.rows[0].summary, "Checksum 00000000");
     assert.deepEqual(history.rows[1].summary, { role: "REPEATER", name: "Hilltop" });
+    assert.deepEqual(history.rows[2].summary, {
+        channel: "#test",
+        sender: "Ąžuolas",
+        text: "Hello",
+    });
     for (const document of [
         LivePacketReceptionsDocument,
         GroupOverviewDocument,
@@ -196,14 +218,13 @@ test("selected summary fields reach the real history and live row mappers", asyn
         GroupReceptionsDocument,
         GroupPathsDocument,
         GroupRegionsDocument,
-        GroupObserversDocument,
     ]) {
         assert.deepEqual(validate(schema, document), []);
     }
     const live = await execute({
         schema,
         document: LivePacketReceptionsDocument,
-        rootValue: { meshPacketReceptionProcessed: advert },
+        rootValue: { meshPacketReceptionProcessed: chat },
     });
     assert.equal(live.errors, undefined);
     assert.deepEqual(
@@ -214,8 +235,115 @@ test("selected summary fields reach the real history and live row mappers", asyn
             false,
             () => true,
         ).rows,
-        [history.rows[1], history.rows[0]],
+        [history.rows[2], history.rows[0], history.rows[1]],
     );
+});
+
+test("group history and live batches carry complete Packets summaries without fetching evidence", async () => {
+    const summary = {
+        firstArrivedAt: "2026-11-18T12:00:00Z",
+        lastArrivedAt: "2026-11-18T12:00:00Z",
+        firstReceptionId: "first",
+        receptionCount: 1,
+        pathCount: 1,
+        unknownPathReceptionCount: 0,
+        possibleRepeatCount: 0,
+        observerCount: 1,
+        regionCount: 1,
+        firstRegionCodes: ["VNO"],
+        routeTypes: ["FLOOD"],
+    };
+    const advert = {
+        __typename: "AdvertPayload",
+        type: 4,
+        role: "REPEATER",
+        name: "Hilltop",
+        publicKey: "ab".repeat(32),
+        signatureStatus: "VERIFIED",
+    };
+    const chat = {
+        __typename: "GroupTextPayload",
+        type: 5,
+        channelHash: "d9",
+        chatMessage: {
+            id: "message",
+            channel: { id: "channel", name: "#test" },
+            claimedSenderName: "Ada",
+            text: "Ada: Hello",
+        },
+    };
+    const groups = [advert, chat].map((payload, i) => ({
+        __typename: "MeshPacketGroup",
+        id: `group-${i}`,
+        displayAlias: `G-${i}`,
+        payloadType: i ? "GROUP_TEXT" : "ADVERT",
+        payloadVersion: 0,
+        payload,
+        summary,
+    }));
+    const rootValue = {
+        meshPacketGroups: {
+            edges: groups.map((node) => ({ node })),
+            pageInfo: { hasPreviousPage: false, hasNextPage: false },
+        },
+        meshPacketGroupsByIds: groups,
+    };
+    for (const document of [PacketGroupHistoryDocument, PacketGroupsByIdsDocument]) {
+        for (const includeSummary of [true, false]) {
+            const result = await execute({
+                schema,
+                document,
+                variableValues: { ids: groups.map((g) => g.id), filter: {}, includeSummary },
+                rootValue,
+            });
+            assert.equal(result.errors, undefined);
+            const rows =
+                result.data.meshPacketGroupsByIds ??
+                result.data.meshPacketGroups.edges.map((edge) => edge.node);
+            const [ad, message] = rows.map((row) => groupRow(row).group.payload);
+            assert.equal(ad.publicKey, includeSummary ? advert.publicKey : undefined);
+            assert.equal(ad.signatureStatus, includeSummary ? "VERIFIED" : undefined);
+            assert.equal(message.chatMessage.id, includeSummary ? "message" : undefined);
+            assert.equal(message.chatMessage.channel.id, includeSummary ? "channel" : undefined);
+            assert.equal(message.chatMessage.channel.name, "#test");
+        }
+    }
+});
+
+test("decoded chat uses only the linked channel and doesn't infer a sender from text", () => {
+    const summary = (channel, claimedSenderName, text) =>
+        receptionRow(
+            reception(
+                "chat",
+                packet({
+                    __typename: "GroupTextPayload",
+                    type: 5,
+                    channelHash: "d9",
+                    chatMessage: { channel, claimedSenderName, text },
+                }),
+            ),
+        ).summary;
+    const channel = { name: "#test" };
+    assert.deepEqual(summary(channel, "Ada", "Hello"), {
+        channel: "#test",
+        sender: "Ada",
+        text: "Hello",
+    });
+    assert.deepEqual(summary(channel, "Ada", "Bob: Hello"), {
+        channel: "#test",
+        sender: "Ada",
+        text: "Bob: Hello",
+    });
+    assert.deepEqual(summary(channel, null, "Status: ready"), {
+        channel: "#test",
+        sender: null,
+        text: "Status: ready",
+    });
+    assert.deepEqual(summary(null, "Ada", "Ada: Hello"), {
+        channel: null,
+        sender: "Ada",
+        text: "Hello",
+    });
 });
 
 test("each decoded payload summarizes its own facts without repeating Type", () => {

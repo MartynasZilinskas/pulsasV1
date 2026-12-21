@@ -28,6 +28,14 @@ export function repeatLabel(count: number) {
     return `${count} possible repeat${count === 1 ? "" : "s"}`;
 }
 
+export function GroupCode({ group }: { group?: PacketGroup }) {
+    return (
+        <code className="packet-reception-code" title={group?.displayAlias}>
+            {group?.displayAlias ?? "—"}
+        </code>
+    );
+}
+
 function GroupTransport({ row }: { row: PacketTableRow }) {
     if (!row.group) return <>—</>;
     if (row.group.routeTypes.length > 1) return <>Mixed</>;
@@ -57,9 +65,7 @@ export function GroupCells({ row, stacked }: { row: PacketTableRow; stacked: boo
     return (
         <>
             <td>
-                <code className="packet-reception-code" title={group?.displayAlias}>
-                    {group?.displayAlias ?? "—"}
-                </code>
+                <GroupCode group={group} />
             </td>
             <td className="packet-reception-type">
                 {group ? <PacketTypeBadge code={row.packetType} passive /> : "—"}
@@ -102,9 +108,7 @@ export function GroupCardContent({ row, age }: { row: PacketTableRow; age: React
                 <span className="ks-visually-hidden">
                     {group ? "View group overview" : "View standalone reception"}
                 </span>
-                <code className="packet-reception-code" title={group?.displayAlias}>
-                    {group?.displayAlias ?? "—"}
-                </code>
+                <GroupCode group={group} />
                 {group && <PacketTypeBadge code={row.packetType} passive />}
             </span>
             <span className="packet-reception-card-summary">

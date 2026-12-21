@@ -548,9 +548,21 @@ public partial class PathAssessmentIntegrationTests
         Assert.Equal(3, webMessage.GetProperty("receptions").GetProperty("totalCount").GetInt64());
         const string backlinkQuery = """
             query($id: ID!) { meshPacketById(id: $id) { ... on MeshPacket {
-              payload { ... on GroupTextPayload { chatMessage { id } } }
+              payload { ... on GroupTextPayload { chatMessage { id channel { id } } } }
             } } }
             """;
+        var publicBacklink = await PostChannelQueryAsync(
+            client,
+            backlinkQuery,
+            new { id = firstPacket },
+            token
+        );
+        var linkedMessage = publicBacklink
+            .GetProperty("meshPacketById")
+            .GetProperty("payload")
+            .GetProperty("chatMessage");
+        Assert.Equal(messageId, linkedMessage.GetProperty("id").GetGuid());
+        Assert.Equal(channelId, linkedMessage.GetProperty("channel").GetProperty("id").GetGuid());
         await using (var visibility = database.CreateDbContext())
         {
             await visibility

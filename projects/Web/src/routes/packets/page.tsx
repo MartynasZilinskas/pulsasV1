@@ -56,10 +56,6 @@ export default function PacketsPage() {
     const detail = useReceptionDetail(search.reception, !known && !search.group);
     const resolved = useMemo(() => detail.data && receptionRow(detail.data), [detail.data]);
     const unresolvedStatus = detail.isFetching || detail.isPending ? "loading" : detail.status;
-    const unresolvedDetails = useMemo(
-        () => <ReceptionDetailStatus status={unresolvedStatus} retry={detail.refetch} />,
-        [unresolvedStatus, detail.refetch],
-    );
     const row: PacketTableRow | undefined = search.group
         ? grouped.selected
         : (known ?? resolved ?? undefined);
@@ -76,6 +72,20 @@ export default function PacketsPage() {
         else if (lastKnownFacts.current?.id !== search.reception) lastKnownFacts.current = null;
     }, [row, search.reception]);
     const { setMode, modeCheck, remembered } = usePacketMode(row, grouped.detail);
+    const clearSelection = () =>
+        updateSearch(
+            (current) => ({ ...current, ...clearGroup, packetMode: mode, reception: undefined }),
+            { replace: true },
+        );
+    const backToGroup = () =>
+        updateSearch((current) => ({ ...current, inspect: undefined }), { replace: true });
+    const unresolvedDetails = (
+        <ReceptionDetailStatus
+            status={unresolvedStatus}
+            retry={detail.refetch}
+            onClear={clearSelection}
+        />
+    );
     const unresolvedGroup = grouped.detail.isPending ? (
         <LoadingState label="Loading packet group" />
     ) : (
@@ -86,7 +96,8 @@ export default function PacketsPage() {
                     ? "Couldn’t load the packet group."
                     : "No group matches this selection."
             }
-            onRetry={grouped.detail.refetch}
+            onRetry={grouped.detail.isError ? grouped.detail.refetch : clearSelection}
+            retryLabel={grouped.detail.isError ? "Try again" : "Clear selection"}
         />
     );
     return (
@@ -102,27 +113,15 @@ export default function PacketsPage() {
                 }}
                 selection={{
                     id: search.group ?? search.reception,
+                    groupId: search.group,
+                    inspectedReceptionId: search.inspect ? search.reception : undefined,
                     detailReception: search.inspect === "reception",
                     onReopen: reopenGroup,
-                    onBackToGroup: () =>
-                        updateSearch((current) => ({ ...current, inspect: undefined }), {
-                            replace: true,
-                        }),
+                    onBackToGroup: backToGroup,
                     row,
                     unresolvedDetails: search.group ? unresolvedGroup : unresolvedDetails,
                     historyNavigation,
-                    onClear: () =>
-                        updateSearch(
-                            (current) => ({
-                                ...current,
-                                ...clearGroup,
-                                packetMode: mode,
-                                reception: undefined,
-                            }),
-                            {
-                                replace: true,
-                            },
-                        ),
+                    onClear: clearSelection,
                     onChange: (next, replace) => {
                         if (!next.group) lastKnownFacts.current = next;
                         updateSearch(
@@ -140,11 +139,12 @@ export default function PacketsPage() {
                         );
                     },
                 }}
-                renderOverview={(row, onHearing, fallback, onFallbackFocusLost) =>
+                renderOverview={(row, onHearing, fallback, onFallbackFocusLost, onInspectNode) =>
                     row.group && !search.inspect ? (
                         <GroupOverview
                             row={row}
-                            refreshing={grouped.detail.isFetching}
+                            now={list.referenceTime}
+                            refreshing={grouped.detail.isRefetching}
                             retryRefresh={grouped.refreshError ? grouped.retryRefresh : undefined}
                             onReception={(reception, key) =>
                                 updateSearch((current) => ({
@@ -167,10 +167,30 @@ export default function PacketsPage() {
                         <ReceptionDetailStatus
                             status={remembered.isPending ? "loading" : remembered.status}
                             retry={remembered.refetch}
+                            onBack={backToGroup}
                         />
                     ) : (
                         <PacketOverview
                             id={row.group ? search.reception! : row.id}
+                            now={list.referenceTime}
+                            onInspectNode={onInspectNode}
+                            onClear={clearSelection}
+                            onBack={row.group ? backToGroup : undefined}
+                            groupContext={
+                                row.group && remembered.data
+                                    ? {
+                                          alias: row.group.displayAlias,
+                                          scope: search.evidence === "all" ? "All" : "Matching",
+                                          count:
+                                              search.evidence === "all"
+                                                  ? row.group.fullReceptionCount
+                                                  : row.group.receptionCount,
+                                          matchesWire: remembered.data.matchesWire,
+                                          outside: !remembered.data.matchesSelection,
+                                          possibleRepeat: remembered.data.possibleRepeat,
+                                      }
+                                    : undefined
+                            }
                             onSelectReception={onHearing}
                             fallback={fallback}
                             onFallbackFocusLost={onFallbackFocusLost}

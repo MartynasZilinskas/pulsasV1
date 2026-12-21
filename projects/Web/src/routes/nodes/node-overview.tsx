@@ -2,9 +2,10 @@ import { Link } from "@tanstack/react-router";
 import { Button } from "@ui-sdk/react/button";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "@ui-sdk/react/collapsible";
 import { DrawerClose, DrawerTitle } from "@ui-sdk/react/drawer";
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { useStore } from "zustand";
 import { NavigationIcon } from "../../components/layout/navigation-icon";
+import { NodeNameAvatar } from "../../components/nodes/node-reference";
 import { NodeModifierIcon } from "../../components/nodes/node-role";
 import { NodeRoleBadge } from "../../components/nodes/node-role-badge";
 import { NodeSourceLabel } from "../../components/nodes/node-source-label";
@@ -24,17 +25,21 @@ export function Prefix({
     value,
     minimum,
     name,
+    warningOnly = false,
 }: {
     value?: string;
     minimum: number | null;
     name: string;
+    warningOnly?: boolean;
 }) {
     if (!value) return <>—</>;
     const bytes = value.length / 2;
+    const warning = minimum !== null && bytes < minimum;
+    if (warningOnly && !warning) return null;
     return (
         <span className="nodes-prefix">
-            <code>{value}</code>
-            {minimum !== null && bytes < minimum && (
+            {!warningOnly && <code>{value}</code>}
+            {warning && (
                 <ExplainedBadge
                     className="nodes-prefix-warning"
                     aria-label={`Prefix warning for ${name}`}
@@ -65,7 +70,7 @@ export function NodeLocation({ node, hint = false }: { node: MeshNodeRecord; hin
     return hint ? <NodeHint text="Show on map">{location}</NodeHint> : location;
 }
 
-function CopyButton({ publicKey }: { publicKey?: string }) {
+export function CopyButton({ publicKey, nodeId }: { publicKey?: string; nodeId?: string }) {
     const [feedback, setFeedback] = useState<"copied" | "failed" | null>(null);
     useEffect(() => {
         if (!feedback) return;
@@ -81,7 +86,10 @@ function CopyButton({ publicKey }: { publicKey?: string }) {
     async function copy() {
         setFeedback(null);
         try {
-            await navigator.clipboard.writeText(publicKey ?? window.location.href);
+            const url = nodeId
+                ? new URL(`/nodes?node=${encodeURIComponent(nodeId)}`, window.location.href).href
+                : window.location.href;
+            await navigator.clipboard.writeText(publicKey ?? url);
             setFeedback("copied");
         } catch {
             setFeedback("failed");
@@ -123,9 +131,11 @@ function CopyButton({ publicKey }: { publicKey?: string }) {
             <output className={feedback === "failed" ? "node-copy-error" : "ks-visually-hidden"}>
                 {copied && (link ? "Link copied." : "Public key copied.")}
                 {feedback === "failed" &&
-                    (link
-                        ? "Couldn’t copy the link. Copy the address from your browser."
-                        : "Couldn’t copy the public key. Select and copy it manually.")}
+                    (nodeId
+                        ? "Couldn’t copy the link. Open Full details to copy the node address."
+                        : link
+                          ? "Couldn’t copy the link. Copy the address from your browser."
+                          : "Couldn’t copy the public key. Select and copy it manually.")}
             </output>
         </>
     );
@@ -156,21 +166,33 @@ export function MissingNode() {
     );
 }
 
+type ReceptionActions = { back: ReactNode; hide: ReactNode };
+
 export function NodeOverview({
     nodeId,
     node,
     onSelect,
     close,
+    receptionActions,
 }: {
     nodeId: string;
     node?: MeshNodeRecord;
     onSelect: (id: string) => void;
     close?: () => void;
+    receptionActions?: ReceptionActions;
 }) {
-    if (node) return <NodeContent node={node} onSelect={onSelect} close={close} />;
+    if (node)
+        return (
+            <NodeContent
+                node={node}
+                onSelect={onSelect}
+                close={close}
+                receptionActions={receptionActions}
+            />
+        );
     return (
         <>
-            <OverviewHeader nodeId={nodeId} close={close} />
+            <OverviewHeader nodeId={nodeId} close={close} receptionActions={receptionActions} />
             <MissingNode />
         </>
     );
@@ -180,10 +202,12 @@ function OverviewHeader({
     nodeId,
     close,
     switching,
+    receptionActions,
 }: {
     nodeId: string;
     close?: () => void;
     switching?: boolean;
+    receptionActions?: ReceptionActions;
 }) {
     const icon = (
         <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
@@ -192,6 +216,7 @@ function OverviewHeader({
     );
     return (
         <PanelHeader
+            leading={receptionActions?.back}
             title={close ? <h2>Node overview</h2> : <DrawerTitle>Node overview</DrawerTitle>}
             trailing={
                 <>
@@ -211,9 +236,16 @@ function OverviewHeader({
                                 <LucideGlyph name="arrow-up-right" />
                             </Link>
                         </NodeHint>
-                        <CopyButton key={nodeId} />
+                        <CopyButton key={nodeId} nodeId={receptionActions ? nodeId : undefined} />
                     </div>
-                    <NodeHint text="Close node overview (Escape)">
+                    {receptionActions?.hide}
+                    <NodeHint
+                        text={
+                            receptionActions
+                                ? "Close and clear selection"
+                                : "Close node overview (Escape)"
+                        }
+                    >
                         {close ? (
                             <Button
                                 className="node-icon"
@@ -227,6 +259,7 @@ function OverviewHeader({
                                 className="node-icon"
                                 aria-label="Close node overview"
                                 data-drawer-no-drag=""
+                                value={receptionActions ? "clear-reception" : undefined}
                             >
                                 {icon}
                             </DrawerClose>
@@ -256,13 +289,22 @@ export function NodeContent({
     node,
     onSelect,
     close,
+    receptionActions,
 }: {
     node: MeshNodeRecord;
     onSelect?: (id: string) => void;
     close?: () => void;
+    receptionActions?: ReceptionActions;
 }) {
     const details = useNodeDetails(node);
-    return <NodePresentation current={{ node, details }} onSelect={onSelect} close={close} />;
+    return (
+        <NodePresentation
+            current={{ node, details }}
+            onSelect={onSelect}
+            close={close}
+            receptionActions={receptionActions}
+        />
+    );
 }
 
 type NodeSnapshot = { node: MeshNodeRecord; details: ReturnType<typeof useNodeDetails> };
@@ -271,10 +313,12 @@ function NodePresentation({
     current,
     onSelect,
     close,
+    receptionActions,
 }: {
     current: NodeSnapshot;
     onSelect?: (id: string) => void;
     close?: () => void;
+    receptionActions?: ReceptionActions;
 }) {
     const full = !onSelect;
     const [settled, setSettled] = useState<NodeSnapshot | null>(null);
@@ -336,10 +380,16 @@ function NodePresentation({
     const role = nodeRole(node);
     const name = nodeName(node);
     const prefix = nodePrefix(node);
-    const Name = full ? "h2" : "h3";
     return (
         <>
-            {!full && <OverviewHeader nodeId={node.id} close={close} switching={!!retained} />}
+            {!full && (
+                <OverviewHeader
+                    nodeId={node.id}
+                    close={close}
+                    switching={!!retained}
+                    receptionActions={receptionActions}
+                />
+            )}
             <div
                 className="nodes-overview-body"
                 key={node.id}
@@ -349,16 +399,34 @@ function NodePresentation({
             >
                 <div className="node-summary">
                     <section className="node-identity">
-                        <div className="node-identity-line">
-                            <Name>{name}</Name>
-                            <NodeRoleBadge role={role} />
-                            {prefix && (
-                                <>
-                                    <span className="ks-visually-hidden">Prefix</span>
-                                    <Prefix value={prefix} minimum={minimum} name={name} />
-                                </>
-                            )}
-                        </div>
+                        {full ? (
+                            <div className="node-identity-line">
+                                <h2>{name}</h2>
+                                <NodeRoleBadge role={role} />
+                                {prefix && (
+                                    <>
+                                        <span className="ks-visually-hidden">Prefix</span>
+                                        <Prefix value={prefix} minimum={minimum} name={name} />
+                                    </>
+                                )}
+                            </div>
+                        ) : (
+                            <div className="node-identity-line">
+                                <h3>
+                                    <NodeNameAvatar name={name} publicKey={node.publicKey} />
+                                    <bdi>{name}</bdi>
+                                </h3>
+                                <NodeRoleBadge role={role} />
+                                {prefix && (
+                                    <Prefix
+                                        value={prefix}
+                                        minimum={minimum}
+                                        name={name}
+                                        warningOnly
+                                    />
+                                )}
+                            </div>
+                        )}
                         <dl className="node-facts">
                             <dt>Public key</dt>
                             <dd className="node-key">

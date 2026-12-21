@@ -1,3 +1,6 @@
+"use client";
+
+import { Link } from "@tanstack/react-router";
 import {
     Accordion,
     AccordionHeader,
@@ -5,20 +8,26 @@ import {
     AccordionPanel,
     AccordionTrigger,
 } from "@ui-sdk/react/accordion";
+import { Avatar, AvatarFallback } from "@ui-sdk/react/avatar";
 import { Button } from "@ui-sdk/react/button";
 import { SegmentedControl, SegmentedControlItem } from "@ui-sdk/react/segmented-control";
-import { useEffect, useRef } from "react";
-import { evidenceCount, repeatLabel } from "../../components/packets/packet-group-row";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@ui-sdk/react/tooltip";
+import { Fragment, useEffect, useRef } from "react";
+import { NodeReference } from "../../components/nodes/node-reference";
+import { GroupCode, repeatLabel } from "../../components/packets/packet-group-row";
 import { PacketSummaryContent } from "../../components/packets/packet-summary";
-import type { PacketTableRow } from "../../components/packets/packet-table";
+import { receptionAgeLabel, type PacketTableRow } from "../../components/packets/packet-table";
 import { PacketTypeBadge } from "../../components/packets/packet-type-badge";
-import { RouteBadge } from "../../components/packets/route-badge";
+import { RouteBadge, routeLabel } from "../../components/packets/route-badge";
+import { ExplainedBadge } from "../../components/ui/explained-badge";
 import { LucideGlyph } from "../../components/ui/lucide-glyph";
 import { createTimestampFormatter } from "../../components/ui/timestamp-format";
-import { routes } from "../../receptions/packet-data";
+import { tooltipHoverDelay } from "../../components/ui/tooltip-delay";
+import { routes, sortableInstant } from "../../receptions/packet-data";
 import type { PacketGroup } from "../../receptions/packet-groups";
-import { trafficTimeZone, trafficTimeZoneLabel } from "./packet-traffic-receptions";
+import { trafficTimeZone } from "./packet-traffic-receptions";
 import { useGroupEvidence, useGroupReceptions } from "./use-group-evidence";
+import "../../components/packets/reception-facts.css";
 import "./group-overview.css";
 
 type Evidence = ReturnType<typeof useGroupEvidence>;
@@ -63,11 +72,13 @@ export function GroupRefresh({
 export function ParentGroup({
     group,
     onView,
+    inInspector = false,
     refreshing,
     retryRefresh,
-}: { group: PacketGroup; onView: () => void } & RefreshState) {
+}: { group: PacketGroup; onView: () => void; inInspector?: boolean } & RefreshState) {
     return (
         <section className="reception-packet-section" aria-label="Packet group">
+            {inInspector && <h4>Packet group</h4>}
             <code className="packet-group-alias">{group.displayAlias}</code>
             <p className="reception-packet-note">
                 {group.fullReceptionCount}{" "}
@@ -85,12 +96,13 @@ export function ParentGroup({
     );
 }
 
-function Arrival({ value, compact = false }: { value: string; compact?: boolean }) {
+function Arrival({ value, now }: { value: string; now?: string }) {
     const instant = Date.parse(value);
     const label = timestamp.format(instant);
+    const age = now ? receptionAgeLabel(value, now) : undefined;
     return (
-        <time dateTime={value} title={label} aria-label={label}>
-            {compact ? clock.format(instant) : label}
+        <time dateTime={value} title={label} aria-label={age ? `${age} · ${label}` : label}>
+            {age ?? clock.format(instant)}
         </time>
     );
 }
@@ -98,6 +110,7 @@ function Arrival({ value, compact = false }: { value: string; compact?: boolean 
 export function PageStatus({
     page,
     label,
+    expectedCount,
 }: {
     page: Pick<
         Evidence["paths"],
@@ -106,8 +119,17 @@ export function PageStatus({
         items: readonly unknown[];
     };
     label: string;
+    expectedCount?: number;
 }) {
-    if (page.refreshing && !page.more) return <GroupRefresh refreshing label={label} />;
+    if (page.refreshing && !page.more) {
+        if (expectedCount !== undefined && page.items.length)
+            return (
+                <span role="status" className="ks-visually-hidden">
+                    Refreshing {label}…
+                </span>
+            );
+        return <GroupRefresh refreshing label={label} />;
+    }
     if (page.error && !page.refreshing)
         return (
             <div className="group-page-state">
@@ -121,21 +143,39 @@ export function PageStatus({
                 </Button>
             </div>
         );
-    if (page.more)
+    if (page.more) {
+        const remaining = expectedCount === undefined ? 0 : expectedCount - page.items.length;
+        const suffix = remaining > 0 ? ` (${remaining} left)` : "";
+        const compact = label === "paths" && expectedCount !== undefined;
+        const status = page.refreshing
+            ? `Refreshing ${label}…`
+            : page.loading
+              ? `Loading ${label}…`
+              : null;
         return (
             <Button
                 className="ks-reception-step group-load"
+                aria-label={compact && !status ? `Load more paths${suffix}` : undefined}
                 onClick={page.loadMore}
                 disabled={page.loading || page.refreshing}
                 focusableWhenDisabled
             >
-                {page.refreshing
-                    ? `Refreshing ${label}…`
-                    : page.loading
-                      ? `Loading ${label}…`
-                      : `Load more ${label}`}
+                {status ?? (compact ? `Load more${suffix}` : `Load more ${label}${suffix}`)}
             </Button>
         );
+    }
+    if (page.loading && !page.items.length && expectedCount) {
+        // GroupOverview requests at most 20 rows per connection on its first page.
+        const count = Math.min(expectedCount, 20);
+        return (
+            <div className="group-placeholders" data-kind={label} role="status">
+                <span className="ks-visually-hidden">Loading {label}…</span>
+                {Array.from({ length: count }, (_, index) => (
+                    <div className="group-placeholder" key={index} aria-hidden="true" />
+                ))}
+            </div>
+        );
+    }
     if (page.loading || !page.items.length)
         return (
             <p role="status" className="group-page-state">
@@ -154,7 +194,14 @@ function Repeat({ count }: { count: number }) {
     ) : null;
 }
 
-export function PathLabel({ path }: { path: EvidencePath }) {
+function PrefixWarning({ path }: { path: EvidencePath }) {
+    if (path.kind !== "flood" && path.kind !== "direct") return null;
+    return new Set(path.prefixes).size < path.prefixes.length ? (
+        <span className="group-meta">Repeated prefix · possible loop or prefix collision</span>
+    ) : null;
+}
+
+export function PathLabel({ path, compact = false }: { path: EvidencePath; compact?: boolean }) {
     if (path.kind === "unknown") return <>Unknown path</>;
     if (path.kind === "trace")
         return (
@@ -162,11 +209,31 @@ export function PathLabel({ path }: { path: EvidencePath }) {
                 TRACE progress
                 {path.progressLength !== null &&
                     ` · ${path.progressLength} ${path.progressLength === 1 ? "sample" : "samples"}`}
-                {path.width !== null && <span className="group-meta">{path.width}-byte width</span>}
+                {!compact && path.width !== null && (
+                    <span className="group-meta">{path.width}-byte width</span>
+                )}
             </>
         );
     const flood = path.kind === "flood";
     const empty = flood ? "No recorded hops" : "No remaining hops";
+    if (compact) {
+        if (!path.prefixes.length) return <>{flood ? "Direct" : empty}</>;
+        return (
+            <>
+                <span className="group-hop-count">
+                    {path.prefixes.length}H{!flood && " remaining"}
+                </span>{" "}
+                <span className="group-path-hops" data-tone="neutral">
+                    {path.prefixes.map((prefix, index) => (
+                        <Fragment key={`${index}:${prefix}`}>
+                            {index > 0 && " "}
+                            <code>{prefix}</code>
+                        </Fragment>
+                    ))}
+                </span>
+            </>
+        );
+    }
     return (
         <>
             <code>{path.prefixes.length ? path.prefixes.join(" → ") : empty}</code>
@@ -174,11 +241,7 @@ export function PathLabel({ path }: { path: EvidencePath }) {
                 {flood ? "Flood history" : "Direct remaining route"}
                 {path.width !== null && ` · ${path.width}-byte prefixes`}
             </span>
-            {new Set(path.prefixes).size < path.prefixes.length && (
-                <span className="group-meta">
-                    Repeated prefix · possible loop or prefix collision
-                </span>
-            )}
+            <PrefixWarning path={path} />
         </>
     );
 }
@@ -189,7 +252,11 @@ export function PathReceptions({
     pathKey,
     selected,
     onReception,
+    now,
+    receptionCount,
 }: {
+    now?: string;
+    receptionCount?: number;
     id: string;
     full: boolean;
     pathKey: string;
@@ -197,6 +264,7 @@ export function PathReceptions({
     onReception: OpenReception;
 }) {
     const page = useGroupReceptions(id, full, pathKey);
+    const inInspector = now !== undefined;
     const current = useRef<HTMLButtonElement>(null);
     const loaded = page.items.some((item) => item.id === selected);
     useEffect(() => {
@@ -218,23 +286,58 @@ export function PathReceptions({
                     ref={rx.id === selected ? current : undefined}
                     className="group-evidence-link group-reception"
                     aria-current={rx.id === selected || undefined}
+                    aria-description={
+                        inInspector && rx.observerKey
+                            ? `Observer public key: ${rx.observerKey}`
+                            : undefined
+                    }
                     data-wire-match={rx.matchesWire || undefined}
                     onClick={() => onReception(rx.id, pathKey)}
                 >
-                    <span className="group-line">
-                        <strong>{rx.observer}</strong>
-                        <span>
-                            {rx.region} <span aria-hidden="true">›</span>
+                    {inInspector ? (
+                        <NodeReference
+                            name={rx.observerKey?.slice(0, 6) || rx.observer}
+                            publicKey={rx.observerKey}
+                            role="NONE"
+                            observer
+                            linked
+                            topRight={<span className="group-reception-region">{rx.region}</span>}
+                        />
+                    ) : (
+                        <span className="group-line">
+                            <strong>{rx.observer}</strong>
+                            <span>
+                                {rx.region} <span aria-hidden="true">›</span>
+                            </span>
                         </span>
+                    )}
+                    {!inInspector && (
+                        <span className="group-line">
+                            <Arrival value={rx.arrivedAt} />
+                            <code>{rx.code}</code>
+                        </span>
+                    )}
+                    <span
+                        className={
+                            inInspector ? "group-reception-metrics group-meta" : "group-meta"
+                        }
+                    >
+                        <span>
+                            <span className={rx.rssi === null ? undefined : "group-metric-label"}>
+                                RSSI
+                            </span>{" "}
+                            {rx.rssi === null ? "unknown" : `${rx.rssi} dBm`}
+                        </span>
+                        {!inInspector && " · "}
+                        <span>
+                            <span className={rx.snr === null ? undefined : "group-metric-label"}>
+                                SNR
+                            </span>{" "}
+                            {rx.snr === null ? "unknown" : `${rx.snr} dB`}
+                        </span>
+                        {inInspector && <Arrival value={rx.arrivedAt} now={now} />}
                     </span>
-                    <span className="group-line">
-                        <Arrival value={rx.arrivedAt} compact />
-                        <code>{rx.code}</code>
-                    </span>
-                    <span className="group-meta">
-                        RSSI {rx.rssi === null ? "unknown" : `${rx.rssi} dBm`} · SNR{" "}
-                        {rx.snr === null ? "unknown" : `${rx.snr} dB`}
-                    </span>
+                    {inInspector && rx.id === selected && <strong>Selected</strong>}
                     {rx.matchesWire && <strong>Matching wire packet</strong>}
                     {full && !rx.matchesSelection && (
                         <span className="group-meta">Outside current filters or search</span>
@@ -243,24 +346,229 @@ export function PathReceptions({
                         <span data-tone="amber" className="packet-group-warning">
                             ⚠ Possible repeat
                             {rx.observerPathReceptionCount !== null &&
-                                ` · ${rx.observerPathReceptionCount} receptions on this path by ${rx.observer}`}
+                                ` · ${rx.observerPathReceptionCount} receptions on this path by ${inInspector ? "this observer" : rx.observer}`}
                         </span>
                     )}
                 </Button>
             ))}
-            <PageStatus page={page} label="receptions" />
+            <PageStatus page={page} label="receptions" expectedCount={receptionCount} />
         </>
+    );
+}
+
+const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+
+function GroupScope({ row, mixed }: { row: PacketTableRow; mixed: boolean }) {
+    const scope = row.scope ?? row.unresolvedScopeCode;
+    const unresolved = !row.scope && !!row.unresolvedScopeCode;
+    const value = scope ?? (row.scopeUnavailable ? "Unavailable" : "No scope");
+    const explanation = `${mixed ? "Representative packet only · " : ""}${unresolved ? "Unresolved scope" : "Scope"}: ${value}`;
+    return (
+        <ExplainedBadge
+            className="group-hint group-scope"
+            aria-label={explanation}
+            explanation={explanation}
+            data-tone={unresolved ? "amber" : scope ? "green" : undefined}
+        >
+            {unresolved && <LucideGlyph name="circle-question-mark" />}
+            {scope ? <code>{scope}</code> : <span>{value}</span>}
+        </ExplainedBadge>
+    );
+}
+
+function GroupSummary({
+    row,
+    message,
+    channelHash,
+    advertNodeId,
+    advertPublicKey,
+}: Pick<Evidence, "message" | "channelHash" | "advertNodeId" | "advertPublicKey"> & {
+    row: PacketTableRow;
+}) {
+    if (message || (row.packetType === "0x05" && channelHash)) {
+        const sender = message?.claimedSenderName?.trim();
+        const preview = message && (
+            <span className="group-message">
+                <Avatar aria-hidden="true" data-tone="blue">
+                    <AvatarFallback>
+                        {sender
+                            ? graphemes.segment(sender).containing(0)?.segment.toUpperCase()
+                            : "?"}
+                    </AvatarFallback>
+                </Avatar>
+                <span>
+                    <strong>
+                        <bdi>{sender || "Unknown sender"}</bdi>
+                    </strong>
+                    <span className="group-message-text" dir="auto">
+                        {message.text}
+                    </span>
+                </span>
+            </span>
+        );
+        if (message?.channel)
+            return (
+                <Link
+                    className="group-summary"
+                    to="/channels"
+                    search={{ channel: message.channel.id, message: message.id }}
+                >
+                    <span className="group-line">
+                        <strong>
+                            <span className="ks-visually-hidden">Open message in </span>
+                            <bdi>{message.channel.name}</bdi>
+                        </strong>
+                        <LucideGlyph name="arrow-up-right" />
+                    </span>
+                    {preview}
+                </Link>
+            );
+        return (
+            <div className="group-summary">
+                <span className="ks-badge" data-tone="amber">
+                    <span className="ks-visually-hidden">Unresolved </span>
+                    <span>{channelHash ? `Channel hash ${channelHash}` : "Unknown channel"}</span>
+                </span>
+                {preview}
+            </div>
+        );
+    }
+    if (typeof row.summary !== "string" && "role" in row.summary) {
+        const { role, name } = row.summary;
+        const identity = (
+            <NodeReference
+                name={name || "Unnamed node"}
+                publicKey={advertPublicKey}
+                role={role}
+                avatar
+                linked={!!advertNodeId}
+            />
+        );
+        return advertNodeId ? (
+            <Link
+                className="group-summary group-advert"
+                to="/nodes/$nodeId"
+                params={{ nodeId: advertNodeId }}
+            >
+                <span className="ks-visually-hidden">View node </span>
+                {identity}
+            </Link>
+        ) : (
+            <div className="group-summary group-advert">{identity}</div>
+        );
+    }
+    return (
+        <div className="group-summary">
+            <PacketSummaryContent summary={row.summary || "No summary available."} />
+        </div>
+    );
+}
+
+function ArrivalHint({
+    value,
+    label,
+    first,
+    now,
+    alwaysOffset = false,
+}: {
+    value: string | null;
+    label: string;
+    first: string | null;
+    now: string;
+    alwaysOffset?: boolean;
+}) {
+    if (!value) return <>Unknown</>;
+    const instant = Date.parse(value);
+    if (!Number.isFinite(instant)) return <>Unknown</>;
+    const elapsed = first ? elapsedMilliseconds(first, value) : null;
+    const offset = elapsed !== null && (alwaysOffset || elapsed > 0);
+    let text = "Unknown";
+    if (offset) text = elapsedTime(elapsed);
+    else if (elapsed === 0 && Number.isFinite(Date.parse(now)))
+        text = receptionAgeLabel(value, now);
+    return (
+        <Tooltip type="description" delay={tooltipHoverDelay} toggleable>
+            <TooltipTrigger
+                className="ks-explained-badge group-hint"
+                aria-label={`${label}: ${text}${offset ? " since the group was first heard" : ""}`}
+            >
+                <time dateTime={value}>{text}</time>
+            </TooltipTrigger>
+            <TooltipContent
+                className="group-arrival-tooltip"
+                side="start"
+                sideOffset={6}
+                collisionPadding={8}
+            >
+                {timestamp.format(instant)}
+            </TooltipContent>
+        </Tooltip>
+    );
+}
+
+function elapsedMilliseconds(first: string, value: string) {
+    if (first === value) return 0;
+    // Date.parse drops the final six fractional digits of GraphQL instants.
+    const nanos = (instant: string) => Number(sortableInstant(instant).slice(-7, -1));
+    const ms = Date.parse(value) - Date.parse(first) + (nanos(value) - nanos(first)) / 1_000_000;
+    return Number.isFinite(ms) && ms >= 0 ? ms : null;
+}
+
+function elapsedTime(elapsed: number) {
+    if (elapsed === 0) return "+0ms";
+    if (elapsed < 1) return "+<1ms";
+    const ms = Math.floor(elapsed);
+    if (ms < 1000) return `+${ms}ms`;
+    const days = Math.floor(ms / 86400000);
+    const hours = Math.floor(ms / 3600000) % 24;
+    const minutes = Math.floor(ms / 60000) % 60;
+    const seconds = (ms % 60000) / 1000;
+    return (
+        "+" +
+        [
+            days && `${days}d`,
+            hours && `${hours}h`,
+            minutes && `${minutes}m`,
+            seconds && `${seconds}s`,
+        ]
+            .filter(Boolean)
+            .join(" ")
+    );
+}
+
+function PathRow({ path }: { path: EvidencePath }) {
+    return (
+        <AccordionHeader render={<h5 />} className="group-path-row">
+            <AccordionTrigger className="group-evidence-link group-path">
+                <span className="group-path-label">
+                    <PathLabel path={path} compact />
+                </span>{" "}
+                <span className="group-path-count">
+                    {path.possibleRepeatCount > 0 && (
+                        <span className="packet-group-warning" data-tone="amber">
+                            <span aria-hidden="true">⚠ </span>
+                            <span className="ks-visually-hidden">
+                                {repeatLabel(path.possibleRepeatCount)}{" "}
+                            </span>
+                        </span>
+                    )}
+                    {path.receptionCount} Rx
+                </span>
+            </AccordionTrigger>
+        </AccordionHeader>
     );
 }
 
 export function GroupOverview({
     row,
+    now,
     onReception,
     onMap,
     refreshing,
     retryRefresh,
 }: {
     row: PacketTableRow;
+    now: string;
     onReception: OpenReception;
     onMap: () => void;
 } & RefreshState) {
@@ -268,9 +576,12 @@ export function GroupOverview({
         full,
         setFull,
         summary,
+        message,
+        channelHash,
+        advertNodeId,
+        advertPublicKey,
         paths,
         regions,
-        observers,
         selectedPath,
         selectedReception,
         selectPath,
@@ -283,27 +594,72 @@ export function GroupOverview({
             aria-label="Packet group"
             data-overview-group={row.id}
         >
-            <div className="group-line">
+            <div className="packet-identity-line">
+                <h4>
+                    <GroupCode group={matching} />
+                </h4>
                 <PacketTypeBadge code={row.packetType} passive />
-                {summary.routeTypes.length > 1 && <span>Mixed</span>}
-                {summary.routeTypes.map((route) => (
-                    <RouteBadge
-                        key={route}
-                        route={routes[route]}
-                        scope={summary.routeTypes.length === 1 ? row.scope : undefined}
-                        unresolvedScopeCode={
-                            summary.routeTypes.length === 1 ? row.unresolvedScopeCode : undefined
-                        }
-                        passive
-                    />
-                ))}
-                <span className="group-meta">Payload v{matching.payloadVersion}</span>
             </div>
-            {row.summary && (
-                <p className="group-summary">
-                    <PacketSummaryContent summary={row.summary} />
-                </p>
-            )}
+            <dl className="packet-facts-grid group-routing">
+                <dt>Transport</dt>
+                <dd className="group-transports">
+                    {summary.routeTypes.length > 1 ? (
+                        <ExplainedBadge
+                            className="group-hint"
+                            explanation={summary.routeTypes
+                                .map((route) => routeLabel(routes[route]))
+                                .join(", ")}
+                        >
+                            Mixed
+                        </ExplainedBadge>
+                    ) : (
+                        <RouteBadge
+                            route={
+                                summary.routeTypes.length
+                                    ? routes[summary.routeTypes[0]]
+                                    : "unavailable"
+                            }
+                            passive
+                            responsiveTransport
+                        />
+                    )}
+                </dd>
+                <dt>{summary.routeTypes.length > 1 ? "Packet scope" : "Scope"}</dt>
+                <dd>
+                    <GroupScope row={row} mixed={summary.routeTypes.length > 1} />
+                </dd>
+            </dl>
+            <dl className="group-arrivals" aria-label="Server arrivals">
+                <dt>First heard</dt>
+                <dd>
+                    <ArrivalHint
+                        value={summary.firstArrivedAt}
+                        first={summary.firstArrivedAt}
+                        now={now}
+                        label="First heard"
+                    />
+                </dd>
+                <dt>Last heard</dt>
+                <dd>
+                    <ArrivalHint
+                        value={summary.lastArrivedAt}
+                        first={summary.firstArrivedAt}
+                        now={now}
+                        label="Last heard"
+                        alwaysOffset
+                    />
+                </dd>
+            </dl>
+            <section aria-label="Summary">
+                <h4 className="group-section-heading">Summary</h4>
+                <GroupSummary
+                    row={row}
+                    message={message}
+                    channelHash={channelHash}
+                    advertNodeId={advertNodeId}
+                    advertPublicKey={advertPublicKey}
+                />
+            </section>
             {showScope && (
                 <SegmentedControl
                     aria-label="Group evidence"
@@ -321,101 +677,90 @@ export function GroupOverview({
                     </SegmentedControlItem>
                 </SegmentedControl>
             )}
-            <p className="group-totals">
-                {evidenceCount(summary.receptionCount, matching.fullReceptionCount)}{" "}
-                {matching.fullReceptionCount === 1 ? "reception" : "receptions"} ·{" "}
-                {evidenceCount(summary.pathCount, matching.fullPathCount)}{" "}
-                {matching.fullPathCount === 1 ? "path" : "paths"}
-                <GroupRefresh refreshing={refreshing} retry={retryRefresh} label="group" />
-            </p>
-            {summary.unknownPathReceptionCount > 0 && (
-                <p className="group-meta">
-                    {summary.unknownPathReceptionCount} Rx with unknown paths
-                </p>
-            )}
-            <Repeat count={summary.possibleRepeatCount} />
-            <dl className="group-arrivals" aria-label={`Server arrival (${trafficTimeZoneLabel})`}>
-                <dt>First</dt>
-                <dd>
-                    <Arrival value={summary.firstArrivedAt} />
-                </dd>
-                <dt>Last</dt>
-                <dd>
-                    <Arrival value={summary.lastArrivedAt} />
-                </dd>
-            </dl>
-            <section aria-label="Paths">
-                <div className="group-line group-section-heading">
-                    <h4>Paths</h4>
-                    <Button className="ks-reception-step packets-view-overview" onClick={onMap}>
-                        View on map <LucideGlyph name="arrow-up-right" />
+            <GroupRefresh refreshing={refreshing} retry={retryRefresh} label="group" />
+            {!full && !matching.receptionCount && matching.fullReceptionCount > 0 && (
+                <div className="group-page-state">
+                    <span role="status">No receptions match the current filters or search.</span>
+                    <Button className="ks-reception-step" onClick={() => setFull(true)}>
+                        Show all receptions
                     </Button>
                 </div>
-                <Accordion
-                    value={selectedPath ? [selectedPath] : []}
-                    onValueChange={(keys) => selectPath(keys[0])}
-                >
-                    {paths.items.map((path) => (
-                        <AccordionItem key={path.key} value={path.key}>
-                            <AccordionHeader render={<h5 />}>
-                                <AccordionTrigger className="group-evidence-link group-path">
-                                    <span className="group-path-label">
-                                        <PathLabel path={path} />
-                                        <Repeat count={path.possibleRepeatCount} />
-                                    </span>
-                                    <span>{path.receptionCount} Rx</span>
-                                </AccordionTrigger>
-                            </AccordionHeader>
-                            <AccordionPanel>
-                                {selectedPath === path.key && (
-                                    <PathReceptions
-                                        id={row.id}
-                                        pathKey={path.key}
-                                        full={full}
-                                        selected={selectedReception}
-                                        onReception={onReception}
-                                    />
-                                )}
-                            </AccordionPanel>
-                        </AccordionItem>
-                    ))}
-                </Accordion>
-                <PageStatus page={paths} label="paths" />
-            </section>
-            <section aria-label="Regions">
+            )}
+            <section aria-label="Regions" className="group-regions">
                 <div className="group-line group-section-heading">
                     <h4>Regions</h4>
                     <span className="group-meta">First arrival</span>
                 </div>
                 {regions.items.map((region) => (
-                    <Button
-                        className="group-evidence-link group-line"
-                        key={region.code}
-                        onClick={() => onReception(region.firstReceptionId, "")}
-                    >
-                        <strong>{region.code}</strong>
-                        <span>{region.receptionCount} Rx</span>
-                        <span>
-                            <span className="ks-visually-hidden">First reception: </span>
-                            <Arrival value={region.firstArrivedAt} compact />{" "}
-                            <span aria-hidden="true">›</span>
-                        </span>
-                    </Button>
-                ))}
-                <PageStatus page={regions} label="regions" />
-            </section>
-            <section aria-label="Observers">
-                <h4 className="group-section-heading">Observers</h4>
-                {observers.items.map((observer) => (
-                    <div key={observer.id} className="group-observer">
-                        <div className="group-line">
-                            <span>{observer.name}</span>
-                            <span>{observer.receptionCount} Rx</span>
-                        </div>
-                        <Repeat count={observer.possibleRepeatCount} />
+                    <div className="group-region" key={region.code}>
+                        <Button
+                            className="group-evidence-link group-line"
+                            onClick={() => onReception(region.firstReceptionId, "")}
+                        >
+                            <span>
+                                <span className="ks-visually-hidden">Open first reception in </span>
+                                <strong>{region.code}</strong> <span aria-hidden="true">›</span>
+                            </span>
+                            <span>{region.receptionCount} Rx</span>
+                        </Button>
+                        <ArrivalHint
+                            value={region.firstArrivedAt}
+                            first={summary.firstArrivedAt}
+                            now={now}
+                            label={`${region.code} first arrival`}
+                        />
                     </div>
                 ))}
-                <PageStatus page={observers} label="observers" />
+                <PageStatus page={regions} label="regions" expectedCount={summary.regionCount} />
+            </section>
+            <section aria-label="Observations" className="group-observations">
+                <div className="group-line group-section-heading">
+                    <h4>Observations</h4>
+                    <Button className="ks-reception-step packets-view-overview" onClick={onMap}>
+                        View on map <LucideGlyph name="arrow-up-right" />
+                    </Button>
+                </div>
+                {summary.unknownPathReceptionCount > 0 && (
+                    <p className="group-meta">
+                        {summary.unknownPathReceptionCount} Rx with unknown paths
+                    </p>
+                )}
+                <Repeat count={summary.possibleRepeatCount} />
+                <Accordion
+                    aria-label="Path receptions"
+                    value={selectedPath ? [selectedPath] : []}
+                    onValueChange={(keys) => selectPath(keys[0])}
+                >
+                    {paths.items.map((path) => (
+                        <AccordionItem key={path.key} value={path.key}>
+                            <PathRow path={path} />
+                            <AccordionPanel className="group-path-details">
+                                {selectedPath === path.key && (
+                                    <>
+                                        <PrefixWarning path={path} />
+                                        <Repeat count={path.possibleRepeatCount} />
+                                        <PathReceptions
+                                            id={row.id}
+                                            pathKey={path.key}
+                                            full={full}
+                                            now={now}
+                                            receptionCount={path.receptionCount}
+                                            selected={selectedReception}
+                                            onReception={onReception}
+                                        />
+                                    </>
+                                )}
+                            </AccordionPanel>
+                        </AccordionItem>
+                    ))}
+                </Accordion>
+                <PageStatus
+                    page={paths}
+                    label="paths"
+                    expectedCount={
+                        summary.pathCount + Number(summary.unknownPathReceptionCount > 0)
+                    }
+                />
             </section>
         </section>
     );

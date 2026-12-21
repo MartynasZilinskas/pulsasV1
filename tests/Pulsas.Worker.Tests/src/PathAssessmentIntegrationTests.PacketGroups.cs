@@ -634,7 +634,6 @@ public partial class PathAssessmentIntegrationTests
                 "GroupPaths",
                 "GroupReceptions",
                 "GroupRegions",
-                "GroupObservers",
                 "PacketGroupHistogram",
             }
         )

@@ -61,26 +61,26 @@ function payloadFacts(row: PacketTableRow): readonly { label: string; value: str
     switch (row.packetType) {
         case "0x04":
             return [
-                { label: "Advert name", value: "Hilltop repeater" },
+                { label: "Advert name", value: "Hilltop" },
                 { label: "Role", value: "Repeater" },
                 { label: "Signature", value: "Not checked" },
             ];
         case "0x02":
             return [
-                { label: "Source hash", value: "2c" },
-                { label: "Destination hash", value: "b4" },
+                { label: "Source hash", value: "aa" },
+                { label: "Destination hash", value: "bb" },
                 { label: "Message", value: "Encrypted contents unavailable" },
             ];
         case "0x05":
             return [
-                { label: "Channel hash", value: "7a" },
+                { label: "Channel hash", value: "2c" },
                 { label: "Message", value: "Message text not exposed" },
             ];
         case "0x03":
-            return [{ label: "Checksum", value: "d1a9c304" }];
+            return [{ label: "Checksum", value: "01234567" }];
         case "0x09":
             return [
-                { label: "Trace tag", value: "78563412" },
+                { label: "Trace tag", value: "4294967295" },
                 { label: "Flags", value: "0" },
             ];
         default:

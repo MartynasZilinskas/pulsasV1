@@ -27,6 +27,7 @@ import { parsePacketSearch } from "./packet-search.ts";
 export type GroupSelection = {
     filter: MeshPacketReceptionFilterInput;
     search?: MeshPacketSearchInput;
+    includeSummary?: boolean;
 };
 
 export function groupSelection(search: InvestigationSearch): GroupSelection {
@@ -103,6 +104,7 @@ export type PacketGroup = ReturnType<typeof counts> & {
     id: string;
     displayAlias: string;
     payloadVersion: number;
+    payload: GroupFieldsFragment["payload"];
     fullReceptionCount: number;
     fullPathCount: number;
     full: ReturnType<typeof counts>;
@@ -115,6 +117,7 @@ export function groupRow(node: GroupFieldsFragment) {
         id,
         displayAlias,
         payloadVersion,
+        payload: node.payload,
         ...counts(node.summary),
         full,
         fullReceptionCount: full.receptionCount,

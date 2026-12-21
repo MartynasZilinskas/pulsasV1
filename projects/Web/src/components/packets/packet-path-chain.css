@@ -30,7 +30,7 @@
 .ks-hop-prefix {
     font-family: inherit;
 }
-.ks-path-hop[data-state="missing"] {
+.ks-path-hop[data-empty] {
     border-style: dashed;
 }
 .ks-path-hop:is(:focus-visible, [data-open]) {

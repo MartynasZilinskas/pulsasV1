@@ -296,6 +296,7 @@ type MeshChannelMessage {
       sizedFields: ["edges"]
       requireOneSlicingArgument: false
     )
+  channel: MeshChannel @cost(weight: "10")
   firstPacket: MeshPacket! @cost(weight: "10")
   id: ID!
   text: String!

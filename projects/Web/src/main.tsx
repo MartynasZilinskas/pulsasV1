@@ -51,12 +51,16 @@ function NodesRoute() {
 }
 
 function ChannelsRoute() {
-    const { channel } = useSearch({ from: "/app/channels" });
+    const { channel, message } = useSearch({ from: "/app/channels" });
     const navigate = useNavigate({ from: "/channels" });
     return (
         <Suspense fallback={<LoadingState label="Loading channels" />}>
             <ChannelsPage
                 channelId={channel ?? null}
+                linkedMessageId={message}
+                onClearLinkedMessage={() => {
+                    void navigate({ search: { channel }, replace: true, resetScroll: false });
+                }}
                 onSelectChannel={(id) => {
                     void navigate({ search: { channel: id ?? undefined } });
                 }}
@@ -125,8 +129,9 @@ const packets = createRoute({
 const channels = createRoute({
     getParentRoute: () => appRoute,
     path: "/channels",
-    validateSearch: (search: Record<string, unknown>): { channel?: string } => ({
+    validateSearch: (search: Record<string, unknown>): { channel?: string; message?: string } => ({
         channel: typeof search.channel === "string" ? search.channel : undefined,
+        message: search.message === undefined ? undefined : parseUuid(search.message, "message"),
     }),
     component: ChannelsRoute,
     errorComponent: RouteFailure,
@@ -168,7 +173,12 @@ const fullNode = createRoute({
 const observers = createRoute({
     getParentRoute: () => appRoute,
     path: "/observers",
+    validateSearch: (search: Record<string, unknown>): { observer?: string } => ({
+        observer:
+            search.observer === undefined ? undefined : parseUuid(search.observer, "observer"),
+    }),
     component: () => <SectionPage section="Observers" />,
+    errorComponent: RouteFailure,
 });
 const analytics = createRoute({
     getParentRoute: () => appRoute,

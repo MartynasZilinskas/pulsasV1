@@ -55,20 +55,21 @@ export const PacketOverview: Story = {
     play: async (context) => {
         await openReception(context);
         const snapshot = agent.snapshot().filter((entry) => !entry.offPage);
-        for (const label of ["Previous", "Next", "Full overview"]) {
+        for (const label of ["Previous", "Next", "Copy link"]) {
             await expect(snapshot.some((entry) => entry.label === label)).toBe(true);
         }
-        const result = await agent.act({ steps: [{ ref: "Full overview", action: "press" }] });
-        await expect(result.ok, result.error?.message).toBe(true);
         const { canvas } = context;
         const overview = await canvas.findByRole("region", { name: /^Packet overview$/ });
         await expect(overview).toHaveAttribute("data-overview-reception", "reception-0-1");
         await expect(overview).toHaveTextContent("Kaunas 1");
-        await expect(overview).toHaveTextContent("Hilltop repeater");
+        await expect(overview).toHaveTextContent("Hilltop");
+        await expect(overview).toHaveTextContent("Repeater");
         await expect(overview).toHaveTextContent("Remaining route");
         await expect(overview).toHaveTextContent("Other hearings");
+        const result = await agent.act({ steps: [{ ref: "Next", action: "press" }] });
+        await expect(result.ok, result.error?.message).toBe(true);
         await expect(
-            canvas.getByRole("button", { name: "Back to reception details" }),
-        ).toBeVisible();
+            await canvas.findByRole("region", { name: /^Packet overview$/ }),
+        ).toHaveAttribute("data-overview-reception", "reception-0-0");
     },
 };

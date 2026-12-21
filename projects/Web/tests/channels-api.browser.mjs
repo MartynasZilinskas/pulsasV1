@@ -145,10 +145,19 @@ async function withChannels(options, verify, search = "", scenario = {}) {
             calls.push(body);
             assert.match(
                 query,
-                /^query (Channels|ChannelMessages|MessageReceptions)\(/,
+                /^query (Channels|ChannelMessages|LinkedMessage|MessageReceptions)\(/,
                 "Only named read queries are mocked",
             );
             const variables = body.variables ?? {};
+            if (query.startsWith("query LinkedMessage(")) {
+                const schema = buildSchema(
+                    await readFile(new URL("../graphql/gateway.graphql", import.meta.url), "utf8"),
+                );
+                assert.deepEqual(validate(schema, parse(query)), []);
+                return route.fulfill({
+                    json: { data: { meshChannelMessageById: scenario.linked } },
+                });
+            }
             const kind = query.includes("meshChannelMessageById")
                 ? "receptions"
                 : query.includes("meshChannelById")
@@ -336,6 +345,66 @@ function timelinePosition(page) {
         return { id: row.dataset.messageId, offset: row.getBoundingClientRect().top - top };
     });
 }
+
+test("a linked older message opens the exact evidence without draining channel history", async () => {
+    const id = "fea00000-0000-4000-8000-000000000091";
+    const linked = {
+        ...message(1),
+        id,
+        __typename: "MeshChannelMessage",
+        channel: { id: "public" },
+    };
+    await withChannels(
+        {},
+        async (page, calls) => {
+            const panel = evidence(page);
+            await panel.getByText(linked.text, { exact: true }).waitFor();
+            await eventually(() =>
+                assert.equal(
+                    calls.find((call) => call.query.startsWith("query MessageReceptions("))
+                        ?.variables.id,
+                    id,
+                ),
+            );
+            await panel.getByText("This message is outside the loaded history.").waitFor();
+            assert.ok(
+                !calls.some(
+                    (call) =>
+                        call.query.startsWith("query ChannelMessages(") && call.variables.after,
+                ),
+            );
+            await panel.getByRole("button", { name: "Close packet evidence" }).click();
+            await page.waitForURL(
+                (url) =>
+                    !url.searchParams.has("message") &&
+                    url.searchParams.get("channel") === "public",
+            );
+            await panel.waitFor({ state: "hidden" });
+        },
+        `?channel=public&message=${id}`,
+        { linked },
+    );
+});
+
+test("a linked message from another channel never opens evidence", async () => {
+    const id = "fea00000-0000-4000-8000-000000000092";
+    const linked = {
+        ...message(1),
+        id,
+        __typename: "MeshChannelMessage",
+        channel: { id: "field-test" },
+    };
+    await withChannels(
+        {},
+        async (page, calls) => {
+            await evidence(page).getByText("Linked message unavailable").waitFor();
+            assert.equal(await page.locator('[data-message-id] [aria-expanded="true"]').count(), 0);
+            assert.ok(!calls.some((call) => call.query.startsWith("query MessageReceptions(")));
+        },
+        `?channel=public&message=${id}`,
+        { linked },
+    );
+});
 
 test("live canonical messages merge with delayed history and preserve the reader's anchor", async () => {
     const initial = Promise.withResolvers();

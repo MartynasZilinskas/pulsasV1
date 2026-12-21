@@ -92,6 +92,17 @@ function tagLabel(tag: unknown): string {
     return typeof tag === "number" || typeof tag === "string" ? `Tag ${tag}` : "";
 }
 
+export function messageBody({
+    claimedSenderName,
+    text,
+}: {
+    claimedSenderName: string | null;
+    text: string;
+}) {
+    const prefix = claimedSenderName && `${claimedSenderName}: `;
+    return prefix && text.startsWith(prefix) ? text.slice(prefix.length) : text;
+}
+
 export function payloadSummary(payload: PacketSummaryFieldsFragment | null): PacketSummary {
     switch (payload?.__typename) {
         case "AdvertPayload": {
@@ -107,10 +118,19 @@ export function payloadSummary(payload: PacketSummaryFieldsFragment | null): Pac
                 name: payload.name?.trim() || undefined,
             };
         }
-        case "GroupTextPayload":
+        case "GroupTextPayload": {
+            const message = payload.chatMessage;
+            if (message) {
+                return {
+                    channel: message.channel?.name ?? null,
+                    sender: message.claimedSenderName,
+                    text: messageBody(message),
+                };
+            }
             return payload.channelHash
                 ? `Group text · channel hash ${payload.channelHash}`
                 : "Group text";
+        }
         case "RequestPayload":
         case "ResponsePayload":
         case "TextPayload":

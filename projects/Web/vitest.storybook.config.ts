@@ -9,7 +9,18 @@ export default defineConfig({
         react(),
         storybookTest({ configDir: fileURLToPath(new URL("./.storybook", import.meta.url)) }),
     ],
-    optimizeDeps: { include: ["@tanstack/react-query", "@ui-sdk/react/accordion"] },
+    optimizeDeps: {
+        include: [
+            "@tanstack/react-query",
+            "@tanstack/react-router",
+            "@ui-sdk/react/accordion",
+            "@ui-sdk/react/segmented-control",
+            "graphql",
+            "graphql-ws",
+            "zustand",
+            "zustand/vanilla",
+        ],
+    },
     test: {
         browser: {
             enabled: true,

@@ -559,6 +559,65 @@ test("the Packets Age column fits yesterday with both side panels open", async (
     assert.ok(await list.locator(`[data-reception-id="${older.id}"] time`).getAttribute("title"));
 });
 
+test("ten-character packet codes still fit after repeated visits to Nodes", async (t) => {
+    const group = {
+        ...mapReceptionResponse("PacketGroup", {}).meshPacketGroupById,
+        displayAlias: "G-7K3M9X2W",
+    };
+    const hearing = reception(selectedId);
+    hearing.packet.displayAlias = "8WX2N7KM4P";
+    const { page, navigate } = await open(t, () => connection([hearing]), { groups: [group] });
+    await page.goto(url("packets", { packetMode: "groups" }));
+    for (let visit = 0; visit < 3; visit++) {
+        if (visit) {
+            await navigate("Nodes");
+            await navigate("Packets");
+        }
+        for (const [mode, code] of [
+            ["Groups", group.displayAlias],
+            ["Receptions", hearing.packet.displayAlias],
+        ]) {
+            await page.getByRole("radio", { name: mode, exact: true }).click();
+            const value = page.locator(`tr .packet-reception-code[title="${code}"]`);
+            await value.waitFor();
+            assert.ok(
+                await value.evaluate((el) => el.scrollWidth <= el.clientWidth),
+                `${mode} visit ${visit + 1}: ${code} should fit`,
+            );
+        }
+    }
+});
+
+test("packet selection keeps its fill on hover and focus after visiting Nodes", async (t) => {
+    const { page, navigate } = await open(t, () =>
+        connection([reception(selectedId), reception(otherHearing)]),
+    );
+    await page.emulateMedia({ colorScheme: "dark" });
+    await page.goto(url("packets"));
+    const rows = page.locator("tr[data-reception-id]");
+    const fills = (row) =>
+        row.evaluate((el) =>
+            Array.from(el.cells, (cell) => getComputedStyle(cell).backgroundColor),
+        );
+    await rows.first().click();
+    await rows.first().and(page.locator("[data-selected]")).waitFor();
+    const selected = await fills(rows.first());
+    assert.notEqual(selected[0], (await fills(rows.last()))[0]);
+
+    await navigate("Nodes");
+    await navigate("Packets");
+    await page.getByRole("radio", { name: "Receptions", exact: true }).click();
+    await rows.first().click();
+    await rows.first().and(page.locator("[data-selected]")).waitFor();
+    assert.deepEqual(await fills(rows.first()), selected);
+    await rows.first().press("ArrowDown");
+    await rows.last().and(page.locator("[data-selected]:focus-visible")).waitFor();
+    assert.deepEqual(await fills(rows.last()), selected);
+    await page.getByRole("button", { name: "Previous", exact: true }).focus();
+    await rows.last().hover();
+    assert.deepEqual(await fills(rows.last()), selected);
+});
+
 test("Advert role labels fit without tinting the Summary cell at desktop split widths", async (t) => {
     const roles = ["ROOM_SERVER", "REPEATER", "CLIENT"];
     const samples = roles.map((role, index) => {
@@ -898,6 +957,9 @@ test("scoped anchor misses retain details, unavailable stays unavailable, and a 
         await inspector.getByText("Not in the loaded receptions", { exact: true }).count(),
         0,
     );
+    await inspector.getByRole("button", { name: "Clear selection" }).click();
+    await page.waitForURL((url) => !url.searchParams.has("reception"));
+    await inspector.waitFor({ state: "hidden" });
 });
 
 test("a scoped miss keeps the ordinary list, its live feed, and its continuation", async (t) => {
@@ -1152,8 +1214,11 @@ test(
         assert.deepEqual(new URL(page.url()).searchParams, selectedSearch);
         const inspector = page.getByRole("region", { name: "Reception details", exact: true });
         await inspector.getByText("DEEP002", { exact: true }).waitFor();
-        assert.equal(await inspector.locator(".ks-role-badge").textContent(), "Repeater");
-        assert.equal(await inspector.locator(".packet-advert-name").textContent(), "Hilltop");
+        const fact = (name) => inspector.locator(`dt:text-is("${name}") + dd`).textContent();
+        assert.equal(await fact("Role"), "Repeater");
+        assert.equal(await fact("Advert name"), "Hilltop");
+        assert.equal(await fact("Observer"), "Kaunas observer");
+        assert.equal(await fact("RSSI"), "-90 dBm");
         assert.deepEqual(
             history()
                 .filter(({ aroundReceptionId }) => !aroundReceptionId)
@@ -1206,7 +1271,7 @@ test("rapid browser history ignores an old anchor response", async (t) => {
     const list = page.locator("[data-packet-table-scroll]");
     const first = list.locator(`[data-reception-id="${selectedId}"][data-selected]`);
     await first.waitFor();
-    await page.getByRole("button", { name: "Full overview" }).click();
+    await page.locator(`[data-overview-reception="${selectedId}"]`).waitFor();
     const request = page.waitForRequest(
         (request) => request.postDataJSON()?.variables?.aroundReceptionId === otherHearing,
     );
@@ -1412,10 +1477,8 @@ test(
         assert.equal(packetOperations().length, 0);
         const initial = history()[0].filter;
         assert.equal(Date.parse(initial.arrivedTo), Date.parse(range.to));
-        await page.getByRole("button", { name: "Full overview" }).click();
-        await page.getByRole("button", { name: "Back to reception details" }).waitFor();
+        await inspector.locator(`[data-overview-reception="${selectedId}"]`).waitFor();
         await navigateReception(page, otherHearing);
-        await page.getByRole("button", { name: "Full overview" }).click();
         await page.locator(`[data-overview-reception="${otherHearing}"]`).waitFor();
         await page.locator(`[data-reception-id="${otherHearing}"][data-selected]`).waitFor();
         assert.equal(search().get("reception"), otherHearing);

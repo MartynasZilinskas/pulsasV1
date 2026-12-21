@@ -1,6 +1,13 @@
 import { skipToken, useQuery } from "@tanstack/react-query";
 import { ClientError } from "graphql-request";
-import { useCallback, useLayoutEffect, useRef, type ReactNode, type Ref } from "react";
+import {
+    useCallback,
+    useLayoutEffect,
+    useRef,
+    type ComponentProps,
+    type ReactNode,
+    type Ref,
+} from "react";
 import { useStore } from "zustand";
 import type { PacketTableRow } from "../../components/packets/packet-table";
 import { ReceptionPacketOverview } from "../../components/packets/reception-packet-overview";
@@ -33,6 +40,7 @@ type Path = {
     status: "Resolved" | "Partial" | "Unresolved" | "Empty" | "Unavailable" | "Unsupported";
     prefixWidth: number | null;
     assessedAt: string | null;
+    empty?: boolean;
     hops: readonly {
         id: string;
         prefix: string;
@@ -153,7 +161,7 @@ async function readOverview(id: string, signal: AbortSignal) {
         const partial = (error.response.data as PacketReceptionOverviewQuery | null | undefined)
             ?.meshPacketReceptionById;
         if (partial?.__typename !== "MeshPacketReception") throw error;
-        return { ...partial, pathAssessment: null };
+        return { ...partial, pathAssessment: null, assessmentFailed: true };
     }
     return result?.__typename === "MeshPacketReception" ? result : null;
 }
@@ -182,7 +190,15 @@ async function readCandidates(id: string, signal: AbortSignal) {
     }
 }
 
-function ReceptionParent({ group, id }: { group: string; id: string }) {
+function ReceptionParent({
+    group,
+    id,
+    inInspector,
+}: {
+    group: string;
+    id: string;
+    inInspector: boolean;
+}) {
     const { updateSearch } = useInvestigationSearch();
     const query = useQuery({
         queryKey: ["packet-groups", group, "parent"],
@@ -201,6 +217,7 @@ function ReceptionParent({ group, id }: { group: string; id: string }) {
     return (
         <ParentGroup
             group={query.data.group}
+            inInspector={inInspector}
             refreshing={query.isFetching}
             retryRefresh={query.isError ? () => void query.refetch() : undefined}
             onView={() =>
@@ -222,6 +239,7 @@ function packetPath(
     assessment: Assessment | null,
     candidates: ReadonlyMap<number, readonly StoredCandidate[]> | undefined,
     nodeName: (id: string) => string | null | undefined,
+    inspectPrefixes: boolean,
 ): Path {
     const trace =
         assessment?.pathKind === "TRACE_PROGRESS" || packet.payload?.__typename === "TracePayload";
@@ -229,27 +247,29 @@ function packetPath(
         assessment?.pathKind === "DIRECT_REMAINING_ROUTE" ||
         (!assessment && (packet.routeType === "DIRECT" || packet.routeType === "TRANSPORT_DIRECT"));
     const prefixWidth = pathPrefixBytes[packet.pathPrefixWidth];
-    const hops: Path["hops"] = assessment
-        ? assessment.hops.map((hop) => ({
-              id: String(hop.position),
-              prefix: hop.prefix,
-              outcome: outcomes[hop.outcome],
-              candidates: candidates?.get(hop.position)?.map((candidate) => ({
-                  id: candidate.nodeId,
-                  publicKey: candidate.publicKey,
-                  name: nodeName(candidate.nodeId) || candidate.publicKey,
-                  confidence: candidate.confidence === "STRONG" ? "Strong" : "Weak",
-                  selected: candidate.selected,
-                  reasons: candidate.reasons.map((reason) => reasons[reason]),
-                  supportCount: candidate.supportCount,
-              })),
-          }))
-        : (packet.pathHops ?? []).map(({ prefix }, index) => ({
-              id: String(index),
-              prefix,
-              outcome: "Unknown",
-              candidates: [],
-          }));
+    // Direct routes can have recorded prefixes even though the server does not assess them.
+    const hops: Path["hops"] =
+        assessment && (assessment.hops.length || !inspectPrefixes)
+            ? assessment.hops.map((hop) => ({
+                  id: String(hop.position),
+                  prefix: hop.prefix,
+                  outcome: outcomes[hop.outcome],
+                  candidates: candidates?.get(hop.position)?.map((candidate) => ({
+                      id: candidate.nodeId,
+                      publicKey: candidate.publicKey,
+                      name: nodeName(candidate.nodeId) || candidate.publicKey,
+                      confidence: candidate.confidence === "STRONG" ? "Strong" : "Weak",
+                      selected: candidate.selected,
+                      reasons: candidate.reasons.map((reason) => reasons[reason]),
+                      supportCount: candidate.supportCount,
+                  })),
+              }))
+            : (packet.pathHops ?? []).map(({ prefix }, index) => ({
+                  id: String(index),
+                  prefix,
+                  outcome: "Unknown",
+                  candidates: inspectPrefixes ? undefined : [],
+              }));
     return {
         kind: trace ? "trace" : direct ? "direct" : "flood",
         status: assessment
@@ -259,6 +279,7 @@ function packetPath(
               : "Unavailable",
         prefixWidth,
         assessedAt: assessment?.assessedAt ?? null,
+        empty: !trace && packet.pathHops?.length === 0,
         hops: trace ? [] : hops,
     };
 }
@@ -276,9 +297,13 @@ export function useReceptionDetail(id?: string, enabled = true) {
 export function ReceptionDetailStatus({
     status,
     retry,
+    onBack,
+    onClear,
 }: {
     status: "loading" | "error" | "success";
     retry: () => void;
+    onBack?: () => void;
+    onClear?: () => void;
 }) {
     if (status === "loading") return <LoadingState label="Loading reception details" />;
     if (status === "error")
@@ -293,6 +318,8 @@ export function ReceptionDetailStatus({
         <SectionError
             title="Reception unavailable"
             description="This reception could not be found."
+            onRetry={onBack ?? onClear}
+            retryLabel={onBack ? "Back to group" : "Clear selection"}
         />
     );
 }
@@ -302,20 +329,31 @@ export function PacketOverview({
     onSelectReception,
     fallback,
     onFallbackFocusLost,
+    onInspectNode,
+    groupContext,
+    now,
+    onBack,
+    onClear,
 }: {
     id: string;
     onSelectReception: (row: PacketTableRow) => void;
     fallback?: (ref: Ref<HTMLDivElement>, status?: ReactNode) => ReactNode;
     onFallbackFocusLost?: () => void;
+    onInspectNode?: (nodeId: string, hopId: string) => void;
+    groupContext?: ComponentProps<typeof ReceptionPacketOverview>["groupContext"];
+    now?: string;
+    onBack?: () => void;
+    onClear?: () => void;
 }) {
     const nodes = useStore(nodeRegistryStore, (state) => state.nodesById);
     const query = useReceptionDetail(id);
     const reception = query.data;
     const packet = reception?.packet.__typename === "MeshPacket" ? reception.packet : null;
+    const hasAssessmentHops = Boolean(reception?.pathAssessment?.hops.length);
     const candidates = useQuery({
         queryKey: ["packet-path-candidates", id],
         queryFn: ({ signal }) => readCandidates(id, signal),
-        enabled: Boolean(reception?.pathAssessment?.hops.length),
+        enabled: hasAssessmentHops,
         staleTime: Infinity,
         retry: false,
     });
@@ -329,7 +367,7 @@ export function PacketOverview({
     }, []);
     const hasReception = Boolean(reception);
     const detailStatus = query.isFetching || query.isPending ? "loading" : query.status;
-    const showStatus = !fallback || detailStatus !== "loading";
+    const showStatus = !fallback || detailStatus !== "loading" || Boolean(onInspectNode);
     useLayoutEffect(() => {
         const removed = focusedFallback.current;
         focusedFallback.current = null;
@@ -343,7 +381,12 @@ export function PacketOverview({
 
     if (!reception) {
         const status = showStatus ? (
-            <ReceptionDetailStatus status={detailStatus} retry={query.refetch} />
+            <ReceptionDetailStatus
+                status={detailStatus}
+                retry={query.refetch}
+                onBack={onBack}
+                onClear={onClear}
+            />
         ) : undefined;
         return fallback ? fallback(trackFallback, status) : <div ref={trackFallback}>{status}</div>;
     }
@@ -366,18 +409,34 @@ export function PacketOverview({
                       reception.pathAssessment,
                       candidates.data,
                       (id) => nodes.get(id)?.name,
+                      Boolean(onInspectNode),
                   ),
               }
             : null,
     };
     return (
         <ReceptionPacketOverview
+            key={id}
             overview={overview}
             onSelectReception={onSelectReception}
+            onInspectNode={onInspectNode}
+            now={now}
+            groupContext={groupContext}
+            assessmentFailed={"assessmentFailed" in reception}
+            retryAssessment={query.refetch}
+            candidateStatus={
+                hasAssessmentHops && !candidates.data
+                    ? { state: candidates.isError ? "error" : "loading", retry: candidates.refetch }
+                    : undefined
+            }
             fixture={false}
             parentGroup={
-                reception.sharedPayloadId ? (
-                    <ReceptionParent group={reception.sharedPayloadId} id={id} />
+                !groupContext && reception.sharedPayloadId ? (
+                    <ReceptionParent
+                        group={reception.sharedPayloadId}
+                        id={id}
+                        inInspector={Boolean(onInspectNode)}
+                    />
                 ) : null
             }
         />
