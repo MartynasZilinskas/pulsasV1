@@ -15,3 +15,5 @@
 **/bin/
 **/obj/
 **/TestResults/
+# Playwright CLI output (may contain credentials)
+.playwright-cli/
