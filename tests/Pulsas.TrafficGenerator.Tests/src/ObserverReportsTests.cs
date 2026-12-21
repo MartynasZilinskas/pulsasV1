@@ -65,6 +65,7 @@ public class ObserverReportsTests
         Assert.False(
             new TrafficGeneratorOptions
             {
+                Scenario = "Kaunas",
                 Endpoint = endpoint,
                 Region = region,
                 ObserverCount = observers,
@@ -81,6 +82,7 @@ public class ObserverReportsTests
         Assert.True(
             new TrafficGeneratorOptions
             {
+                Scenario = "Kaunas",
                 Endpoint = endpoint,
                 Region = region,
                 Qos = qos,

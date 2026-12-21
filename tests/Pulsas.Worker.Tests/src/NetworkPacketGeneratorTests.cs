@@ -3,6 +3,7 @@ using NodaTime;
 using Pulsas.MeshCore.Nodes;
 using Pulsas.MeshCore.Packets;
 using Pulsas.MeshCore.Payloads.Adverts;
+using Pulsas.TrafficGenerator.Simulation;
 using Pulsas.Worker.Tests.Simulation;
 using Xunit;
 

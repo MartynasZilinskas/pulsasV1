@@ -3,6 +3,7 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Hosting;
 using Pulsas.PacketProcessing.Core.Ingestion;
 using Pulsas.Persistence;
+using Pulsas.Persistence.Regions;
 
 var builder = Host.CreateApplicationBuilder(args);
 var connectionString = builder.Configuration.GetConnectionString("pulsas")
@@ -52,4 +53,27 @@ else
 {
     await database.Database.MigrateAsync(cancellation.Token);
     Console.WriteLine("Pulsas database migrations applied.");
+    if (
+        builder.Environment.IsDevelopment()
+        && builder.Configuration.GetSection("AspireFixture:LithuaniaRegions").Get<string[]>()
+            is { Length: > 0 } codes
+    )
+    {
+        var existing = await database
+            .Regions.Where(region => codes.Contains(region.Code))
+            .Select(region => region.Code)
+            .ToListAsync(cancellation.Token);
+        foreach (var code in codes.Except(existing, StringComparer.Ordinal))
+        {
+            database.Regions.Add(
+                new StoredRegion
+                {
+                    Id = Guid.CreateVersion7(),
+                    Code = code,
+                    CountryCode = "LT",
+                }
+            );
+        }
+        await database.SaveChangesAsync(cancellation.Token);
+    }
 }

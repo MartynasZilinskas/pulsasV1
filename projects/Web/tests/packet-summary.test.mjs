@@ -16,7 +16,7 @@ import {
     GroupRegionsDocument,
     PacketReceptionOverviewDocument,
 } from "../src/generated/graphql.ts";
-import { receptionRow, readReceptionPage } from "../src/receptions/packet-data.ts";
+import { advertSummary, receptionRow, readReceptionPage } from "../src/receptions/packet-data.ts";
 import { packetDisplayRows } from "../src/receptions/live-packet-receptions.ts";
 import {
     applyHearing,
@@ -344,6 +344,41 @@ test("decoded chat uses only the linked channel and doesn't infer a sender from 
         sender: "Ada",
         text: "Hello",
     });
+});
+
+test("reception detail keeps the reporting observer separate from its advertised node", async () => {
+    const publicKey = "ca".repeat(32);
+    const tower = { id: "tower", name: "Tower", publicKey, role: "REPEATER" };
+    for (const matchingNode of [tower, null, { ...tower, role: null, name: null }]) {
+        const observer = { id: "reporter", name: "Radio", publicKey, matchingNode };
+        const result = await execute({
+            schema,
+            document: PacketReceptionOverviewDocument,
+            variableValues: { id: "rx" },
+            rootValue: {
+                meshPacketReceptionById: {
+                    ...reception("rx", { __typename: "MeshPacketDecodeError", message: "Failed" }),
+                    __typename: "MeshPacketReception",
+                    observer,
+                },
+            },
+        });
+        assert.equal(result.errors, undefined);
+        const reported = result.data.meshPacketReceptionById.observer;
+        assert.equal(reported.name, "Radio");
+        assert.equal(reported.publicKey, publicKey);
+        if (!matchingNode) {
+            assert.equal(reported.matchingNode, null);
+            continue;
+        }
+        assert.deepEqual({ ...reported.matchingNode }, matchingNode);
+        assert.deepEqual(
+            advertSummary(reported.matchingNode, "Unnamed node"),
+            matchingNode === tower
+                ? { name: "Tower", role: "REPEATER" }
+                : { name: "Unnamed node", role: "NONE" },
+        );
+    }
 });
 
 test("each decoded payload summarizes its own facts without repeating Type", () => {

@@ -1,0 +1,33 @@
+{
+  "prefixWidth": 2,
+  "advertWeight": 3,
+  "chatWeight": 2,
+  "nodes": [
+    {
+      "id": "source",
+      "name": "Source",
+      "role": "Client",
+      "signingSeedHex": "0101010101010101010101010101010101010101010101010101010101010101",
+      "neighbours": [{ "nodeId": "hill", "delayMilliseconds": 80, "jitterMilliseconds": 15 }]
+    },
+    {
+      "id": "hill",
+      "name": "Hill",
+      "role": "Repeater",
+      "signingSeedHex": "0202020202020202020202020202020202020202020202020202020202020202",
+      "neighbours": [{ "nodeId": "room", "delayMilliseconds": 120, "loss": 0.1, "rssi": -104, "snr": 4 }],
+      "observer": { "broker": "local", "region": "KUN", "countryCode": "LT", "model": "hill", "firmwareVersion": "2" }
+    },
+    {
+      "id": "room",
+      "name": "Room",
+      "role": "RoomServer",
+      "signingSeedHex": "0303030303030303030303030303030303030303030303030303030303030303",
+      "observer": { "broker": "local", "region": "KUN", "countryCode": "LT", "model": "room", "firmwareVersion": "2" }
+    }
+  ],
+  "changes": [
+    { "round": 3, "node": "hill", "reporting": false },
+    { "round": 6, "node": "hill", "reporting": true, "publishDelayMilliseconds": 500 }
+  ]
+}

@@ -68,6 +68,28 @@ if (builder.ExecutionContext.IsRunMode)
     var mqttEndpoint = ReferenceExpression.Create($"{mqtt.GetEndpoint("ws")}/mqtt");
 
     worker.WithEnvironment("DummyMqtt__Endpoint", mqttEndpoint).WaitFor(mqtt);
+    if (builder.Configuration["TrafficGenerator:Scenario"] is null or "Lithuania")
+    {
+        string[] regions = ["VNO", "KUN", "PLQ", "SQQ"];
+        if (builder.Environment.IsDevelopment())
+        {
+            databaseSetup.WithEnvironment("DOTNET_ENVIRONMENT", Environments.Development);
+            for (var i = 0; i < regions.Length; i++)
+            {
+                databaseSetup.WithEnvironment($"AspireFixture__LithuaniaRegions__{i}", regions[i]);
+            }
+        }
+        var primary = builder.Configuration["DummyMqtt:Region"] ?? "VNO";
+        if (!builder.Configuration.GetSection("DummyMqtt:AdditionalRegions").GetChildren().Any())
+        {
+            worker.WithEnvironment("DummyMqtt__Region", primary);
+            var index = 0;
+            foreach (var region in regions.Where(code => code != primary))
+            {
+                worker.WithEnvironment($"DummyMqtt__AdditionalRegions__{index++}", region);
+            }
+        }
+    }
     if (builder.Environment.IsDevelopment())
     {
         worker
@@ -79,7 +101,7 @@ if (builder.ExecutionContext.IsRunMode)
         .AddProject<Projects.Pulsas_TrafficGenerator>("traffic-generator")
         .WithEnvironment("TrafficGenerator__Endpoint", mqttEndpoint)
         .WithHttpHealthCheck("/health")
-        .WaitFor(mqtt)
+        .WaitFor(worker)
         .WithHttpCommand("/traffic/start", "Start traffic", commandName: "start-traffic")
         .WithHttpCommand("/traffic/stop", "Stop traffic", commandName: "stop-traffic");
 

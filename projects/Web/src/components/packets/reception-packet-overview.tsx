@@ -12,7 +12,7 @@ import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "@ui-sdk/react
 import { useId, type ReactNode } from "react";
 import type { PacketOverviewData } from "../../routes/packets/packet-overview";
 import { PacketPathChain, type PacketPathHop } from "./packet-path-chain";
-import { EvidenceTime, ReceptionFacts } from "./reception-facts";
+import { EvidenceTime, ReceptionFacts, ReceptionObserverFacts } from "./reception-facts";
 import { PacketTypeBadge } from "./packet-type-badge";
 import type { PacketTableRow } from "./packet-table";
 import { RouteBadge } from "./route-badge";
@@ -434,10 +434,7 @@ export function ReceptionPacketOverview({
             <section className="reception-packet-section" aria-label="Reception">
                 <h3>Reception</h3>
                 <dl className="reception-packet-facts">
-                    <div>
-                        <dt>Observer</dt>
-                        <dd>{reception.observer}</dd>
-                    </div>
+                    <ReceptionObserverFacts reception={reception} grouped />
                     <div>
                         <dt>Broker</dt>
                         <dd>{reception.broker}</dd>

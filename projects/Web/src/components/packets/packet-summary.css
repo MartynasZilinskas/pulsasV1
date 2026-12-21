@@ -37,3 +37,7 @@
     min-inline-size: 0;
     overflow-wrap: anywhere;
 }
+.observer-node-match {
+    color: var(--ks-muted);
+    font-size: 0.75rem;
+}

@@ -32,6 +32,7 @@ using Pulsas.Persistence.Chat;
 using Pulsas.Persistence.Paths;
 using Pulsas.Persistence.Regions;
 using Pulsas.TrafficGenerator;
+using Pulsas.TrafficGenerator.Simulation;
 using Pulsas.Worker.ApiService.Delivery;
 using Pulsas.Worker.Tests.Simulation;
 using Xunit;

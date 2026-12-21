@@ -738,9 +738,23 @@ test(
                     }
                     if (id === "history-11") await partialOverviewHold;
                     if (id === "history-12") await fullOverviewHold;
+                    assert.match(query, /matchingNode\s*\{/);
+                    const { observer } = reception(id);
                     data = {
                         meshPacketReceptionById: {
                             ...reception(id),
+                            observer: {
+                                ...observer,
+                                matchingNode:
+                                    id === "history-12"
+                                        ? {
+                                              id: uuid("tower"),
+                                              publicKey: observer.publicKey,
+                                              name: "Kaunas tower",
+                                              role: "REPEATER",
+                                          }
+                                        : null,
+                            },
                             sharedPayloadId: id === "history-12" ? uuid("parent") : null,
                             __typename: "MeshPacketReception",
                             broker: { name: "broker" },
@@ -1163,6 +1177,7 @@ test(
                     .getByRole("region", { name: "Reception", exact: true })
                     .getByText("broker", { exact: true })
                     .waitFor();
+                await overview.getByText("Unknown — no matching advert").waitFor();
                 const retryAssessment = overview.getByRole("button", {
                     name: /retry.*assessment/i,
                 });
@@ -1239,6 +1254,9 @@ test(
         releaseFullOverview();
         await overview.waitFor();
         assert.ok(await copyLink.evaluate((element) => element === document.activeElement));
+        const hearing = overview.getByRole("region", { name: "Reception", exact: true });
+        for (const text of ["Kaunas observer", "Kaunas tower", "Repeater", "Matched by public key"])
+            await hearing.getByText(text, { exact: true }).waitFor();
         assert.equal(await page.getByText("Synthetic fixture", { exact: true }).count(), 0);
         await page
             .getByRole("region", { name: "Exact packet" })

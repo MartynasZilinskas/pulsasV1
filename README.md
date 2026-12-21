@@ -66,14 +66,19 @@ stale; reload Web to reinitialize it. Live delivery has no automatic replay.
 
 ### Synthetic observer traffic
 
-Start or stop it using the `traffic-generator` resource actions in Aspire. The
-generator initially publishes nothing. On a fresh database, add the receiving
-region in Drizzle before starting (default: a new UUID, `Code` `VNO`, `CountryCode`
-`LT`; preserve any existing region). To use another region, set it for both
-`TrafficGenerator__Region` and `DummyMqtt__Region`. Local Mosquitto is anonymous
+In Aspire, select **Start traffic** on `traffic-generator` to run `Lithuania`
+by default. The generator stays idle until you start it. Use **Stop traffic**
+to end a run early. In local development, Aspire adds missing `VNO`, `KUN`,
+`PLQ` and `SQQ` receiving regions after migration, leaving existing rows intact.
+It subscribes the Worker to all four feeds by default and waits for it to be
+ready before launching the generator. No Drizzle setup is needed for `Lithuania`.
+Set `TrafficGenerator__Scenario=Kaunas` for
+the lightweight single-region fixture. Local Mosquitto is anonymous
 and unencrypted; use only synthetic data. The fixture signing seeds are public.
 The simulator publishes observer reports, not a physical radio network. MQTT
 acknowledgment is not proof that earlier path evidence has committed.
+See [TrafficGenerator scenarios](projects/TrafficGenerator/README.md) for seeded
+playback, simulated observer status and isolated end-to-end checks.
 
 ## Rolling Worker upgrades
 

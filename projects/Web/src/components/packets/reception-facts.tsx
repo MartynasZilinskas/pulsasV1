@@ -1,9 +1,11 @@
 import { Fragment, type ReactNode } from "react";
+import type { PacketOverviewData } from "../../routes/packets/packet-overview";
 import {
     trafficTimeZone,
     trafficTimeZoneLabel,
 } from "../../routes/packets/packet-traffic-receptions";
 import { createTimestampFormatter } from "../ui/timestamp-format";
+import { ObserverNodeFact } from "./observer-node-fact";
 import { PacketSummaryContent } from "./packet-summary";
 import { receptionAgeLabel, type PacketTableRow } from "./packet-table";
 import { PacketTypeBadge } from "./packet-type-badge";
@@ -33,13 +35,35 @@ export function PacketScope({ row }: { row: PacketTableRow }) {
     return <>{row.scopeUnavailable ? "Unavailable" : "No scope"}</>;
 }
 
-type Reception = {
-    observer: string;
-    broker: string;
-    heardAt: string | null;
-    rssi: number | null;
-    snr: number | null;
-};
+type Reception = PacketOverviewData["reception"];
+
+export function ReceptionObserverFacts({
+    reception: { observer, matchingNode },
+    grouped = false,
+}: {
+    reception: Reception;
+    grouped?: boolean;
+}) {
+    const Fact = grouped ? "div" : Fragment;
+    return (
+        <>
+            <Fact>
+                <dt>Observer</dt>
+                <dd>
+                    <span>{observer}</span>
+                    {matchingNode && matchingNode.publicKey !== observer && (
+                        <code className="reception-packet-public-key">
+                            {matchingNode.publicKey}
+                        </code>
+                    )}
+                </dd>
+            </Fact>
+            {matchingNode !== undefined && (
+                <ObserverNodeFact node={matchingNode} grouped={grouped} />
+            )}
+        </>
+    );
+}
 
 export function ReceptionFacts({
     row,
@@ -70,8 +94,7 @@ export function ReceptionFacts({
                     </dd>
                     {reception && (
                         <>
-                            <dt>Observer</dt>
-                            <dd>{reception.observer}</dd>
+                            <ReceptionObserverFacts reception={reception} />
                             <dt>Heard by observer</dt>
                             <dd>
                                 <EvidenceTime value={reception.heardAt} now={now} />

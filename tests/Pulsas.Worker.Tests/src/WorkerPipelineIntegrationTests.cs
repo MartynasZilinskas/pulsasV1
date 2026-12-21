@@ -3,29 +3,50 @@ using System.Diagnostics;
 using System.Net;
 using System.Security.Cryptography;
 using System.Text.Json;
+using Microsoft.AspNetCore.Builder;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
 using MQTTnet;
 using MQTTnet.Formatter;
 using MQTTnet.Protocol;
 using Npgsql;
+using Pulsas.Gateway.ApiService;
 using Pulsas.MeshCore.Cryptography;
 using Pulsas.MeshCore.Packets;
 using Pulsas.MeshCore.Payloads.GroupText;
 using Pulsas.PacketProcessing.Contracts.Chat;
+using Pulsas.PacketProcessing.Core.Nodes;
 using Pulsas.Persistence;
 using Pulsas.Persistence.Chat;
 using Pulsas.Persistence.Regions;
 using Pulsas.TrafficGenerator;
+using Pulsas.TrafficGenerator.Simulation;
 using Pulsas.Worker.ApiService.Delivery;
 using Xunit;
 
 namespace Pulsas.Worker.Tests;
 
-public class WorkerPipelineIntegrationTests
+public partial class WorkerPipelineIntegrationTests
 {
     [PipelineTheory]
     [InlineData("žemaitija-e2e")]
     [InlineData(" ")]
+    [InlineData("Repeater")]
+    [InlineData("KaunasV2")]
+    [InlineData("Kaunas")]
+    [InlineData("Peers")]
+    [InlineData("Probes")]
+    [InlineData("Sensors")]
+    [InlineData("Outages")]
+    [InlineData("Regional")]
+    [InlineData("Lithuania")]
+    [InlineData("Partition")]
+    [InlineData("LongLink")]
+    [InlineData("Busy")]
+    [InlineData("BusyLimit")]
+    [InlineData("Custom")]
+    [InlineData("Faults")]
+    [InlineData("Conversations")]
     [MemberData(nameof(RollingCase))]
     public async Task Worker_executable_projects_MQTT_reports_and_archives_duplicates_without_reprocessing(
         string region,
@@ -33,7 +54,7 @@ public class WorkerPipelineIntegrationTests
     )
     {
         var oldBinary = Environment.GetEnvironmentVariable("PULSAS_PREVIOUS_WORKER_DLL");
-        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(100));
         var token = deadline.Token;
         var endpoint = Environment.GetEnvironmentVariable("PULSAS_WORKER_MQTT_ENDPOINT")!;
         Assert.True(new Uri(endpoint).IsLoopback);
@@ -74,18 +95,50 @@ public class WorkerPipelineIntegrationTests
                     )
                     .Options
             );
-            await database.Database.MigrateAsync(
-                rolling ? "20261201022849_StorePacketContentResults" : null,
-                token
-            );
-            database.Regions.Add(
-                new StoredRegion
+            string[] regions = region switch
+            {
+                "Lithuania" => ["VNO", "KUN", "PLQ", "SQQ"],
+                "Regional" or "Partition" or "LongLink" => ["KUN", "VNO", "PLQ", "SQQ"],
+                "KaunasV2" or "Custom" => ["KUN"],
+                _ => [region],
+            };
+            if (region == "Lithuania")
+            {
+                await RunSetupAsync();
+                var existing = await database.Regions.OrderBy(r => r.Code).ToListAsync(token);
+                Assert.Equal(regions.Order(), existing.Select(r => r.Code));
+                Assert.All(existing, r => Assert.Equal("LT", r.CountryCode));
+                var vilnius = existing.Single(r => r.Code == "VNO");
+                vilnius.Name = "Existing Vilnius";
+                await database.SaveChangesAsync(token);
+                await RunSetupAsync();
+                var after = await database
+                    .Regions.AsNoTracking()
+                    .OrderBy(r => r.Code)
+                    .ToListAsync(token);
+                Assert.Equal(
+                    existing.Select(r => (r.Id, r.Code, r.Name)),
+                    after.Select(r => (r.Id, r.Code, r.Name))
+                );
+            }
+            else
+            {
+                await database.Database.MigrateAsync(
+                    rolling ? "20261201022849_StorePacketContentResults" : null,
+                    token
+                );
+                foreach (var code in regions)
                 {
-                    Id = Guid.NewGuid(),
-                    Code = region,
-                    CountryCode = "LT",
+                    database.Regions.Add(
+                        new StoredRegion
+                        {
+                            Id = Guid.NewGuid(),
+                            Code = code,
+                            CountryCode = "LT",
+                        }
+                    );
                 }
-            );
+            }
             var retiredChannelId = Guid.NewGuid();
             database.Channels.Add(
                 new Channel
@@ -105,6 +158,381 @@ public class WorkerPipelineIntegrationTests
                 "Development"
             );
             await WaitForSubscriptionAsync(worker, output);
+
+            if (!rolling && region is not ("žemaitija-e2e" or " "))
+            {
+                await using var gateway = GatewayApplication.Build(
+                    new WebApplicationOptions
+                    {
+                        EnvironmentName = "Development",
+                        ContentRootPath = scratch,
+                    },
+                    builder =>
+                    {
+                        builder.Configuration.Sources.Clear();
+                        builder.Configuration.AddInMemoryCollection(
+                            new Dictionary<string, string?>
+                            {
+                                ["Gateway:EnableReceptionReads"] = "true",
+                                ["Gateway:CursorSigningKey"] = ReceptionGraphQLTests.TestCursorKey,
+                                ["Gateway:WebSocketFrontendOrigin"] = "http://127.0.0.1:5183",
+                                ["ConnectionStrings:pulsas"] = connection.ConnectionString,
+                            }
+                        );
+                    }
+                );
+                gateway.Urls.Add("http://127.0.0.1:0");
+                await gateway.StartAsync(token);
+                var rounds = region switch
+                {
+                    "KaunasV2" => 29,
+                    "Peers" => 13,
+                    "Sensors" => 32,
+                    "Repeater" => 2,
+                    "Conversations" => 7,
+                    _ => 12,
+                };
+                var browser =
+                    Environment.GetEnvironmentVariable("PULSAS_SIMULATOR_BROWSER") == "1"
+                    && region is "Kaunas" or "Repeater" or "KaunasV2" or "Lithuania";
+                var info = replacement.StartInfo = new ProcessStartInfo("dotnet")
+                {
+                    WorkingDirectory = scratch,
+                    UseShellExecute = false,
+                    RedirectStandardError = true,
+                    RedirectStandardOutput = true,
+                };
+                info.Environment.Clear();
+                info.Environment["PATH"] = Environment.GetEnvironmentVariable("PATH");
+                info.Environment["ASPNETCORE_ENVIRONMENT"] = "Development";
+                info.Environment["ASPNETCORE_URLS"] = "http://127.0.0.1:0";
+                info.ArgumentList.Add(typeof(TrafficGeneratorManager).Assembly.Location);
+                info.ArgumentList.Add($"--TrafficGenerator:Endpoint={endpoint}");
+                if (region != "Lithuania")
+                {
+                    info.ArgumentList.Add(
+                        $"--TrafficGenerator:Scenario={(region == "BusyLimit" ? "Busy" : region)}"
+                    );
+                }
+                if (region == "BusyLimit")
+                {
+                    info.ArgumentList.Add("--TrafficGenerator:DurationSeconds=2");
+                    info.ArgumentList.Add("--TrafficGenerator:MaxReportsPerSecond=4");
+                }
+                if (region == "Custom")
+                {
+                    info.ArgumentList.Add(
+                        $"--TrafficGenerator:Inventory={Path.Combine(root, "projects/TrafficGenerator/example-network.json")}"
+                    );
+                }
+                info.ArgumentList.Add($"--TrafficGenerator:Region={regions[0]}");
+                info.ArgumentList.Add($"--TrafficGenerator:Rounds={rounds}");
+                info.ArgumentList.Add("--TrafficGenerator:SimulatedStatus=true");
+                var interval =
+                    region == "Kaunas" ? 1200
+                    : browser && region == "Repeater" ? 16000
+                    : 5000;
+                info.ArgumentList.Add($"--TrafficGenerator:IntervalMilliseconds={interval}");
+                info.ArgumentList.Add(
+                    $"--TrafficGenerator:Speed={(browser ? region == "Repeater" ? 1 : 12 : 100)}"
+                );
+                info.ArgumentList.Add("--TrafficGenerator:StartAt=2026-11-02T10:00:00Z");
+                replacement.OutputDataReceived += (_, e) =>
+                {
+                    if (e.Data != null)
+                    {
+                        replacementOutput.Enqueue(e.Data);
+                    }
+                };
+                replacement.ErrorDataReceived += (_, e) =>
+                {
+                    if (e.Data != null)
+                    {
+                        replacementOutput.Enqueue(e.Data);
+                    }
+                };
+                Assert.True(replacement.Start());
+                startedWorkers.Add(replacement);
+                replacement.BeginOutputReadLine();
+                replacement.BeginErrorReadLine();
+                using var http = new HttpClient(new HttpClientHandler { UseProxy = false })
+                {
+                    BaseAddress = await WaitForListenerAsync(),
+                };
+                using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(40));
+                while (
+                    !replacementOutput.Any(l =>
+                        l.Contains("Simulated status listener subscribed", StringComparison.Ordinal)
+                    )
+                )
+                {
+                    await timer.WaitForNextTickAsync(token);
+                }
+                async Task<TrafficStatus> Status() =>
+                    (await http.GetFromJsonAsync<TrafficStatus>("/traffic/status", token))!;
+                var idle = await Status();
+                Assert.Equal("Idle", idle.State);
+                Assert.Equal(region == "BusyLimit" ? "Busy" : region, idle.Scenario);
+                Assert.Equal(0, idle.PublishedPacketReports + idle.PublishedStatusReports);
+                Assert.False(await database.MeshPacketReceptions.AnyAsync(token));
+                if (browser && region == "Repeater")
+                {
+                    using var scenario = new NetworkScenario(
+                        new() { Scenario = "Repeater", Region = region }
+                    );
+                    var identity = scenario.Observers[0];
+                    using var replay = new MqttClientFactory().CreateMqttClient();
+                    await replay.ConnectAsync(
+                        new MqttClientOptionsBuilder()
+                            .WithProtocolVersion(MqttProtocolVersion.V311)
+                            .WithWebSocketServer(s => s.WithUri(endpoint))
+                            .Build(),
+                        token
+                    );
+                    var stale = new MqttApplicationMessageBuilder()
+                        .WithTopic($"pulsas/simulation/{region}/{identity.PublicKey}/status")
+                        .WithPayload(
+                            ObserverReports.Status(
+                                identity,
+                                "online",
+                                DateTimeOffset.UtcNow.AddMinutes(-3)
+                            )
+                        )
+                        .WithQualityOfServiceLevel(MqttQualityOfServiceLevel.AtLeastOnce)
+                        .Build();
+                    await replay.PublishAsync(stale, token);
+                    await replay.DisconnectAsync(new MqttClientDisconnectOptions(), token);
+                    while (
+                        (
+                            await http.GetFromJsonAsync<SimulatedObserverStatus[]>(
+                                "/traffic/observers",
+                                token
+                            )
+                        )!.Length == 0
+                    )
+                    {
+                        await timer.WaitForNextTickAsync(token);
+                    }
+                    Assert.False(await database.Observers.AnyAsync(token));
+                    Assert.False(await database.Brokers.AnyAsync(token));
+                }
+                var elapsed = Stopwatch.StartNew();
+                if (browser)
+                {
+                    await CheckBrowserAsync(
+                        root,
+                        scratch,
+                        gateway.Urls.Single(),
+                        http.BaseAddress,
+                        region,
+                        token
+                    );
+                }
+                else
+                {
+                    using var start = await http.PostAsync("/traffic/start", null, token);
+                    start.EnsureSuccessStatusCode();
+                }
+                TrafficStatus final;
+                while ((final = await Status()).State == "Running")
+                {
+                    await timer.WaitForNextTickAsync(token);
+                }
+                Assert.True(
+                    final.State == (region == "BusyLimit" ? "DurationLimit" : "Completed"),
+                    string.Join('\n', replacementOutput.TakeLast(25))
+                );
+                if (region == "BusyLimit")
+                {
+                    Assert.InRange(final.PublishedPacketReports, 1, 8);
+                    Assert.True(final.CompletedRounds < rounds);
+                }
+                else
+                {
+                    Assert.Equal(rounds, final.CompletedRounds);
+                }
+                if (browser && region == "Repeater")
+                {
+                    Assert.Equal(6, final.PublishedStatusReports);
+                }
+                var count = final.PublishedPacketReports;
+                Assert.Equal(0, final.Failures);
+                if (region == "Kaunas")
+                {
+                    // Five reports per advert and two per chat in the original fixture.
+                    Assert.Equal(rounds + (count - rounds * 5) / 2, final.OriginEvents);
+                }
+                if (region is "Busy" or "Faults" or "Lithuania")
+                {
+                    Assert.True(elapsed.Elapsed.TotalSeconds >= (count - 1) / 25d);
+                }
+                Assert.True(count > 0);
+                Console.WriteLine(
+                    $"{region}: events={final.OriginEvents}, status={final.PublishedStatusReports}, failures={final.Failures}"
+                );
+                await WaitForQueuesAsync(count, null, region == "Faults" ? 4 : 0);
+                if (region == "Faults")
+                {
+                    Assert.Equal(
+                        2,
+                        output.Count(l =>
+                            l.Contains("InvalidSignature", StringComparison.Ordinal)
+                            && l.Contains("quarantined", StringComparison.Ordinal)
+                        )
+                    );
+                    Assert.Equal(
+                        2,
+                        output.Count(l =>
+                            l.Contains("MalformedJson", StringComparison.Ordinal)
+                            && l.Contains("quarantined", StringComparison.Ordinal)
+                        )
+                    );
+                    Assert.Equal(
+                        2,
+                        output.Count(l =>
+                            l.Contains("Duplicate reception", StringComparison.Ordinal)
+                        )
+                    );
+                }
+                await CheckScenarioAsync(region, database, gateway.Urls.Single(), count, token);
+                var snapshot = await http.GetFromJsonAsync<SimulatedObserverStatus[]>(
+                    "/traffic/observers",
+                    token
+                );
+                Assert.NotEmpty(snapshot!);
+                Assert.All(snapshot!, item => Assert.Equal("offline", item.State));
+                if (regions.Length > 1)
+                {
+                    Assert.Equal(region == "Lithuania" ? 25 : 5, snapshot!.Length);
+                }
+                if (region == "Conversations")
+                {
+                    var contents = await database.PacketContents.AsNoTracking().ToListAsync(token);
+                    Assert.Contains(contents, c =>
+                        c.Type == PacketType.GroupText && c.ChatMessageId != null
+                    );
+                    Assert.Equal(6, await database.ChatMessages.CountAsync(token));
+                    Assert.Contains(await database.MeshNodes.ToListAsync(token), n =>
+                        n.Name == "Renamed"
+                    );
+                    Assert.True(
+                        await database.MeshPacketReceptions.CountAsync(token) > contents.Count
+                    );
+                }
+                if (region is "KaunasV2" or "Outages" or "Busy")
+                {
+                    var keys = await database
+                        .Observers.OrderBy(o => o.Id)
+                        .Select(o => o.PublicKey)
+                        .ToArrayAsync(token);
+                    using var again = await http.PostAsync("/traffic/start", null, token);
+                    var restart = await again.Content.ReadFromJsonAsync<TrafficStatus>(token);
+                    Assert.NotEqual(final.RunId, restart!.RunId);
+                    while ((await Status()).PublishedPacketReports == 0)
+                    {
+                        await timer.WaitForNextTickAsync(token);
+                    }
+                    using var stop = await http.PostAsync("/traffic/stop", null, token);
+                    var stopped = await stop.Content.ReadFromJsonAsync<TrafficStatus>(token);
+                    Assert.Equal("Stopped", stopped!.State);
+                    await WaitForQueuesAsync(count + stopped.PublishedPacketReports, null);
+                    Assert.Equal(
+                        keys,
+                        await database
+                            .Observers.OrderBy(o => o.Id)
+                            .Select(o => o.PublicKey)
+                            .ToArrayAsync(token)
+                    );
+                    Assert.Equal(count, await database.MeshPacketReceptions.LongCountAsync(token));
+                    Assert.False(
+                        await database.Observers.AnyAsync(o => o.LastOnlineAt != null, token)
+                    );
+                    Assert.False(
+                        await database.Brokers.AnyAsync(o => o.LastOnlineAt != null, token)
+                    );
+                }
+                if (region != "Repeater")
+                {
+                    return;
+                }
+                var relay = await database.MeshNodes.SingleAsync(n => n.Name == "Relay", token);
+                var source = await database.MeshNodes.SingleAsync(n => n.Name == "Sender", token);
+                var pair = await database
+                    .MeshPacketReceptions.AsNoTracking()
+                    .Include(r => r.Observer)
+                    .Include(r => r.Packet)
+                    .Where(r =>
+                        r.Packet!.Content.VerifiedAdvertKey
+                        == Convert.ToHexStringLower(source.PublicKey)
+                    )
+                    .ToListAsync(token);
+                Assert.Equal(2, pair.Count);
+                Assert.Equal(2, pair.Select(r => r.PacketId).Distinct().Count());
+                Assert.Single(pair.Select(r => r.Packet!.ContentId).Distinct());
+                foreach (var row in pair)
+                {
+                    Assert.True(PacketCodec.TryDecode(row.RawPacket!, out var frame));
+                    Assert.Equal(
+                        row.Observer.PublicKey.SequenceEqual(relay.PublicKey)
+                            ? Array.Empty<byte>()
+                            : relay.PublicKey[..2],
+                        frame.Path.ToArray()
+                    );
+                }
+                Assert.Equal(2, pair.Select(r => r.ObserverId).Distinct().Count());
+                var factory = new ScenarioDatabase(connection.ConnectionString);
+                var activity = Assert.Single(
+                    await new NodeActivityManager(factory).ReadActivityAsync([relay.Id], token)
+                );
+                Assert.Equal(source.Id, Assert.Single(activity.Neighbors).Id);
+                var relayObserverId = pair.Single(r =>
+                    r.Observer.PublicKey.SequenceEqual(relay.PublicKey)
+                ).ObserverId;
+                Assert.True(
+                    await database.NeighbourObservations.AnyAsync(
+                        n =>
+                            n.AdvertiserNodeId == source.Id
+                            && n.FirstHopPrefix == null
+                            && n.ObserverId == relayObserverId,
+                        token
+                    )
+                );
+                return;
+            }
+
+            async Task RunSetupAsync()
+            {
+                var info = new ProcessStartInfo("dotnet")
+                {
+                    WorkingDirectory = scratch,
+                    UseShellExecute = false,
+                };
+                info.ArgumentList.Add(
+                    Path.Combine(AppContext.BaseDirectory, "Pulsas.DatabaseSetup.dll")
+                );
+                info.Environment.Clear();
+                info.Environment["PATH"] = Environment.GetEnvironmentVariable("PATH");
+                info.Environment["DOTNET_ENVIRONMENT"] = "Development";
+                info.Environment["ConnectionStrings__pulsas"] = connection.ConnectionString;
+                for (var i = 0; i < regions.Length; i++)
+                {
+                    info.Environment[$"AspireFixture__LithuaniaRegions__{i}"] = regions[i];
+                }
+                using var process = Process.Start(info)!;
+                try
+                {
+                    await process.WaitForExitAsync(token);
+                    Assert.Equal(0, process.ExitCode);
+                }
+                finally
+                {
+                    if (!process.HasExited)
+                    {
+                        process.Kill(entireProcessTree: true);
+                        await process.WaitForExitAsync(CancellationToken.None);
+                    }
+                }
+            }
 
             void StartWorker(
                 Process process,
@@ -129,8 +557,18 @@ public class WorkerPipelineIntegrationTests
                 settings["ASPNETCORE_URLS"] = "http://127.0.0.1:0";
                 settings["ConnectionStrings__pulsas"] = connection.ConnectionString;
                 settings["DummyMqtt__Endpoint"] = endpoint;
-                settings["DummyMqtt__Region"] = region;
-                settings["chat__hashtags__0"] = "#qualification";
+                settings["DummyMqtt__Region"] = regions[0];
+                for (var i = 1; i < regions.Length; i++)
+                {
+                    settings[$"DummyMqtt__AdditionalRegions__{i - 1}"] = regions[i];
+                }
+                settings["chat__hashtags__0"] = region
+                    is "Conversations"
+                        or "KaunasV2"
+                        or "Kaunas"
+                        or "Lithuania"
+                    ? "#test"
+                    : "#qualification";
                 settings["ReportDelivery__PollDelayMilliseconds"] = "25";
                 settings["ReportDelivery__ContentConcurrency"] = "4";
                 settings["ReportDelivery__Enabled"] = "true";
@@ -290,7 +728,7 @@ public class WorkerPipelineIntegrationTests
             }
             await publisher.DisconnectAsync(new MqttClientDisconnectOptions(), token);
 
-            async Task WaitForQueuesAsync(long ingestion, long content)
+            async Task WaitForQueuesAsync(long ingestion, long? content, long quarantine = 0)
             {
                 await using var connectionCheck = new NpgsqlConnection(connection.ConnectionString);
                 await connectionCheck.OpenAsync(token);
@@ -308,14 +746,21 @@ public class WorkerPipelineIntegrationTests
                     );
                     await using var reader = await counts.ExecuteReaderAsync(token);
                     Assert.True(await reader.ReadAsync(token));
-                    if (reader.GetInt64(0) == ingestion && reader.GetInt64(1) == content)
+                    if (
+                        reader.GetInt64(0) == ingestion
+                        && (
+                            content == null
+                                ? reader.GetInt64(2) == 0 && reader.GetInt64(3) == 0
+                                : reader.GetInt64(1) == content
+                        )
+                    )
                     {
                         Assert.Equal(0L, reader.GetInt64(2));
                         Assert.Equal(0L, reader.GetInt64(3));
-                        Assert.Equal(0L, reader.GetInt64(4));
+                        Assert.Equal(quarantine, reader.GetInt64(4));
                         break;
                     }
-                    Assert.Equal(0L, reader.GetInt64(4));
+                    Assert.InRange(reader.GetInt64(4), 0L, quarantine);
                     await poll.WaitForNextTickAsync(token);
                 }
             }
@@ -414,6 +859,16 @@ public class WorkerPipelineIntegrationTests
             [
                 ["rolling-e2e", true],
             ];
+
+    private class ScenarioDatabase(string connection) : IDbContextFactory<TrackingDbContext>
+    {
+        public TrackingDbContext CreateDbContext() =>
+            new(
+                TrackingDatabase
+                    .Configure(new DbContextOptionsBuilder<TrackingDbContext>(), connection)
+                    .Options
+            );
+    }
 
     private static async Task StopAsync(Process worker, CancellationToken cancellationToken)
     {

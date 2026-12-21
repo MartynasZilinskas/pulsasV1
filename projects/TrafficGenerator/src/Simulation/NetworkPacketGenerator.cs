@@ -7,7 +7,7 @@ using Pulsas.MeshCore.Nodes;
 using Pulsas.MeshCore.Packets;
 using Pulsas.MeshCore.Payloads.Adverts;
 
-namespace Pulsas.Worker.Tests.Simulation;
+namespace Pulsas.TrafficGenerator.Simulation;
 
 public class NetworkPacketGenerator : IDisposable
 {
@@ -18,7 +18,33 @@ public class NetworkPacketGenerator : IDisposable
     private NetworkPacketGenerator() { }
 
     public ImmutableArray<NetworkObserver> Observers { get; private set; } = [];
+    public long OriginEvents { get; private set; }
     public ImmutableArray<NetworkTraceEntry> LastTrace { get; private set; } = [];
+
+    public NetworkNode Node(string id) => nodes[id];
+
+    internal AdvertSigningKey Identity(string id) => keys[id];
+
+    internal void UpdateStation(NetworkNode station) => nodes[station.Id] = station;
+
+    public void SetState(
+        string id,
+        bool? radio = null,
+        bool? forwarding = null,
+        bool? reporting = null,
+        int? publishDelayMilliseconds = null
+    )
+    {
+        var node = nodes[id];
+        ArgumentOutOfRangeException.ThrowIfNegative(publishDelayMilliseconds ?? 0);
+        nodes[id] = node with
+        {
+            Radio = radio ?? node.Radio,
+            Forwarding = forwarding ?? node.Forwarding,
+            Reporting = reporting ?? node.Reporting,
+            PublishDelayMilliseconds = publishDelayMilliseconds ?? node.PublishDelayMilliseconds,
+        };
+    }
 
     public static NetworkPacketGenerator Load(string path) => Load(NetworkInventory.Load(path));
 
@@ -40,6 +66,7 @@ public class NetworkPacketGenerator : IDisposable
                 ArgumentNullException.ThrowIfNull(node);
                 ArgumentException.ThrowIfNullOrWhiteSpace(node.Id);
                 ArgumentException.ThrowIfNullOrWhiteSpace(node.Name);
+                ArgumentOutOfRangeException.ThrowIfNegative(node.PublishDelayMilliseconds);
                 if (!Enum.IsDefined(node.Role))
                 {
                     throw new ArgumentException(
@@ -90,6 +117,18 @@ public class NetworkPacketGenerator : IDisposable
 
                 if (node.Observer is { } observer)
                 {
+                    if (
+                        string.IsNullOrEmpty(observer.Region)
+                        || observer.Region.Any(c => c is '/' or '+' or '#' or '\0')
+                        || string.IsNullOrWhiteSpace(observer.Model)
+                        || string.IsNullOrWhiteSpace(observer.FirmwareVersion)
+                    )
+                    {
+                        throw new ArgumentException(
+                            "Invalid observer configuration.",
+                            nameof(inventory)
+                        );
+                    }
                     observers.Add(new(node.Id, key.PublicKey, node.Name, observer));
                 }
             }
@@ -103,6 +142,15 @@ public class NetworkPacketGenerator : IDisposable
                         !generator.nodes.ContainsKey(link.NodeId)
                         || link.NodeId == node.Id
                         || link.DelayMilliseconds < 0
+                        || link.JitterMilliseconds < 0
+                        || link.JitterMilliseconds >= int.MaxValue - link.DelayMilliseconds
+                        || !double.IsFinite(link.Loss)
+                        || link.Loss is < 0 or > 1
+                        || !double.IsFinite(link.FadePerRound)
+                        || link.FadePerRound < 0
+                        || link.InterferenceEvery < 0
+                        || link.Rssi is < -127 or > 0
+                        || link.Snr is double snr && !double.IsFinite(snr)
                         || !endpoints.Add(link.NodeId)
                     )
                     {
@@ -124,7 +172,21 @@ public class NetworkPacketGenerator : IDisposable
         }
     }
 
-    public ImmutableArray<ObserverHearing> Execute(string nodeId, Instant at, int prefixWidth = 1)
+    public ImmutableArray<ObserverHearing> Execute(
+        string nodeId,
+        Instant at,
+        int prefixWidth = 1
+    ) =>
+        Transmit(
+            nodeId,
+            Advert(nodeId, at, prefixWidth),
+            at,
+            new Random(0),
+            0,
+            CancellationToken.None
+        );
+
+    public MeshCorePacket Advert(string nodeId, Instant at, int prefixWidth)
     {
         ObjectDisposedException.ThrowIf(disposed, this);
         LastTrace = [];
@@ -149,7 +211,7 @@ public class NetworkPacketGenerator : IDisposable
             );
         }
 
-        var initial = EncodeAppData(source)
+        return EncodeAppData(source)
             .Select(appData =>
                 AdvertCodec.CreateSigned(keys[nodeId], (uint)at.ToUnixTimeSeconds(), appData)
             )
@@ -169,30 +231,95 @@ public class NetworkPacketGenerator : IDisposable
                 )
             )
             .Match(left: error => throw error, right: packet => packet);
+    }
+
+    public ImmutableArray<ObserverHearing> Transmit(
+        string nodeId,
+        MeshCorePacket initial,
+        Instant at,
+        Random random,
+        int round,
+        CancellationToken cancellationToken
+    )
+    {
+        ObjectDisposedException.ThrowIf(disposed, this);
+        cancellationToken.ThrowIfCancellationRequested();
+        LastTrace = [];
+        if (!nodes[nodeId].Radio)
+        {
+            return [];
+        }
+        if (initial.PacketType != PacketType.Trace || initial.PathCount == 0)
+        {
+            OriginEvents++;
+        }
+        var prefixWidth = initial.PathWidth;
         var hearings = ImmutableArray.CreateBuilder<ObserverHearing>();
         var trace = ImmutableArray.CreateBuilder<NetworkTraceEntry>();
         var queue = new PriorityQueue<Arrival, (Instant Time, long Sequence)>();
-        // Execute originates exactly one content identity; node IDs suffice for its per-node seen set.
+        // A transmission tree carries one payload. Each repeater forwards at most once.
         var seen = new HashSet<string>(StringComparer.Ordinal) { nodeId };
         long sequence = 0,
             transmission = 0;
         Schedule(nodeId, initial, at);
         while (queue.TryDequeue(out var arrival, out var priority))
         {
+            cancellationToken.ThrowIfCancellationRequested();
             var receiver = nodes[arrival.ReceiverId];
+            if (!receiver.Radio)
+            {
+                continue;
+            }
             var raw = ImmutableArray.CreateRange(PacketCodec.Encode(arrival.Packet));
             int? hearingIndex = null;
-            if (receiver.Observer is not null)
+            if (receiver.Observer is not null && receiver.Reporting)
             {
                 hearingIndex = hearings.Count;
-                hearings.Add(new(receiver.Id, keys[receiver.Id].PublicKey, raw, priority.Time));
+                hearings.Add(
+                    new(
+                        receiver.Id,
+                        keys[receiver.Id].PublicKey,
+                        raw,
+                        priority.Time,
+                        arrival.Rssi,
+                        arrival.Snr,
+                        receiver.PublishDelayMilliseconds
+                    )
+                );
             }
 
             string? drop = null;
-            if (receiver.Role == NodeRole.Repeater && seen.Add(receiver.Id))
+            if (receiver.Role == NodeRole.Repeater && receiver.Forwarding && seen.Add(receiver.Id))
             {
                 var packet = arrival.Packet;
-                if (
+                if (packet.PacketType == PacketType.Trace)
+                {
+                    drop = "trace requires a probe route";
+                }
+                else if (packet.RouteType is RouteType.Direct or RouteType.TransportDirect)
+                {
+                    if (
+                        packet.PathCount > 0
+                        && packet
+                            .Path.AsSpan(..prefixWidth)
+                            .SequenceEqual(keys[receiver.Id].PublicKey.AsSpan(..prefixWidth))
+                    )
+                    {
+                        Schedule(
+                            receiver.Id,
+                            PacketCodec.Create(
+                                packet.RouteType,
+                                packet.PacketType,
+                                packet.Payload.AsSpan(),
+                                packet.Path.AsSpan(prefixWidth..),
+                                prefixWidth,
+                                packet.TransportCodes.AsSpan()
+                            ),
+                            priority.Time
+                        );
+                    }
+                }
+                else if (
                     packet.PathCount == 63
                     || packet.Path.Length + prefixWidth > PacketCodec.MaximumPathLength
                     || raw.Length + prefixWidth > PacketCodec.MaximumPacketLength
@@ -206,11 +333,12 @@ public class NetworkPacketGenerator : IDisposable
                     Schedule(
                         receiver.Id,
                         PacketCodec.Create(
-                            RouteType.Flood,
-                            PacketType.Advert,
+                            packet.RouteType,
+                            packet.PacketType,
                             packet.Payload.AsSpan(),
                             path.AsSpan(),
-                            prefixWidth
+                            prefixWidth,
+                            packet.TransportCodes.AsSpan()
                         ),
                         priority.Time
                     );
@@ -225,7 +353,8 @@ public class NetworkPacketGenerator : IDisposable
                     raw,
                     priority.Time,
                     hearingIndex,
-                    drop
+                    drop,
+                    arrival.Snr
                 )
             );
         }
@@ -238,9 +367,13 @@ public class NetworkPacketGenerator : IDisposable
             var id = transmission++;
             foreach (var link in Links(nodes[transmitterId]))
             {
+                if (link.Receive(random, round) is not { } signal)
+                {
+                    continue;
+                }
                 queue.Enqueue(
-                    new(id, transmitterId, link.NodeId, packet),
-                    (time + Duration.FromMilliseconds(link.DelayMilliseconds), sequence++)
+                    new(id, transmitterId, link.NodeId, packet, signal.Rssi, signal.Snr),
+                    (time + Duration.FromMilliseconds(signal.Delay), sequence++)
                 );
             }
         }
@@ -283,6 +416,8 @@ public class NetworkPacketGenerator : IDisposable
         long TransmissionId,
         string TransmitterId,
         string ReceiverId,
-        MeshCorePacket Packet
+        MeshCorePacket Packet,
+        int? Rssi,
+        double? Snr
     );
 }

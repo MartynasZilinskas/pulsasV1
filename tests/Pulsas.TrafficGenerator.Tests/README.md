@@ -9,7 +9,7 @@ For a local development stack approved for synthetic traffic, start Aspire with
 these settings. This uses the normal development volumes, not a disposable database.
 
 ```sh
-TrafficGenerator__Rounds=7 aspire run
+TrafficGenerator__Scenario=Kaunas TrafficGenerator__Rounds=7 aspire run
 ```
 
 Then, in another terminal:
@@ -18,7 +18,7 @@ Then, in another terminal:
 PULSAS_LOCAL_MQTT_TESTS=1 dotnet test tests/Pulsas.TrafficGenerator.Tests --no-restore
 ```
 
-The test uses 3 observers, VNO, and QoS 1 (the defaults), checks real subscriber
+The test uses the Kaunas fixture with 3 observers, VNO, and QoS 1, checks real subscriber
 delivery, five ADVERT signers, scoped chat interleaved after their introductions, and
 concurrent start/stop and restart.
 Stop Aspire with Ctrl+C afterward; preserve existing volumes. MQTT delivery is

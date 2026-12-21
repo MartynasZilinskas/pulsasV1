@@ -4,6 +4,11 @@
     <IsPackable>false</IsPackable>
   </PropertyGroup>
   <ItemGroup>
+    <None
+      Include="../../projects/TrafficGenerator/example-network.json"
+      Link="example-network.json"
+      CopyToOutputDirectory="PreserveNewest"
+    />
     <PackageReference Include="Microsoft.NET.Test.Sdk" />
     <PackageReference Include="xunit" />
     <PackageReference Include="xunit.runner.visualstudio" PrivateAssets="all" />

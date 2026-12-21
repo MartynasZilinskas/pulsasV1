@@ -1,6 +1,7 @@
 namespace Pulsas.TrafficGenerator;
 
-// Counts are completed publish calls, not Worker ingestion or database commits.
+// OriginEvents counts transmissions before propagation. Published counts are
+// completed MQTT calls, not Worker ingestion or database commits.
 public record TrafficStatus(
     string State,
     Guid? RunId = null,
@@ -8,5 +9,9 @@ public record TrafficStatus(
     long PublishedPacketReports = 0,
     long PublishedStatusReports = 0,
     string? Error = null,
-    bool Connected = false
+    bool Connected = false,
+    string Scenario = TrafficGeneratorOptions.DefaultScenario,
+    int Seed = 42,
+    long OriginEvents = 0,
+    int Failures = 0
 );

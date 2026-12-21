@@ -70,6 +70,12 @@ const reception = (index) => ({
                   id: `observer-${index % 2}`,
                   name: `Observer ${index % 2}`,
                   publicKey: "A".repeat(64),
+                  matchingNode: {
+                      id: "test-node",
+                      publicKey: "A".repeat(64),
+                      name: "Roof antenna",
+                      role: "RESERVED5",
+                  },
               },
     packet:
         index === 0
@@ -1269,6 +1275,9 @@ test("direct receptions retain exact packet identity, observer clocks and honest
             const trigger = rows(page).last().getByRole("button");
             await trigger.press("Enter");
             await evidence(page).getByText("3 loaded of 6 receptions.", { exact: false }).waitFor();
+            const hearing = evidence(page).locator('[data-reception-id="reception-5"]');
+            for (const text of ["Observer 1", "Roof antenna", "Unknown"])
+                await hearing.getByText(text, { exact: true }).waitFor();
             assert.equal(await page.locator("[data-reception-id]").count(), 3);
             assert.equal(await evidence(page).getByRole("article").count(), 2);
             assert.equal(await evidence(page).getByText("Flood", { exact: true }).count(), 1);

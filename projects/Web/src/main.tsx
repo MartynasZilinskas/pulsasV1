@@ -30,6 +30,10 @@ const PacketsPage = lazy(() => import("./routes/packets/page"));
 const ChannelsPage = lazy(() => import("./routes/channels/page"));
 const NodesPage = lazy(() => import("./routes/nodes/page"));
 const FullNodePage = lazy(() => import("./routes/nodes/full-page"));
+const SimulatedObservers =
+    import.meta.env.DEV && import.meta.env.VITE_SIMULATED_STATUS === "true"
+        ? lazy(() => import("./routes/observers/simulated-observers"))
+        : null;
 
 function NodesRoute() {
     const { node } = useSearch({ from: "/app/nodes" });
@@ -177,7 +181,14 @@ const observers = createRoute({
         observer:
             search.observer === undefined ? undefined : parseUuid(search.observer, "observer"),
     }),
-    component: () => <SectionPage section="Observers" />,
+    component: () =>
+        SimulatedObservers ? (
+            <Suspense fallback={<LoadingState label="Loading simulated observers" />}>
+                <SimulatedObservers />
+            </Suspense>
+        ) : (
+            <SectionPage section="Observers" />
+        ),
     errorComponent: RouteFailure,
 });
 const analytics = createRoute({

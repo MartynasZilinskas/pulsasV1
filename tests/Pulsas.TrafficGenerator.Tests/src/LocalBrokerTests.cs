@@ -27,6 +27,7 @@ public class LocalBrokerTests
             Options.Create(
                 new TrafficGeneratorOptions
                 {
+                    Scenario = "Kaunas",
                     Endpoint = $"ws://127.0.0.1:{((IPEndPoint)listener.LocalEndpoint).Port}/mqtt",
                     ObserverCount = 1,
                     Rounds = 7,

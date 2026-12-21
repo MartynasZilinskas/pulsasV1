@@ -39,24 +39,27 @@ public record RegionEdge(
 );
 
 [GraphQLName("MeshObserver")]
-public record Observer(
-    [property: GraphQLType(typeof(NonNullType<IdType>))] Guid Id,
-    string PublicKey,
-    string? Name,
-    Instant ModifiedAt,
-    Instant? LastOnlineAt,
-    bool Online
-)
+public class Observer(ObserverRow row, Instant now)
 {
-    internal static Observer From(ObserverRow row, Instant now) =>
-        new(
-            row.Id,
-            Convert.ToHexStringLower(row.PublicKey),
-            row.Name,
-            row.ModifiedAt,
-            row.LastOnlineAt,
-            row.LastOnlineAt > Cutoff(now)
-        );
+    [GraphQLType(typeof(NonNullType<IdType>))]
+    public Guid Id => row.Id;
+
+    public string PublicKey => Convert.ToHexStringLower(row.PublicKey);
+    public string? Name => row.Name;
+    public Instant ModifiedAt => row.ModifiedAt;
+    public Instant? LastOnlineAt => row.LastOnlineAt;
+    public bool Online => row.LastOnlineAt > Cutoff(now);
+
+    [Cost(10)]
+    [GraphQLDescription(
+        "Registered node with this observer's complete public key and accepted metadata from a verified advert, or null when unmatched."
+    )]
+    public Task<MeshNode?> GetMatchingNodeAsync(
+        MeshNodeByPublicKeyDataLoader nodes,
+        CancellationToken cancellationToken
+    ) => nodes.LoadAsync(PublicKey, cancellationToken);
+
+    internal static Observer From(ObserverRow row, Instant now) => new(row, now);
 
     internal static Instant Cutoff(Instant now) => now - Duration.FromMinutes(1);
 }

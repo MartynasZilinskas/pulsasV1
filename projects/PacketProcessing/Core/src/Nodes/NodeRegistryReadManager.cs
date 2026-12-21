@@ -61,4 +61,23 @@ public class NodeRegistryReadManager(IDbContextFactory<TrackingDbContext> databa
                 .ToArrayAsync(cancellationToken),
         ];
     }
+
+    public async Task<ImmutableArray<RegistryNode>> ReadAdvertNodesByPublicKeysAsync(
+        IReadOnlyList<byte[]> publicKeys,
+        CancellationToken cancellationToken
+    )
+    {
+        await using var db = await database.CreateDbContextAsync(cancellationToken);
+        var keys = publicKeys.ToArray();
+        return
+        [
+            .. await db
+                .MeshNodes.AsNoTracking()
+                .Where(node =>
+                    keys.Contains(node.PublicKey) && node.AdvertMetadataTimestamp != null
+                )
+                .Select(RegistryProjection)
+                .ToArrayAsync(cancellationToken),
+        ];
+    }
 }

@@ -6,6 +6,7 @@ import type { RouteKind } from "../components/packets/route-badge";
 import {
     PacketFilterOptionsDocument,
     PacketHistoryDocument,
+    type MeshNodeRole,
     type MeshPacketReceptionFilterInput,
     type MeshPacketSearchInput,
     type MeshPacketType,
@@ -103,21 +104,23 @@ export function messageBody({
     return prefix && text.startsWith(prefix) ? text.slice(prefix.length) : text;
 }
 
+export function advertSummary(
+    { name, role }: { name: string | null; role: MeshNodeRole | null },
+    fallbackName?: string,
+) {
+    return {
+        role:
+            role === "CLIENT" || role === "REPEATER" || role === "ROOM_SERVER" || role === "SENSOR"
+                ? role
+                : "NONE",
+        name: name?.trim() || fallbackName,
+    } as const;
+}
+
 export function payloadSummary(payload: PacketSummaryFieldsFragment | null): PacketSummary {
     switch (payload?.__typename) {
-        case "AdvertPayload": {
-            const role = payload.role;
-            return {
-                role:
-                    role === "CLIENT" ||
-                    role === "REPEATER" ||
-                    role === "ROOM_SERVER" ||
-                    role === "SENSOR"
-                        ? role
-                        : "NONE",
-                name: payload.name?.trim() || undefined,
-            };
-        }
+        case "AdvertPayload":
+            return advertSummary(payload);
         case "GroupTextPayload": {
             const message = payload.chatMessage;
             if (message) {

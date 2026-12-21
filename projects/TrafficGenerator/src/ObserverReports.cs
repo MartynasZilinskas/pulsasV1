@@ -107,12 +107,18 @@ public static class ObserverReports
                 timestamp = at,
                 origin = observer.Name,
                 origin_id = observer.PublicKey,
-                model = "synthetic",
-                firmware_version = "pulsas-generator-1",
+                model = observer.Model,
+                firmware_version = observer.Firmware,
             }
         );
 
-    public static byte[] Packet(ObserverIdentity observer, string raw, DateTimeOffset at) =>
+    public static byte[] Packet(
+        ObserverIdentity observer,
+        string raw,
+        DateTimeOffset at,
+        int? rssi = -75,
+        double? snr = 8.5
+    ) =>
         JsonSerializer.SerializeToUtf8Bytes(
             new
             {
@@ -122,8 +128,8 @@ public static class ObserverReports
                 direction = "rx",
                 timestamp = at,
                 raw,
-                RSSI = -75,
-                SNR = 8.5,
+                RSSI = rssi,
+                SNR = snr,
             }
         );
 }
