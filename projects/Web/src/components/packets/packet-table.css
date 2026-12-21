@@ -152,8 +152,17 @@ tr.packet-reception-row[data-selected] > td {
     white-space: nowrap;
     text-overflow: ellipsis;
 }
+.packet-reception-table .packet-reception-summary:has(> .packet-channel-badge) {
+    display: flex;
+    align-items: center;
+    gap: 0.375rem;
+}
+.packet-reception-table .packet-channel-badge {
+    flex-shrink: 0;
+}
 .packet-reception-table .packet-advert-summary {
     flex-wrap: nowrap;
+    align-items: center;
     vertical-align: middle;
 }
 .packet-reception-table .packet-advert-summary .ks-role-badge {
@@ -161,7 +170,7 @@ tr.packet-reception-row[data-selected] > td {
     gap: 0.25rem;
     padding: 0.0625rem 0.25rem;
 }
-.packet-reception-table .packet-advert-name {
+.packet-reception-table :is(.packet-advert-name, .packet-chat-message) {
     overflow: hidden;
     text-overflow: ellipsis;
 }

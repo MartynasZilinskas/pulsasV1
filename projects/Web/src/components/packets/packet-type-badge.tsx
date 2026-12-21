@@ -5,6 +5,7 @@ import "./packet-type-badge.css";
 
 type PacketType = {
     label: string;
+    fullLabel?: string;
     glyph: LucideGlyphName;
     token: string;
     name: string;
@@ -21,6 +22,7 @@ const packetTypes = {
     },
     "0x02": {
         label: "Text",
+        fullLabel: "Text message",
         glyph: "message-square",
         token: "TXT_MSG",
         name: "Text message",
@@ -28,6 +30,7 @@ const packetTypes = {
     },
     "0x03": {
         label: "Ack",
+        fullLabel: "Acknowledgement",
         glyph: "check",
         token: "ACK",
         name: "Acknowledgement",
@@ -35,24 +38,39 @@ const packetTypes = {
     },
     "0x04": {
         label: "Advert",
+        fullLabel: "Node advert",
         glyph: "radio",
         token: "ADVERT",
         name: "Node advertisement",
     },
     "0x05": {
         label: "Text",
+        fullLabel: "Group text",
         glyph: "users",
         token: "GRP_TXT",
         name: "Group text message",
     },
-    "0x06": { label: "Data", glyph: "users", token: "GRP_DATA", name: "Group datagram" },
+    "0x06": {
+        label: "Data",
+        fullLabel: "Group data",
+        glyph: "users",
+        token: "GRP_DATA",
+        name: "Group datagram",
+    },
     "0x07": {
         label: "Anon req",
+        fullLabel: "Anonymous request",
         glyph: "arrow-up-right",
         token: "ANON_REQ",
         name: "Anonymous request",
     },
-    "0x08": { label: "Path", glyph: "route", token: "PATH", name: "Returned path" },
+    "0x08": {
+        label: "Path",
+        fullLabel: "Returned path",
+        glyph: "route",
+        token: "PATH",
+        name: "Returned path",
+    },
     "0x09": {
         label: "Trace",
         glyph: "waypoints",
@@ -73,24 +91,28 @@ const packetTypes = {
     },
     "0x0C": {
         label: "Rsv 0xC",
+        fullLabel: "Reserved 0x0C",
         glyph: "circle-dashed",
         token: "Reserved 0x0C",
         name: "Reserved payload type",
     },
     "0x0D": {
         label: "Rsv 0xD",
+        fullLabel: "Reserved 0x0D",
         glyph: "circle-dashed",
         token: "Reserved 0x0D",
         name: "Reserved payload type",
     },
     "0x0E": {
         label: "Rsv 0xE",
+        fullLabel: "Reserved 0x0E",
         glyph: "circle-dashed",
         token: "Reserved 0x0E",
         name: "Reserved payload type",
     },
     "0x0F": {
         label: "Custom",
+        fullLabel: "Raw custom",
         glyph: "braces",
         token: "RAW_CUSTOM",
         name: "Custom payload; no standard format",
@@ -103,12 +125,15 @@ export function PacketTypeBadge({
     code,
     icons = true,
     passive = false,
+    fullLabel = false,
 }: {
     code?: PacketTypeCode;
     icons?: boolean;
     passive?: boolean;
+    fullLabel?: boolean;
 }) {
     const packet: PacketType | undefined = code ? packetTypes[code] : undefined;
+    const label = fullLabel && packet?.fullLabel ? packet.fullLabel : packet?.label;
     const type = code && packet ? code : "unavailable";
     const { tone, color } = packetTypeAppearance(type);
     const glyph = icons && <LucideGlyph name={packet?.glyph ?? "circle-question-mark"} />;
@@ -121,7 +146,7 @@ export function PacketTypeBadge({
                 style={{ color }}
             >
                 {glyph}
-                <span>{packet?.label ?? "Unavailable"}</span>
+                <span>{label ?? "Unavailable"}</span>
             </span>
         );
     return (
@@ -138,7 +163,7 @@ export function PacketTypeBadge({
             }
         >
             {glyph}
-            <span>{packet?.label ?? "???"}</span>
+            <span>{label ?? "???"}</span>
         </ExplainedBadge>
     );
 }

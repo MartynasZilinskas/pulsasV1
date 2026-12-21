@@ -433,6 +433,14 @@ test("Groups use authoritative history, bounded evidence and shared reception se
     const table = page.locator("[data-packet-table-scroll] table");
     const mode = page.locator('[aria-label="Packet view"]');
     const panel = page.locator("[data-overview-group]");
+    const checkIdentityLine = async () => {
+        const line = panel.locator(".packet-identity-line");
+        const code = await line.locator("h4").boundingBox();
+        const badge = await line.locator("[data-packet-type]").boundingBox();
+        assert.ok(code.x + code.width < badge.x);
+        assert.ok(code.y < badge.y + badge.height && badge.y < code.y + code.height);
+        assert.ok(await line.evaluate((el) => el.scrollWidth <= el.clientWidth));
+    };
     const observations = panel.getByRole("region", { name: "Observations", exact: true });
     const directPath = observations.getByRole("button", { name: /^Direct\b/ });
     const shortPath = observations.getByRole("button", { name: /^2H a1 b2\b/i });
@@ -510,6 +518,11 @@ test("Groups use authoritative history, bounded evidence and shared reception se
                 };
                 await page.goto(`${origin}/packets?group=${group}`);
                 await shortPath.waitFor();
+                assert.equal(
+                    await panel.locator('[data-packet-type="0x04"]').innerText(),
+                    "Node advert",
+                );
+                assert.equal(await row.locator('[data-packet-type="0x04"]').innerText(), "Advert");
                 const summary = panel.getByRole("region", { name: "Summary" });
                 await summary.getByText("PC", { exact: true }).waitFor();
                 await summary.getByText("a1eeee..eeeeee", { exact: true }).waitFor();
@@ -531,8 +544,8 @@ test("Groups use authoritative history, bounded evidence and shared reception se
         async () => {
             const chat = {
                 id: uuid(92),
-                claimedSenderName: "Ada",
-                text: "Ada: Hello",
+                claimedSenderName: "Rūta",
+                text: "Rūta: Labas vakaras! Can anyone hear me? (6c7c01b881bdc5b2)",
                 channel: { id: uuid(93), name: "#test" },
             };
             adjacentGroup = {
@@ -549,6 +562,24 @@ test("Groups use authoritative history, bounded evidence and shared reception se
             try {
                 await page.goto(`${origin}/packets`);
                 await row.waitFor();
+                const chatRow = table.locator(`tr[data-reception-id="${adjacentGroup.id}"]`);
+                const chatSummary = chatRow.locator(".packet-reception-summary").first();
+                assert.equal(await chatSummary.getAttribute("title"), `#test ${chat.text}`);
+                const checkSummaryAlignment = async () => {
+                    assert.equal((await chatRow.boundingBox()).height, 40);
+                    for (const [badge, text] of [
+                        [".packet-advert-summary .ks-role-badge", ".packet-advert-name"],
+                        [".packet-channel-badge", ".packet-chat-sender"],
+                    ]) {
+                        const badgeBox = await table.locator(badge).boundingBox();
+                        const textBox = await table.locator(text).boundingBox();
+                        const delta =
+                            badgeBox.y + badgeBox.height / 2 - (textBox.y + textBox.height / 2);
+                        assert.ok(Math.abs(delta) < 1, `${badge} is off center by ${delta}px`);
+                    }
+                };
+                await page.evaluate(() => document.fonts.ready.then(() => true));
+                await checkSummaryAlignment();
                 const summary = panel.getByRole("region", { name: "Summary" });
                 const snapshot = async () => ({
                     text: await summary.innerText(),
@@ -577,7 +608,10 @@ test("Groups use authoritative history, bounded evidence and shared reception se
                                 ? `/nodes/${advertiser.id}`
                                 : `/channels?channel=${chat.channel.id}&message=${chat.id}`,
                         );
-                        assert.match(before.text, id === group ? /a1eeee\.\.eeeeee/ : /Hello/);
+                        assert.match(
+                            before.text,
+                            id === group ? /a1eeee\.\.eeeeee/ : /Labas vakaras!/,
+                        );
                     } finally {
                         gate.resolve();
                         holdOverview = undefined;
@@ -588,6 +622,7 @@ test("Groups use authoritative history, bounded evidence and shared reception se
                         .first()
                         .waitFor({ state: "detached" });
                     assert.deepEqual(await snapshot(), before);
+                    await checkSummaryAlignment();
                 }
             } finally {
                 adjacentGroup = undefined;
@@ -624,6 +659,19 @@ test("Groups use authoritative history, bounded evidence and shared reception se
             assert.equal(await preview.getAttribute("title"), `#test ${chat.text}`);
             const channel = preview.getByText("#test", { exact: true });
             assert.equal(await channel.getAttribute("data-tone"), "blue");
+            const compactType = row.locator('[data-packet-type="0x05"]');
+            const fullType = panel.locator('[data-packet-type="0x05"]');
+            assert.equal(await compactType.innerText(), "Text");
+            assert.equal(await fullType.innerText(), "Group text");
+            assert.equal(
+                await fullType.getAttribute("data-tone"),
+                await compactType.getAttribute("data-tone"),
+            );
+            assert.ok(await fullType.locator('[data-glyph="users"]').isVisible());
+            const resize = page.getByRole("separator", { name: "Resize group overview" });
+            await resize.press("End");
+            await checkIdentityLine();
+            await resize.press("Home");
             assert.equal(
                 await channel.evaluate((badge) => getComputedStyle(badge).borderWidth),
                 "0px",
@@ -1259,6 +1307,7 @@ test("Groups use authoritative history, bounded evidence and shared reception se
     await page.mouse.up();
     assert.ok((await grip.boundingBox()).x > moved.x);
     await grip.press("End");
+    await checkIdentityLine();
     await checkRouting();
     assert.equal(
         await advertKey.evaluate((key) => {

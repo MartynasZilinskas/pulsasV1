@@ -29,14 +29,16 @@ export function PacketSummaryContent({ summary }: { summary: PacketSummary }) {
                         </bdi>{" "}
                     </>
                 )}
-                {summary.sender && (
-                    <>
-                        <strong className="packet-chat-sender">
-                            <bdi>{summary.sender}</bdi>:
-                        </strong>{" "}
-                    </>
-                )}
-                {summary.text}
+                <span className="packet-chat-message">
+                    {summary.sender && (
+                        <>
+                            <strong className="packet-chat-sender">
+                                <bdi>{summary.sender}</bdi>:
+                            </strong>{" "}
+                        </>
+                    )}
+                    {summary.text}
+                </span>
             </>
         );
     return (

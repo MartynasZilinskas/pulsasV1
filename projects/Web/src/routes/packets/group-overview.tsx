@@ -598,7 +598,7 @@ export function GroupOverview({
                 <h4>
                     <GroupCode group={matching} />
                 </h4>
-                <PacketTypeBadge code={row.packetType} passive />
+                <PacketTypeBadge code={row.packetType} passive fullLabel />
             </div>
             <dl className="packet-facts-grid group-routing">
                 <dt>Transport</dt>
