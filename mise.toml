@@ -1,5 +1,5 @@
 [tools]
-aspire = "13.6.5"
+aspire = "17.0.2"
 dotnet = "11.0.100"
 node = "24.22.1"
 

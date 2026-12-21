@@ -14,17 +14,17 @@ if (builder.ExecutionContext.IsRunMode)
 }
 var database = postgres.AddDatabase("pulsas", "pulsas_dev");
 var databaseSetup = builder
-    .AddProject<Projects.Pulsas_DatabaseSetup>("database-setup")
+    .AddDotnetProject("database-setup", "../DatabaseSetup/Pulsas.DatabaseSetup.csproj")
     .WithReference(database)
     .WaitFor(database);
 
 var worker = builder
-    .AddProject<Projects.Pulsas_Worker_ApiService>("worker")
+    .AddDotnetProject("worker", "../Worker.ApiService/Pulsas.Worker.ApiService.csproj")
     .WithReference(database)
     .WaitForCompletion(databaseSetup)
     .WithHttpHealthCheck("/health");
 var gateway = builder
-    .AddProject<Projects.Pulsas_Gateway_ApiService>("gateway")
+    .AddDotnetProject("gateway", "../Gateway.ApiService/Pulsas.Gateway.ApiService.csproj")
     .WithHttpHealthCheck("/health");
 if (builder.ExecutionContext.IsRunMode)
 {
@@ -98,7 +98,7 @@ if (builder.ExecutionContext.IsRunMode)
     }
 
     builder
-        .AddProject<Projects.Pulsas_TrafficGenerator>("traffic-generator")
+        .AddDotnetProject("traffic-generator", "../TrafficGenerator/Pulsas.TrafficGenerator.csproj")
         .WithEnvironment("TrafficGenerator__Endpoint", mqttEndpoint)
         .WithHttpHealthCheck("/health")
         .WaitFor(worker)
