@@ -313,7 +313,14 @@ public partial class MeshPacketGroupReadManager(IDbContextFactory<TrackingDbCont
                             r.Observer.PublicKey,
                             r.Observer.Name,
                             r.Observer.ModifiedAt,
-                            r.Observer.LastOnlineAt
+                            r.Observer.LastOnlineAt,
+                            r.Observer.LastStatusAt,
+                            r.Observer.OnlineSince,
+                            r.Observer.StatusRegionCode,
+                            r.Observer.FirmwareVersion,
+                            r.Observer.HardwareModel,
+                            r.Observer.ClientVersion,
+                            r.Observer.DeviceUptimeSeconds
                         ),
                     })
                     .First()

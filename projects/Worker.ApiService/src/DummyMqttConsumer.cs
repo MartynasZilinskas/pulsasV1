@@ -142,7 +142,10 @@ public class DummyMqttConsumer(
                 args.ApplicationMessage.Retain
             );
         }
-        if (args.ApplicationMessage.Topic.EndsWith("/packets", StringComparison.Ordinal))
+        if (
+            args.ApplicationMessage.Topic.EndsWith("/packets", StringComparison.Ordinal)
+            || args.ApplicationMessage.Topic.EndsWith("/status", StringComparison.Ordinal)
+        )
         {
             try
             {
@@ -164,7 +167,7 @@ public class DummyMqttConsumer(
                 {
                     // Provider exception messages may contain report data or connection details.
                     logger.LogWarning(
-                        "MQTT report enqueue failed; packet was not acknowledged ({ErrorType}).",
+                        "MQTT report enqueue failed; report was not acknowledged ({ErrorType}).",
                         exception.GetType().Name
                     );
                 }
@@ -180,7 +183,7 @@ public class DummyMqttConsumer(
         Task.FromResult(
             subscribed && client.IsConnected
                 ? HealthCheckResult.Healthy(
-                    "MQTT subscriptions are active; packet reports are durably queued before acknowledgment."
+                    "MQTT subscriptions are active; packet and status reports are durably queued before acknowledgment."
                 )
                 : HealthCheckResult.Unhealthy("Dummy MQTT consumer is not subscribed.")
         );

@@ -454,6 +454,61 @@ public class ReceptionGraphQLTests
         Assert.False(await events.MoveNextAsync());
     }
 
+    [Fact]
+    public async Task Observer_subscription_yields_the_mesh_observer_presence_projection()
+    {
+        var now = Instant.FromUtc(2026, 12, 21, 12, 0);
+        var at = now - Duration.FromSeconds(10);
+        var observer = new ObserverRow(
+            Guid.NewGuid(),
+            [.. Enumerable.Range(1, 32).Select(value => (byte)value)],
+            "Observer",
+            at,
+            at,
+            at,
+            at,
+            "TST"
+        );
+        await using var app = Build(
+            Environments.Development,
+            true,
+            live: new ObserverLiveReads(observer),
+            clock: new HistogramClock { Now = now }
+        );
+        var executor = await GetExecutorAsync(app, CancellationToken.None);
+        var request = OperationRequestBuilder
+            .New()
+            .SetDocument(
+                "subscription { meshObserverChanged { id publicKey name regionCode status lastStatusAt uptimeSeconds } }"
+            )
+            .SetFlags(RequestFlags.AllowSubscription)
+            .Build();
+        await using var result = await executor.ExecuteAsync(request, CancellationToken.None);
+        var stream = Assert.IsAssignableFrom<IResponseStream>(result);
+        await using var events = stream.ReadResultsAsync().GetAsyncEnumerator();
+        Assert.True(await events.MoveNextAsync());
+        using var payload = FormatResult(events.Current);
+        Assert.False(
+            payload.RootElement.TryGetProperty("errors", out _),
+            payload.RootElement.ToString()
+        );
+        var changed = payload.RootElement.GetProperty("data").GetProperty("meshObserverChanged");
+        Assert.Equal(observer.Id, changed.GetProperty("id").GetGuid());
+        Assert.Equal(
+            Convert.ToHexStringLower(observer.PublicKey),
+            changed.GetProperty("publicKey").GetString()
+        );
+        Assert.Equal("Observer", changed.GetProperty("name").GetString());
+        Assert.Equal("TST", changed.GetProperty("regionCode").GetString());
+        Assert.Equal("ONLINE", changed.GetProperty("status").GetString());
+        Assert.Equal(
+            at.ToUnixTimeMilliseconds(),
+            changed.GetProperty("lastStatusAt").GetDateTimeOffset().ToUnixTimeMilliseconds()
+        );
+        Assert.Equal(10, changed.GetProperty("uptimeSeconds").GetInt64());
+        Assert.False(await events.MoveNextAsync());
+    }
+
     private static async Task<string> ReadPacketOperationsAsync(CancellationToken cancellationToken)
     {
         var directory = Path.Combine(AppContext.BaseDirectory, "fixtures", "graphql");
@@ -1232,7 +1287,7 @@ public class ReceptionGraphQLTests
         ReceptionReads? reads = null,
         HistogramReads? browser = null,
         PayloadReads? groups = null,
-        PacketLiveReads? live = null,
+        ILiveReads? live = null,
         IClock? clock = null,
         string? cursorKey = TestCursorKey
     ) => GatewayApplication.Build(new() { EnvironmentName = environment }, builder =>
@@ -1866,6 +1921,17 @@ public class ReceptionGraphQLTests
             CancellationToken cancellationToken
         ) => Task.FromResult(Observers ?? throw new NotSupportedException());
 
+        public Task<ImmutableArray<ObserverRow>> ReadObserversByPublicKeysAsync(
+            IReadOnlyList<byte[]> publicKeys,
+            CancellationToken cancellationToken
+        ) => throw new NotSupportedException();
+
+        public Task<ImmutableArray<ObserverPacketStats>> ReadObserverPacketStatsAsync(
+            IReadOnlyList<Guid> ids,
+            Instant now,
+            CancellationToken cancellationToken
+        ) => throw new NotSupportedException();
+
         public Task<ImmutableArray<RegionRow>> ReadRegionsAsync(
             int limit,
             string? afterCode,
@@ -1885,9 +1951,9 @@ public class ReceptionGraphQLTests
         public Instant GetCurrentInstant() => Now;
     }
 
-    private class PacketLiveReads(ReadReceptionResult row)
-        : ILiveSubscriptionSource,
-            IReceptionLiveReadManager
+    private interface ILiveReads : ILiveSubscriptionSource, IReceptionLiveReadManager;
+
+    private class PacketLiveReads(ReadReceptionResult row) : ILiveReads
     {
         public async IAsyncEnumerable<Guid> ReadProcessedReceptionsAsync(
             [EnumeratorCancellation] CancellationToken cancellationToken
@@ -1911,11 +1977,56 @@ public class ReceptionGraphQLTests
         public IAsyncEnumerable<Guid> ReadChangedNodesAsync(CancellationToken cancellationToken) =>
             throw new NotSupportedException();
 
+        public IAsyncEnumerable<Guid> ReadChangedObserversAsync(
+            CancellationToken cancellationToken
+        ) => throw new NotSupportedException();
+
         public Task<ReadReceptionResult?> ReadMatchingReceptionAsync(
             Guid id,
             ReceptionFilter filter,
             CancellationToken cancellationToken
         ) => Task.FromResult<ReadReceptionResult?>(row.Id == id ? row : null);
+
+        public Task<ObserverRow?> ReadObserverAsync(Guid id, CancellationToken cancellationToken) =>
+            throw new NotSupportedException();
+    }
+
+    private class ObserverLiveReads(ObserverRow observer) : ILiveReads
+    {
+        public IAsyncEnumerable<Guid> ReadProcessedReceptionsAsync(
+            CancellationToken cancellationToken
+        ) => throw new NotSupportedException();
+
+        public IAsyncEnumerable<Guid> ReadAddedMessagesAsync(
+            Guid channelId,
+            CancellationToken cancellationToken
+        ) => throw new NotSupportedException();
+
+        public IAsyncEnumerable<Guid> ReadUpsertedMessagesAsync(
+            Guid channelId,
+            CancellationToken cancellationToken
+        ) => throw new NotSupportedException();
+
+        public IAsyncEnumerable<Guid> ReadChangedNodesAsync(CancellationToken cancellationToken) =>
+            throw new NotSupportedException();
+
+        public async IAsyncEnumerable<Guid> ReadChangedObserversAsync(
+            [EnumeratorCancellation] CancellationToken cancellationToken
+        )
+        {
+            await Task.Yield();
+            cancellationToken.ThrowIfCancellationRequested();
+            yield return observer.Id;
+        }
+
+        public Task<ReadReceptionResult?> ReadMatchingReceptionAsync(
+            Guid id,
+            ReceptionFilter filter,
+            CancellationToken cancellationToken
+        ) => throw new NotSupportedException();
+
+        public Task<ObserverRow?> ReadObserverAsync(Guid id, CancellationToken cancellationToken) =>
+            Task.FromResult<ObserverRow?>(id == observer.Id ? observer : null);
     }
 
     private class ReceptionReads : IReceptionReadManager

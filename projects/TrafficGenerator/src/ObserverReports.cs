@@ -109,6 +109,8 @@ public static class ObserverReports
                 origin_id = observer.PublicKey,
                 model = observer.Model,
                 firmware_version = observer.Firmware,
+                client_version = observer.ClientVersion,
+                stats = new { uptime_secs = observer.SyntheticUptimeSeconds(at) },
             }
         );
 

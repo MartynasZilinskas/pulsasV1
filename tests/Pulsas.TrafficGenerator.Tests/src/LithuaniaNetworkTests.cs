@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Pulsas.MeshCore.Packets;
 using Pulsas.MeshCore.Payloads.Adverts;
 using Pulsas.TrafficGenerator.Simulation;
@@ -8,6 +9,25 @@ namespace Pulsas.TrafficGenerator.Tests;
 public class LithuaniaNetworkTests
 {
     private static readonly DateTimeOffset Noon = new(2026, 11, 2, 10, 0, 0, TimeSpan.Zero);
+
+    [Fact]
+    public void Stations_report_distinct_board_firmware_and_client_profiles()
+    {
+        using var run = new NetworkScenario(new() { Scenario = "Lithuania" });
+        var observers = run.Observers;
+        Assert.True(observers.DistinctBy(o => o.Model).Count() > 1);
+        Assert.True(observers.DistinctBy(o => o.Firmware).Count() > 1);
+        Assert.True(observers.DistinctBy(o => o.ClientVersion).Count() > 1);
+        foreach (var observer in observers)
+        {
+            using var report = JsonDocument.Parse(ObserverReports.Status(observer, "online", Noon));
+            var status = report.RootElement;
+            Assert.Equal(observer.Model, status.GetProperty("model").GetString());
+            Assert.Equal(observer.Firmware, status.GetProperty("firmware_version").GetString());
+            Assert.False(string.IsNullOrWhiteSpace(observer.ClientVersion));
+            Assert.Equal(observer.ClientVersion, status.GetProperty("client_version").GetString());
+        }
+    }
 
     [Fact]
     public void A_day_of_traffic_reaches_every_site_and_mixes_local_and_countrywide_floods()

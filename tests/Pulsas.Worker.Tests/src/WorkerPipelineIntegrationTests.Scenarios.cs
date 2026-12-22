@@ -76,7 +76,9 @@ public partial class WorkerPipelineIntegrationTests
         {
             Assert.Equal(26, count);
             Assert.Equal(22, receptions.Count);
-            Assert.Empty(await db.MeshNodes.ToArrayAsync(cancellationToken));
+            Assert.All(await db.MeshNodes.ToArrayAsync(cancellationToken), node =>
+                Assert.Null(node.AdvertMetadataTimestamp)
+            );
             Assert.All(contents, c => Assert.Null(c.VerifiedAdvertKey));
             Assert.Contains(contents, c => c.AdvertRejection == "InvalidSignature");
             Assert.Contains(contents, c => c.PayloadVersion == 1 && c.PayloadFacts?.Advert == null);

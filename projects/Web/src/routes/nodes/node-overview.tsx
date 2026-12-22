@@ -1,6 +1,5 @@
 import { Link } from "@tanstack/react-router";
 import { Button } from "@ui-sdk/react/button";
-import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "@ui-sdk/react/collapsible";
 import { DrawerClose, DrawerTitle } from "@ui-sdk/react/drawer";
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { useStore } from "zustand";
@@ -15,10 +14,17 @@ import { LucideGlyph } from "../../components/ui/lucide-glyph";
 import { PanelHeader } from "../../components/ui/panel";
 import { nodeRegistryStore, type MeshNodeRecord } from "../../nodes/node-registry";
 import { reconnectNodeRegistry } from "../../nodes/node-registry-sync";
+import type { ObserverRecord } from "../../nodes/use-node-observers";
 import { useNodeDetails } from "./node-details";
-import { NodeActivity, NodeReceptions, type EvidenceLayout } from "./node-evidence";
+import {
+    NodeActivity,
+    NodeObserverInfo,
+    NodeReceptions,
+    type EvidenceLayout,
+} from "./node-evidence";
 import { NodeHint } from "./node-hint";
 import { nodeName, nodePrefix, nodeRole } from "./node-list";
+import { observerName } from "./observer-values";
 import "./node-overview.css";
 
 export function Prefix({
@@ -171,12 +177,14 @@ type ReceptionActions = { back: ReactNode; hide: ReactNode };
 export function NodeOverview({
     nodeId,
     node,
+    liveObserver,
     onSelect,
     close,
     receptionActions,
 }: {
     nodeId: string;
     node?: MeshNodeRecord;
+    liveObserver?: ObserverRecord;
     onSelect: (id: string) => void;
     close?: () => void;
     receptionActions?: ReceptionActions;
@@ -185,6 +193,7 @@ export function NodeOverview({
         return (
             <NodeContent
                 node={node}
+                liveObserver={liveObserver}
                 onSelect={onSelect}
                 close={close}
                 receptionActions={receptionActions}
@@ -287,16 +296,18 @@ export function FullNodeHeader({ nodeId }: { nodeId: string }) {
 
 export function NodeContent({
     node,
+    liveObserver,
     onSelect,
     close,
     receptionActions,
 }: {
     node: MeshNodeRecord;
+    liveObserver?: ObserverRecord;
     onSelect?: (id: string) => void;
     close?: () => void;
     receptionActions?: ReceptionActions;
 }) {
-    const details = useNodeDetails(node);
+    const details = useNodeDetails(node, liveObserver);
     return (
         <NodePresentation
             current={{ node, details }}
@@ -378,8 +389,13 @@ function NodePresentation({
     }, []);
     const minimum = useStore(nodeRegistryStore, (state) => state.minimumAdvertPrefixBytes);
     const role = nodeRole(node);
-    const name = nodeName(node);
-    const prefix = nodePrefix(node);
+    const observerOnly = node.actsAsObserver && !node.hasAcceptedAdvert;
+    const observer = observerOnly ? details.observer : null;
+    const name = observerOnly
+        ? observerName(observer?.name?.trim() || node.name, node.publicKey)
+        : nodeName(node);
+    const region = observer?.regionCode ?? observer?.packetStats?.lastRegionCode ?? node.regionCode;
+    const prefix = observerOnly ? undefined : nodePrefix(node);
     return (
         <>
             {!full && (
@@ -402,7 +418,7 @@ function NodePresentation({
                         {full ? (
                             <div className="node-identity-line">
                                 <h2>{name}</h2>
-                                <NodeRoleBadge role={role} />
+                                <NodeRoleBadge role={role} observer={node.actsAsObserver} />
                                 {prefix && (
                                     <>
                                         <span className="ks-visually-hidden">Prefix</span>
@@ -416,7 +432,7 @@ function NodePresentation({
                                     <NodeNameAvatar name={name} publicKey={node.publicKey} />
                                     <bdi>{name}</bdi>
                                 </h3>
-                                <NodeRoleBadge role={role} />
+                                <NodeRoleBadge role={role} observer={node.actsAsObserver} />
                                 {prefix && (
                                     <Prefix
                                         value={prefix}
@@ -444,47 +460,48 @@ function NodePresentation({
                                     </dd>
                                 </>
                             )}
-                            <dt>Location</dt>
-                            <dd>{node.location ? <NodeLocation node={node} hint /> : "Unknown"}</dd>
+                            {!observerOnly && (
+                                <>
+                                    <dt>Location</dt>
+                                    <dd>
+                                        {node.location ? (
+                                            <NodeLocation node={node} hint />
+                                        ) : (
+                                            "Unknown"
+                                        )}
+                                    </dd>
+                                </>
+                            )}
                             <dt>Region</dt>
-                            <dd>{node.regionCode ?? "Unknown"}</dd>
+                            <dd>{region ?? "Unknown"}</dd>
                             <dt>Source</dt>
                             <dd>
                                 <NodeSourceLabel source={node.sourceType} />
                             </dd>
                         </dl>
                     </section>
-                    <NodeActivity
-                        details={details}
-                        onSelect={onSelect}
-                        now={now}
-                        layout={layout.activity}
-                    />
+                    {!observerOnly && (
+                        <NodeActivity
+                            details={details}
+                            onSelect={onSelect}
+                            now={now}
+                            layout={layout.activity}
+                        />
+                    )}
                 </div>
-                <NodeReceptions
-                    node={node}
-                    details={details}
-                    full={full}
-                    now={now}
-                    layout={layout.receptions}
-                />
-                {!full && (
-                    <Collapsible className="node-technical">
-                        <CollapsibleTrigger>Technical details</CollapsibleTrigger>
-                        <CollapsiblePanel>
-                            <dl>
-                                <dt>Public key</dt>
-                                <dd>
-                                    <code>{node.publicKey}</code>
-                                </dd>
-                                <dt>Node ID</dt>
-                                <dd>
-                                    <code>{node.id}</code>
-                                </dd>
-                            </dl>
-                        </CollapsiblePanel>
-                    </Collapsible>
-                )}
+                <div className="node-evidence">
+                    <NodeReceptions
+                        node={node}
+                        observerOnly={observerOnly}
+                        details={details}
+                        full={full}
+                        now={now}
+                        layout={layout.receptions}
+                    />
+                    {node.actsAsObserver && (
+                        <NodeObserverInfo details={details} observerOnly={observerOnly} now={now} />
+                    )}
+                </div>
             </div>
         </>
     );

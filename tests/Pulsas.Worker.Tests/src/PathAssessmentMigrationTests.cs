@@ -1,3 +1,4 @@
+using System.Text.Json.Nodes;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Migrations;
@@ -118,9 +119,18 @@ public class PathAssessmentMigrationTests
             """,
             token
         );
-        var before = await RowsAsync(db, token);
+        var expected = JsonNode.Parse(await RowsAsync(db, token))!;
+        foreach (var observer in expected["observers"]!.AsArray())
+        {
+            observer!["LastStatusAt"] = null;
+            observer["OnlineSince"] = null;
+            observer["StatusRegionCode"] = null;
+            observer["ClientVersion"] = null;
+            observer["DeviceUptimeSeconds"] = null;
+        }
         await db.Database.MigrateAsync(token);
-        Assert.Equal(before, await RowsAsync(db, token));
+        var migrated = await RowsAsync(db, token);
+        Assert.True(JsonNode.DeepEquals(expected, JsonNode.Parse(migrated)));
         Assert.False(await db.PacketContents.AnyAsync(c => c.DisplayAlias != null, token));
         Assert.False(await db.MeshPackets.AnyAsync(p => p.TraceProgressLength != null, token));
 
@@ -148,7 +158,7 @@ public class PathAssessmentMigrationTests
             Assert.Equal(Instant.FromUtc(2026, 11, 2, 0, 0), row.Message.SentAt);
         });
         await db.Database.MigrateAsync(token);
-        Assert.Equal(before, await RowsAsync(db, token));
+        Assert.Equal(migrated, await RowsAsync(db, token));
         Assert.Equal(7, await db.ChatMessages.CountAsync(token));
     }
 

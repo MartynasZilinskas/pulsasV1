@@ -45,6 +45,7 @@ if (deliveryEnabled)
     builder.Services.AddScoped<IPathAssessmentManager, PathAssessmentManager>();
     builder.Services.AddSingleton<IReportReceiver, ReportReceiver>();
     builder.Services.AddScoped<IReportIngestionManager, ReportIngestionManager>();
+    builder.Services.AddScoped<IObserverStatusManager, ObserverStatusManager>();
     builder.Services.AddSingleton<ITransportScopeMatcher, TransportScopeMatcher>();
     builder.Services.AddScoped<IReportQueueProcessor, ReportQueueProcessor>();
     builder.Services.AddScoped<IPacketPayloadManager, PacketPayloadManager>();

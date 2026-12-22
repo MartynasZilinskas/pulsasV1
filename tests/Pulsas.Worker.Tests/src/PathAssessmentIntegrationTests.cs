@@ -96,7 +96,8 @@ public partial class PathAssessmentIntegrationTests
                 Options.Create(settings),
                 NullLogger<ReportQueueProcessor>.Instance,
                 new PathAssessmentManager(db, SystemClock.Instance),
-                new PacketPayloadManager(SystemClock.Instance)
+                new PacketPayloadManager(SystemClock.Instance),
+                new ObserverStatusManager(db, SystemClock.Instance)
             );
             Assert.True(
                 await processor.ProcessNextAsync(settings.IngestionQueue, cancellationToken)
@@ -148,7 +149,11 @@ public partial class PathAssessmentIntegrationTests
         Assert.Equal(receptionId, observation.SourceReceptionId);
         Assert.Equal(reception.Packet.Id, observation.SourcePacketId);
         Assert.Null(observation.FirstHopPrefix);
-        Assert.Single(await verified.MeshNodes.ToListAsync(cancellationToken));
+        Assert.Single(
+            await verified
+                .MeshNodes.Where(n => n.AdvertMetadataTimestamp != null)
+                .ToListAsync(cancellationToken)
+        );
 
         await using var queueSource = NpgsqlDataSource.Create(database.ConnectionString);
         Assert.Equal(
@@ -2213,7 +2218,10 @@ public partial class PathAssessmentIntegrationTests
             Assert.False(db.ChangeTracker.HasChanges());
             Assert.Empty(await db.ReceptionPathAssessments.ToArrayAsync(token));
             Assert.Empty(await db.NeighbourObservations.ToArrayAsync(token));
-            Assert.Empty(await db.MeshNodes.ToArrayAsync(token));
+            Assert.Equal(
+                observer.PublicKey.ToArray(),
+                (await db.MeshNodes.SingleAsync(token)).PublicKey
+            );
             var exhausted = attempt == database.Options.MaximumAttempts;
             Assert.Equal(
                 exhausted ? 0L : 1L,
@@ -2481,7 +2489,10 @@ public partial class PathAssessmentIntegrationTests
             0L,
             await CountAsync(source, $"pgmq.q_{database.Options.QuarantineQueue}", token)
         );
-        Assert.Empty(await verified.MeshNodes.ToArrayAsync(token));
+        Assert.Equal(
+            observer.PublicKey.ToArray(),
+            (await verified.MeshNodes.SingleAsync(token)).PublicKey
+        );
         await using var retry = database.CreateDbContext();
         Assert.True(
             await CreateProcessor(database, retry)
@@ -2890,7 +2901,8 @@ public partial class PathAssessmentIntegrationTests
                         new PathAssessmentManager(db, SystemClock.Instance)
                     )
                 : new PathAssessmentManager(db, SystemClock.Instance),
-            payloads ?? new PacketPayloadManager(SystemClock.Instance)
+            payloads ?? new PacketPayloadManager(SystemClock.Instance),
+            new ObserverStatusManager(db, SystemClock.Instance)
         );
 
     private static async Task ReceiveAsync(

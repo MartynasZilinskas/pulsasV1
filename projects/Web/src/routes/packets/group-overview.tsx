@@ -12,13 +12,15 @@ import { Avatar, AvatarFallback } from "@ui-sdk/react/avatar";
 import { Button } from "@ui-sdk/react/button";
 import { SegmentedControl, SegmentedControlItem } from "@ui-sdk/react/segmented-control";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@ui-sdk/react/tooltip";
-import { Fragment, useEffect, useRef } from "react";
+import { Fragment, useEffect, useRef, type Ref } from "react";
 import { NodeReference } from "../../components/nodes/node-reference";
 import { GroupCode, repeatLabel } from "../../components/packets/packet-group-row";
 import { PacketSummaryContent } from "../../components/packets/packet-summary";
 import { receptionAgeLabel, type PacketTableRow } from "../../components/packets/packet-table";
 import { PacketTypeBadge } from "../../components/packets/packet-type-badge";
+import { ReceptionObserver, receptionSignal } from "../../components/packets/reception-observer";
 import { RouteBadge, routeLabel } from "../../components/packets/route-badge";
+import { Callout } from "../../components/ui/callout";
 import { ExplainedBadge } from "../../components/ui/explained-badge";
 import { LucideGlyph } from "../../components/ui/lucide-glyph";
 import { createTimestampFormatter } from "../../components/ui/timestamp-format";
@@ -26,7 +28,7 @@ import { tooltipHoverDelay } from "../../components/ui/tooltip-delay";
 import { routes, sortableInstant } from "../../receptions/packet-data";
 import type { PacketGroup } from "../../receptions/packet-groups";
 import { trafficTimeZone } from "./packet-traffic-receptions";
-import { useGroupEvidence, useGroupReceptions } from "./use-group-evidence";
+import { useGroupEvidence, useGroupReceptions, type usePacketSummary } from "./use-group-evidence";
 import "../../components/packets/reception-facts.css";
 import "./group-overview.css";
 
@@ -76,22 +78,40 @@ export function ParentGroup({
     refreshing,
     retryRefresh,
 }: { group: PacketGroup; onView: () => void; inInspector?: boolean } & RefreshState) {
+    const viewGroup = (
+        <Button
+            className="ks-reception-step packets-view-overview group-parent-link"
+            onClick={onView}
+        >
+            View packet group <LucideGlyph name="arrow-up-right" />
+        </Button>
+    );
     return (
         <section className="reception-packet-section" aria-label="Packet group">
-            {inInspector && <h4>Packet group</h4>}
+            {inInspector && (
+                <div className="reception-packet-section-heading">
+                    <h4>Packet group</h4>
+                    {viewGroup}
+                </div>
+            )}
             <code className="packet-group-alias">{group.displayAlias}</code>
             <p className="reception-packet-note">
                 {group.fullReceptionCount}{" "}
                 {group.fullReceptionCount === 1 ? "reception" : "receptions"} ·{" "}
                 {group.fullPathCount} {group.fullPathCount === 1 ? "path" : "paths"}
-                <GroupRefresh refreshing={refreshing} retry={retryRefresh} label="parent group" />
+                {retryRefresh ? (
+                    <GroupRefresh
+                        refreshing={refreshing}
+                        retry={retryRefresh}
+                        label="parent group"
+                    />
+                ) : (
+                    <span role="status" className="ks-visually-hidden">
+                        {refreshing && "Refreshing parent group…"}
+                    </span>
+                )}
             </p>
-            <Button
-                className="ks-reception-step packets-view-overview group-parent-link"
-                onClick={onView}
-            >
-                View packet group <LucideGlyph name="arrow-up-right" />
-            </Button>
+            {!inInspector && viewGroup}
         </section>
     );
 }
@@ -194,11 +214,16 @@ function Repeat({ count }: { count: number }) {
     ) : null;
 }
 
-function PrefixWarning({ path }: { path: EvidencePath }) {
+function PrefixWarning({ path, callout = false }: { path: EvidencePath; callout?: boolean }) {
     if (path.kind !== "flood" && path.kind !== "direct") return null;
-    return new Set(path.prefixes).size < path.prefixes.length ? (
+    if (new Set(path.prefixes).size === path.prefixes.length) return null;
+    return callout ? (
+        <Callout title="Repeated prefix">
+            The path may loop back to the same node, or different nodes may share this prefix.
+        </Callout>
+    ) : (
         <span className="group-meta">Repeated prefix · possible loop or prefix collision</span>
-    ) : null;
+    );
 }
 
 export function PathLabel({ path, compact = false }: { path: EvidencePath; compact?: boolean }) {
@@ -243,6 +268,33 @@ export function PathLabel({ path, compact = false }: { path: EvidencePath; compa
             </span>
             <PrefixWarning path={path} />
         </>
+    );
+}
+
+function ReceptionMetrics({
+    reception,
+    now,
+}: {
+    reception: ReturnType<typeof useGroupReceptions>["items"][number];
+    now: string;
+}) {
+    const signal = receptionSignal(reception);
+    return (
+        <span className="group-reception-metrics group-meta">
+            <span>
+                <span className={reception.rssi === null ? undefined : "group-metric-label"}>
+                    RSSI
+                </span>{" "}
+                {signal.rssi}
+            </span>
+            <span>
+                <span className={reception.snr === null ? undefined : "group-metric-label"}>
+                    SNR
+                </span>{" "}
+                {signal.snr}
+            </span>
+            <Arrival value={reception.arrivedAt} now={now} />
+        </span>
     );
 }
 
@@ -295,49 +347,29 @@ export function PathReceptions({
                     onClick={() => onReception(rx.id, pathKey)}
                 >
                     {inInspector ? (
-                        <NodeReference
-                            name={rx.observerKey?.slice(0, 6) || rx.observer}
-                            publicKey={rx.observerKey}
-                            role="NONE"
-                            observer
-                            linked
-                            topRight={<span className="group-reception-region">{rx.region}</span>}
-                        />
+                        <>
+                            <span className="ks-visually-hidden">Open reception by </span>
+                            <ReceptionObserver {...rx} />
+                            <ReceptionMetrics reception={rx} now={now} />
+                        </>
                     ) : (
-                        <span className="group-line">
-                            <strong>{rx.observer}</strong>
-                            <span>
-                                {rx.region} <span aria-hidden="true">›</span>
+                        <>
+                            <span className="group-line">
+                                <strong>{rx.observer}</strong>
+                                <span>
+                                    {rx.region} <span aria-hidden="true">›</span>
+                                </span>
                             </span>
-                        </span>
+                            <span className="group-line">
+                                <Arrival value={rx.arrivedAt} />
+                                <code>{rx.code}</code>
+                            </span>
+                            <span className="group-meta">
+                                RSSI {rx.rssi === null ? "unknown" : `${rx.rssi} dBm`} · SNR{" "}
+                                {rx.snr === null ? "unknown" : `${rx.snr} dB`}
+                            </span>
+                        </>
                     )}
-                    {!inInspector && (
-                        <span className="group-line">
-                            <Arrival value={rx.arrivedAt} />
-                            <code>{rx.code}</code>
-                        </span>
-                    )}
-                    <span
-                        className={
-                            inInspector ? "group-reception-metrics group-meta" : "group-meta"
-                        }
-                    >
-                        <span>
-                            <span className={rx.rssi === null ? undefined : "group-metric-label"}>
-                                RSSI
-                            </span>{" "}
-                            {rx.rssi === null ? "unknown" : `${rx.rssi} dBm`}
-                        </span>
-                        {!inInspector && " · "}
-                        <span>
-                            <span className={rx.snr === null ? undefined : "group-metric-label"}>
-                                SNR
-                            </span>{" "}
-                            {rx.snr === null ? "unknown" : `${rx.snr} dB`}
-                        </span>
-                        {inInspector && <Arrival value={rx.arrivedAt} now={now} />}
-                    </span>
-                    {inInspector && rx.id === selected && <strong>Selected</strong>}
                     {rx.matchesWire && <strong>Matching wire packet</strong>}
                     {full && !rx.matchesSelection && (
                         <span className="group-meta">Outside current filters or search</span>
@@ -356,7 +388,43 @@ export function PathReceptions({
     );
 }
 
-const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+export function PacketRouting({
+    row,
+    routeTypes,
+}: {
+    row: PacketTableRow;
+    routeTypes?: PacketGroup["routeTypes"];
+}) {
+    const mixed = routeTypes !== undefined && routeTypes.length > 1;
+    const route = routeTypes
+        ? routeTypes.length
+            ? routes[routeTypes[0]]
+            : "unavailable"
+        : row.route;
+    return (
+        <dl className="packet-facts-grid group-routing">
+            <dt>Transport</dt>
+            <dd className="group-transports">
+                {mixed ? (
+                    <ExplainedBadge
+                        className="group-hint"
+                        explanation={routeTypes
+                            .map((route) => routeLabel(routes[route]))
+                            .join(", ")}
+                    >
+                        Mixed
+                    </ExplainedBadge>
+                ) : (
+                    <RouteBadge route={route} passive={!!routeTypes} responsiveTransport />
+                )}
+            </dd>
+            <dt>{mixed ? "Packet scope" : "Scope"}</dt>
+            <dd>
+                <GroupScope row={row} mixed={mixed} />
+            </dd>
+        </dl>
+    );
+}
 
 function GroupScope({ row, mixed }: { row: PacketTableRow; mixed: boolean }) {
     const scope = row.scope ?? row.unresolvedScopeCode;
@@ -376,14 +444,19 @@ function GroupScope({ row, mixed }: { row: PacketTableRow; mixed: boolean }) {
     );
 }
 
-function GroupSummary({
+const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+
+export function GroupSummary({
     row,
     message,
     channelHash,
     advertNodeId,
     advertPublicKey,
-}: Pick<Evidence, "message" | "channelHash" | "advertNodeId" | "advertPublicKey"> & {
+    advertSignatureWarning,
+    messageRef,
+}: Partial<ReturnType<typeof usePacketSummary>> & {
     row: PacketTableRow;
+    messageRef?: Ref<HTMLSpanElement>;
 }) {
     if (message || (row.packetType === "0x05" && channelHash)) {
         const sender = message?.claimedSenderName?.trim();
@@ -400,7 +473,7 @@ function GroupSummary({
                     <strong>
                         <bdi>{sender || "Unknown sender"}</bdi>
                     </strong>
-                    <span className="group-message-text" dir="auto">
+                    <span className="group-message-text" dir="auto" ref={messageRef}>
                         {message.text}
                     </span>
                 </span>
@@ -454,7 +527,14 @@ function GroupSummary({
                 {identity}
             </Link>
         ) : (
-            <div className="group-summary group-advert">{identity}</div>
+            <div className="group-summary group-advert">
+                {identity}
+                {advertSignatureWarning && (
+                    <span className="packet-group-warning" data-tone="amber">
+                        <span aria-hidden="true">⚠ </span>Signature: {advertSignatureWarning}
+                    </span>
+                )}
+            </div>
         );
     }
     return (
@@ -464,17 +544,17 @@ function GroupSummary({
     );
 }
 
-function ArrivalHint({
+export function ArrivalHint({
     value,
     label,
-    first,
+    first = value,
     now,
     alwaysOffset = false,
 }: {
     value: string | null;
     label: string;
-    first: string | null;
-    now: string;
+    first?: string | null;
+    now?: string;
     alwaysOffset?: boolean;
 }) {
     if (!value) return <>Unknown</>;
@@ -482,9 +562,9 @@ function ArrivalHint({
     if (!Number.isFinite(instant)) return <>Unknown</>;
     const elapsed = first ? elapsedMilliseconds(first, value) : null;
     const offset = elapsed !== null && (alwaysOffset || elapsed > 0);
-    let text = "Unknown";
+    let text = now === undefined ? clock.format(instant) : "Unknown";
     if (offset) text = elapsedTime(elapsed);
-    else if (elapsed === 0 && Number.isFinite(Date.parse(now)))
+    else if (elapsed === 0 && now && Number.isFinite(Date.parse(now)))
         text = receptionAgeLabel(value, now);
     return (
         <Tooltip type="description" delay={tooltipHoverDelay} toggleable>
@@ -580,6 +660,7 @@ export function GroupOverview({
         channelHash,
         advertNodeId,
         advertPublicKey,
+        advertSignatureWarning,
         paths,
         regions,
         selectedPath,
@@ -600,35 +681,7 @@ export function GroupOverview({
                 </h4>
                 <PacketTypeBadge code={row.packetType} passive fullLabel />
             </div>
-            <dl className="packet-facts-grid group-routing">
-                <dt>Transport</dt>
-                <dd className="group-transports">
-                    {summary.routeTypes.length > 1 ? (
-                        <ExplainedBadge
-                            className="group-hint"
-                            explanation={summary.routeTypes
-                                .map((route) => routeLabel(routes[route]))
-                                .join(", ")}
-                        >
-                            Mixed
-                        </ExplainedBadge>
-                    ) : (
-                        <RouteBadge
-                            route={
-                                summary.routeTypes.length
-                                    ? routes[summary.routeTypes[0]]
-                                    : "unavailable"
-                            }
-                            passive
-                            responsiveTransport
-                        />
-                    )}
-                </dd>
-                <dt>{summary.routeTypes.length > 1 ? "Packet scope" : "Scope"}</dt>
-                <dd>
-                    <GroupScope row={row} mixed={summary.routeTypes.length > 1} />
-                </dd>
-            </dl>
+            <PacketRouting row={row} routeTypes={summary.routeTypes} />
             <dl className="group-arrivals" aria-label="Server arrivals">
                 <dt>First heard</dt>
                 <dd>
@@ -658,6 +711,7 @@ export function GroupOverview({
                     channelHash={channelHash}
                     advertNodeId={advertNodeId}
                     advertPublicKey={advertPublicKey}
+                    advertSignatureWarning={advertSignatureWarning}
                 />
             </section>
             {showScope && (
@@ -737,7 +791,7 @@ export function GroupOverview({
                             <AccordionPanel className="group-path-details">
                                 {selectedPath === path.key && (
                                     <>
-                                        <PrefixWarning path={path} />
+                                        <PrefixWarning path={path} callout />
                                         <Repeat count={path.possibleRepeatCount} />
                                         <PathReceptions
                                             id={row.id}

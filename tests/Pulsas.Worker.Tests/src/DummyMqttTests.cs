@@ -1,8 +1,10 @@
 using System.Collections.Concurrent;
 using System.Reflection;
+using System.Text.Json;
 using Funcky;
 using Microsoft.Extensions.Diagnostics.HealthChecks;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using MQTTnet;
 using MQTTnet.Formatter;
@@ -17,6 +19,7 @@ using static Pulsas.Worker.ApiService.Delivery.IReportReceiver;
 
 namespace Pulsas.Worker.Tests;
 
+[Collection(nameof(WorkerPipelineIntegrationTests))]
 public class DummyMqttTests
 {
     [Theory]
@@ -129,6 +132,85 @@ public class DummyMqttTests
     [InlineData("east#", false)]
     public void Generator_uses_generic_topic_safe_regions(string region, bool expected) =>
         Assert.Equal(expected, new TrafficGeneratorOptions { Region = region }.IsValid());
+
+    [WorkerBrokerFact]
+    public async Task Local_generator_sends_online_heartbeats_and_disconnects_to_the_worker()
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var token = deadline.Token;
+        var endpoint = Environment.GetEnvironmentVariable("PULSAS_WORKER_MQTT_ENDPOINT")!;
+        Assert.True(new Uri(endpoint).IsLoopback);
+        var options = new TrafficGeneratorOptions { Endpoint = endpoint, Rounds = 5 };
+        Assert.True(options.IsValid());
+        var received = new CaptureReports();
+        using var consumer = new DummyMqttConsumer(
+            Options.Create(
+                new DummyMqttOptions
+                {
+                    Endpoint = endpoint,
+                    AdditionalRegions = ["KUN", "PLQ", "SQQ"],
+                }
+            ),
+            NullLogger<DummyMqttConsumer>.Instance,
+            received
+        );
+        using var generator = new TrafficGeneratorManager(
+            Options.Create(options),
+            NullLogger<TrafficGeneratorManager>.Instance
+        );
+        await consumer.StartAsync(token);
+        try
+        {
+            using var poll = new PeriodicTimer(TimeSpan.FromMilliseconds(25));
+            while ((await consumer.CheckHealthAsync(new(), token)).Status != HealthStatus.Healthy)
+            {
+                await poll.WaitForNextTickAsync(token);
+            }
+            await generator.StartAsync(token);
+            const int observers = 25;
+            while (
+                generator.Status.PublishedStatusReports < 2 * observers
+                && generator.Status.State == "Running"
+            )
+            {
+                await poll.WaitForNextTickAsync(token);
+            }
+            var stopped = await generator.StopAsync(token);
+            Assert.Equal("Stopped", stopped.State);
+            Assert.Equal(3 * observers, stopped.PublishedStatusReports);
+            while (
+                received.Inputs.Count(input =>
+                    input.Topic.EndsWith("/status", StringComparison.Ordinal)
+                ) < stopped.PublishedStatusReports
+            )
+            {
+                await poll.WaitForNextTickAsync(token);
+            }
+            var statuses = received
+                .Inputs.Where(input => input.Topic.EndsWith("/status", StringComparison.Ordinal))
+                .GroupBy(input => input.Topic)
+                .ToArray();
+            Assert.Equal(observers, statuses.Length);
+            foreach (var reports in statuses)
+            {
+                var states = reports.Select(report =>
+                {
+                    using var json = JsonDocument.Parse(report.OriginalReport.AsMemory());
+                    Assert.Equal(
+                        reports.Key.Split('/')[2],
+                        json.RootElement.GetProperty("origin_id").GetString()
+                    );
+                    return json.RootElement.GetProperty("status").GetString();
+                });
+                Assert.Equal(["online", "online", "offline"], states);
+            }
+        }
+        finally
+        {
+            await generator.StopAsync(CancellationToken.None);
+            await consumer.StopAsync(CancellationToken.None);
+        }
+    }
 
     [WorkerBrokerFact]
     public async Task Subscribes_receives_both_topics_and_disconnects_on_shutdown()

@@ -1,5 +1,6 @@
 using System.Runtime.CompilerServices;
 using HotChocolate.CostAnalysis.Types;
+using NodaTime;
 using Pulsas.PacketProcessing.Contracts.Chat;
 using Pulsas.PacketProcessing.Contracts.Paths;
 
@@ -104,4 +105,31 @@ public class LiveSubscription
         [Service] MeshNodeByIdDataLoader nodes,
         CancellationToken cancellationToken
     ) => nodes.LoadAsync(id, cancellationToken);
+
+    [GraphQLIgnore]
+    public async IAsyncEnumerable<MeshObserverChanged> SubscribeToObserversAsync(
+        [Service] ILiveSubscriptionSource source,
+        [Service] IReceptionLiveReadManager reads,
+        [Service] IClock clock,
+        [EnumeratorCancellation] CancellationToken cancellationToken
+    )
+    {
+        await foreach (var id in source.ReadChangedObserversAsync(cancellationToken))
+        {
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            timeout.CancelAfter(TimeSpan.FromSeconds(3));
+            // One observer row read per committed change; packet history is never part of the event.
+            var row = await reads.ReadObserverAsync(id, timeout.Token);
+            if (row is not null)
+            {
+                yield return new MeshObserverChanged(row, clock.GetCurrentInstant());
+            }
+        }
+    }
+
+    [Subscribe(With = nameof(SubscribeToObserversAsync))]
+    [Cost(10)]
+    public Task<MeshObserverChanged?> MeshObserverChangedAsync(
+        [EventMessage] MeshObserverChanged changed
+    ) => Task.FromResult<MeshObserverChanged?>(changed);
 }

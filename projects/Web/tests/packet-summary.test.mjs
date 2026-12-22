@@ -239,7 +239,7 @@ test("selected summary fields reach the real history and live row mappers", asyn
     );
 });
 
-test("group history and live batches carry complete Packets summaries without fetching evidence", async () => {
+test("groups and individual receptions carry the same packet summary destinations", async () => {
     const summary = {
         firstArrivedAt: "2026-11-18T12:00:00Z",
         lastArrivedAt: "2026-11-18T12:00:00Z",
@@ -272,6 +272,29 @@ test("group history and live batches carry complete Packets summaries without fe
             text: "Ada: Hello",
         },
     };
+    for (const payload of [advert, chat]) {
+        const result = await execute({
+            schema,
+            document: PacketReceptionOverviewDocument,
+            variableValues: { id: "rx" },
+            rootValue: {
+                meshPacketReceptionById: {
+                    ...reception("rx", {
+                        ...packet(payload),
+                        id: "p",
+                        pathPrefixWidth: "ONE_BYTE",
+                    }),
+                    __typename: "MeshPacketReception",
+                    observer: null,
+                },
+            },
+        });
+        assert.equal(result.errors, undefined);
+        assert.deepEqual(
+            structuredClone(result.data.meshPacketReceptionById.packet.payload),
+            payload,
+        );
+    }
     const groups = [advert, chat].map((payload, i) => ({
         __typename: "MeshPacketGroup",
         id: `group-${i}`,

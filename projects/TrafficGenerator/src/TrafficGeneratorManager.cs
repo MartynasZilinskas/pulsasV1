@@ -142,6 +142,10 @@ public class TrafficGeneratorManager(
     private async Task PublishAsync(CancellationToken stopToken)
     {
         var config = options.Value;
+        var statusPrefix =
+            config.SimulatedStatus || (config.Scenario != "Kaunas" && !config.LocalBroker)
+                ? "pulsas/simulation"
+                : "meshcore";
         using var limit = CancellationTokenSource.CreateLinkedTokenSource(stopToken);
         if (config.Bounded)
         {
@@ -313,10 +317,7 @@ public class TrafficGeneratorManager(
         )
         {
             using var timeout = OperationTimeout(token);
-            var prefix =
-                kind == "status" && (config.SimulatedStatus || config.Scenario != "Kaunas")
-                    ? "pulsas/simulation"
-                    : "meshcore";
+            var prefix = kind == "status" ? statusPrefix : "meshcore";
             var result = await client.PublishAsync(
                 new MqttApplicationMessageBuilder()
                     .WithTopic(

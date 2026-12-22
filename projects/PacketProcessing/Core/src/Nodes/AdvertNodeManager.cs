@@ -111,15 +111,27 @@ public class AdvertNodeManager(TrackingDbContext database, IClock clock) : IAdve
     )
     {
         var now = clock.GetCurrentInstant();
-        var existingId = await database
+        var existing = await database
             .MeshNodes.Where(node => node.PublicKey == key)
-            .Select(node => (Guid?)node.Id)
+            .Select(node => new
+            {
+                node.Id,
+                HasAcceptedAdvert = node.AdvertMetadataTimestamp != null,
+            })
             .SingleOrDefaultAsync(cancellationToken);
-        if (existingId is { } id)
+        if (existing is not null)
         {
             return await metadata.Match(
                 none: () => Task.FromResult(Option<Guid>.None),
-                some: value => UpdateMetadataAsync(id, value, timestamp, now, cancellationToken)
+                some: value =>
+                    UpdateMetadataAsync(
+                        existing.Id,
+                        existing.HasAcceptedAdvert,
+                        value,
+                        timestamp,
+                        now,
+                        cancellationToken
+                    )
             );
         }
 
@@ -159,10 +171,7 @@ public class AdvertNodeManager(TrackingDbContext database, IClock clock) : IAdve
             await database.SaveChangesAsync(cancellationToken);
             return Option.Some(node.Id);
         }
-        catch (DbUpdateException exception)
-            when (PostgresWriteErrors.PublicUniqueViolation(exception)
-                    is ("node_information", "IX_node_information_PublicKey")
-            )
+        catch (DbUpdateException exception) when (PostgresWriteErrors.NodeKeyConflict(exception))
         {
             return Either<ProcessAdvertError, Option<Guid>>.Left(
                 ProcessAdvertError.ConcurrentNodeCreation
@@ -217,6 +226,7 @@ public class AdvertNodeManager(TrackingDbContext database, IClock clock) : IAdve
 
     private async Task<Option<Guid>> UpdateMetadataAsync(
         Guid id,
+        bool hadAcceptedAdvert,
         Metadata metadata,
         long timestamp,
         Instant now,
@@ -247,21 +257,30 @@ public class AdvertNodeManager(TrackingDbContext database, IClock clock) : IAdve
             var packetId = metadata.Packet?.Id;
             var width = metadata.Packet?.Width;
             // A new packet with the same width changes provenance, not the registry display.
-            var visibleChange = await identity
-                .Select(node =>
-                    (metadata.Name != null && node.Name != metadata.Name)
-                    || node.Role != metadata.Role
-                    || (metadata.UpdatesLocation && node.Location != location)
-                    || (
-                        node.LatestAdvertPacket == null
-                            ? (short?)null
-                            : node.LatestAdvertPacket.PathPrefixWidth
-                    ) != width
-                )
-                .SingleAsync(cancellationToken);
+            var visibleChange =
+                !hadAcceptedAdvert
+                || await identity
+                    .Select(node =>
+                        (metadata.Name != null && node.Name != metadata.Name)
+                        || node.Role != metadata.Role
+                        || (metadata.UpdatesLocation && node.Location != location)
+                        || (
+                            node.LatestAdvertPacket == null
+                                ? (short?)null
+                                : node.LatestAdvertPacket.PathPrefixWidth
+                        ) != width
+                    )
+                    .SingleAsync(cancellationToken);
             await identity.ExecuteUpdateAsync(
                 setters =>
                     setters
+                        .SetProperty(
+                            node => node.SourceType,
+                            node =>
+                                node.SourceType == MeshNodeSourceType.MqttBroker
+                                    ? MeshNodeSourceType.ObservedAdvert
+                                    : node.SourceType
+                        )
                         .SetProperty(node => node.LatestAdvertPacketId, packetId)
                         .SetProperty(node => node.Name, node => metadata.Name ?? node.Name)
                         .SetProperty(node => node.Role, metadata.Role)

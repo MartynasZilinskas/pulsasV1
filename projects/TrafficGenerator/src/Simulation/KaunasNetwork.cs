@@ -8,13 +8,6 @@ internal static class KaunasNetwork
     // The positions of the additional nodes and their links are synthetic, not a radio survey.
     public static NetworkInventory Create(TrafficGeneratorOptions options)
     {
-        var observer = new ObserverConfiguration(
-            options.Endpoint,
-            options.Region,
-            "LT",
-            "synthetic",
-            "pulsas-generator-2"
-        );
         var nodes = ImmutableArray.CreateBuilder<NetworkNode>();
         const int count = 14;
         var pinned = KaunasFixture.Repeaters;
@@ -59,7 +52,9 @@ internal static class KaunasNetwork
                     claims?.LatitudeMicrodegrees ?? 54_925_000 + i * 800,
                     claims?.LongitudeMicrodegrees ?? 23_880_000 + i * 1700,
                     neighbours.ToImmutable(),
-                    i == 0 ? observer : null
+                    i == 0
+                        ? ObserverConfiguration.Sample(options.Endpoint, options.Region, 0)
+                        : null
                 )
             );
         }
@@ -73,7 +68,7 @@ internal static class KaunasNetwork
                     id,
                     i == 4 ? NodeRole.Client : NodeRole.RoomServer,
                     Neighbours: [new(Id(receivers[i]), 150)],
-                    Observer: observer
+                    Observer: ObserverConfiguration.Sample(options.Endpoint, options.Region, i + 1)
                 )
             );
         }

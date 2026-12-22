@@ -11,5 +11,10 @@ public class StoredObserver
     public string? Name { get; set; }
     public string? FirmwareVersion { get; set; }
     public string? HardwareModel { get; set; }
+    public string? ClientVersion { get; set; }
     public Instant? LastOnlineAt { get; set; }
+    public Instant? LastStatusAt { get; set; }
+    public Instant? OnlineSince { get; set; }
+    public long? DeviceUptimeSeconds { get; set; }
+    public string? StatusRegionCode { get; set; }
 }

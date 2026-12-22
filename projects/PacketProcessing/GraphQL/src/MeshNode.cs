@@ -1,3 +1,4 @@
+using HotChocolate.CostAnalysis.Types;
 using static Pulsas.PacketProcessing.Contracts.Nodes.INodeRegistryReadManager;
 
 namespace Pulsas.PacketProcessing.GraphQL;
@@ -14,6 +15,26 @@ public class MeshNode(RegistryNode row)
     public PathPrefixWidth? AdvertPathPrefixWidth => (PathPrefixWidth?)row.AdvertPathPrefixWidth;
 
     public string? Name => row.Name;
+
+    [GraphQLDescription(
+        "Whether an observer has this node's full public key, regardless of connectivity."
+    )]
+    public bool ActsAsObserver => row.ActsAsObserver;
+
+    [GraphQLDescription(
+        "Whether metadata from a signature-verified advert has been accepted for this node."
+    )]
+    public bool HasAcceptedAdvert => row.HasAcceptedAdvert;
+
+    [Cost(10)]
+    public Task<Observer?> GetObserverAsync(
+        ObserverByPublicKeyDataLoader observers,
+        CancellationToken cancellationToken
+    ) =>
+        ActsAsObserver
+            ? observers.LoadAsync(PublicKey, cancellationToken)
+            : Task.FromResult<Observer?>(null);
+
     public LegacyNodeRole? Role => (LegacyNodeRole?)row.Role;
     public string SourceType => row.SourceType;
     public NodeLocation? Location => row.Location;

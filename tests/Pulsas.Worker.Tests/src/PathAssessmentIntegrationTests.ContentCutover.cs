@@ -192,7 +192,10 @@ public partial class PathAssessmentIntegrationTests
                 await verified.ReceptionPathAssessments.CountAsync(token)
             );
             Assert.Empty(await verified.NeighbourObservations.ToArrayAsync(token));
-            Assert.Empty(await verified.MeshNodes.ToArrayAsync(token));
+            Assert.Equal(
+                observer.PublicKey.ToArray(),
+                (await verified.MeshNodes.SingleAsync(token)).PublicKey
+            );
         }
         Assert.Equal(1L, await CountAsync(source, $"pgmq.{archive}", token));
         Assert.Equal(0L, await CountAsync(source, $"pgmq.q_{queueName}", token));
@@ -622,7 +625,13 @@ public partial class PathAssessmentIntegrationTests
         var id = await ReceiveAndProcessAsync(database, observer, raw, at, token);
 
         await using var verified = database.CreateDbContext();
-        Assert.Equal(hasNode, await verified.MeshNodes.AnyAsync(token));
+        Assert.Equal(
+            hasNode,
+            await verified.MeshNodes.AnyAsync(
+                n => n.PublicKey == advertiser.PublicKey.ToArray(),
+                token
+            )
+        );
         Assert.Equal(hasNode, await verified.NeighbourObservations.AnyAsync(token));
         var rejected = kind is "invalid" or "malformed";
         await using var source = NpgsqlDataSource.Create(database.ConnectionString);
@@ -640,7 +649,12 @@ public partial class PathAssessmentIntegrationTests
         }
         if (kind == "nul-name")
         {
-            Assert.Null(await verified.MeshNodes.Select(node => node.Name).SingleAsync(token));
+            var rejectedMetadata = await verified.MeshNodes.SingleAsync(
+                n => n.PublicKey == advertiser.PublicKey.ToArray(),
+                token
+            );
+            Assert.Null(rejectedMetadata.Name);
+            Assert.Null(rejectedMetadata.AdvertMetadataTimestamp);
         }
 
         await using var gateway = BuildTrafficGateway(database, new TrafficReadInterceptor());

@@ -76,7 +76,8 @@ public class NetworkScenario : IDisposable
                 o.Name,
                 o.Configuration.Region,
                 o.Configuration.Model,
-                o.Configuration.FirmwareVersion
+                o.Configuration.FirmwareVersion,
+                o.Configuration.ClientVersion
             )),
         ];
 
@@ -92,13 +93,6 @@ public class NetworkScenario : IDisposable
 
     private static NetworkInventory Repeater(TrafficGeneratorOptions config)
     {
-        var observer = new ObserverConfiguration(
-            config.Endpoint,
-            config.Region,
-            "LT",
-            "synthetic",
-            "pulsas-generator-2"
-        );
         return new([
             new(
                 "relay",
@@ -106,7 +100,7 @@ public class NetworkScenario : IDisposable
                 "Relay",
                 NodeRole.Repeater,
                 Neighbours: [new("listener", 50)],
-                Observer: observer,
+                Observer: ObserverConfiguration.Sample(config.Endpoint, config.Region, 0),
                 Reporting: config.Scenario != "Outages"
             ),
             new(
@@ -116,19 +110,19 @@ public class NetworkScenario : IDisposable
                 NodeRole.Repeater,
                 Neighbours: [new("relay", 25)]
             ),
-            new("listener", Seed("listener"), "Listener", NodeRole.Client, Observer: observer),
+            new(
+                "listener",
+                Seed("listener"),
+                "Listener",
+                NodeRole.Client,
+                Observer: ObserverConfiguration.Sample(config.Endpoint, config.Region, 1)
+            ),
         ]);
     }
 
     private static NetworkInventory Peers(TrafficGeneratorOptions config)
     {
-        var observer = new ObserverConfiguration(
-            config.Endpoint,
-            config.Region,
-            "LT",
-            "synthetic",
-            "pulsas-generator-2"
-        );
+        var station = 0;
         NetworkNode Peer(string id, NodeRole role, string first, string second) =>
             new(
                 id,
@@ -136,7 +130,7 @@ public class NetworkScenario : IDisposable
                 id,
                 role,
                 Neighbours: [new(first, 50), new(second, 130)],
-                Observer: observer
+                Observer: ObserverConfiguration.Sample(config.Endpoint, config.Region, station++)
             );
         return new([
             Peer("sender", NodeRole.Client, "relay", "backup"),
@@ -153,15 +147,13 @@ public class NetworkScenario : IDisposable
     {
         var clock = time.GetTimestamp();
         var online = network.Observers.Select(o => network.Node(o.Id).Reporting).ToArray();
+        var sendHeartbeats = options.SimulatedStatus || options.LocalBroker;
         var heartbeat = TimeSpan.FromSeconds(15);
         foreach (var report in Schedule(options.StartAt ?? time.GetUtcNow(), cancellationToken))
         {
             var due = report.Delay / options.Speed;
             // Throttled publication can lag far behind the simulated schedule.
-            while (
-                options.SimulatedStatus
-                && (heartbeat < due || heartbeat <= time.GetElapsedTime(clock))
-            )
+            while (sendHeartbeats && (heartbeat < due || heartbeat <= time.GetElapsedTime(clock)))
             {
                 var until = heartbeat - time.GetElapsedTime(clock);
                 if (until > TimeSpan.Zero)

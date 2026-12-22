@@ -146,17 +146,14 @@
 .nodes-overview-body :is(code, .nodes-location) {
     font-family: var(--ks-mono);
 }
-.node-facts code,
-.node-technical code {
+.node-facts code {
     user-select: all;
 }
-.nodes-overview-body section,
-.node-technical {
+.nodes-overview-body section {
     padding-block: 0.5rem;
 }
 .node-summary section + section,
-.node-receptions,
-.node-technical {
+.node-evidence section {
     border-block-start: 1px solid var(--ks-rule);
 }
 .node-section-title,
@@ -244,17 +241,17 @@
     text-decoration: underline dotted;
     text-underline-offset: 0.18em;
 }
-.node-activity .node-time,
-.node-activity time {
+:is(.node-activity, .node-observer-info) .node-time,
+:is(.node-activity, .node-observer-info) time {
     inline-size: 100%;
 }
-.node-activity time {
+:is(.node-activity, .node-observer-info) time {
     display: flex;
     flex-wrap: wrap;
     justify-content: space-between;
     column-gap: 0.5rem;
 }
-.node-activity time span:first-child {
+:is(.node-activity, .node-observer-info) time span:first-child {
     color: var(--ks-ink);
     font-weight: 575;
 }
@@ -326,43 +323,7 @@
 .node-load-more:focus-visible {
     background: var(--ks-accent-wash);
 }
-.node-technical button {
-    display: flex;
-    align-items: center;
-    justify-content: flex-start;
-    text-align: start;
-    gap: 0.375rem;
-    inline-size: 100%;
-    min-block-size: 1.75rem;
-    background: transparent;
-    padding: 0;
-    border: 0;
-    color: var(--ks-ink);
-    font: inherit;
-    font-weight: 625;
-    cursor: pointer;
-}
-.node-technical button::before {
-    content: "";
-    inline-size: 0.375rem;
-    block-size: 0.375rem;
-    border-block-start: 1.5px solid;
-    border-inline-end: 1.5px solid;
-    rotate: 45deg;
-}
-.node-technical button[aria-expanded="true"]::before {
-    rotate: 135deg;
-}
-.node-technical dt {
-    margin-block: 0.5rem 0.125rem;
-}
-.node-technical code {
-    display: block;
-    word-break: break-all;
-}
-.node-technical button:focus-visible,
-.nodes-overview
-    :is(.node-action:enabled, .node-icon, .node-full-link, .node-technical button):hover {
+.nodes-overview :is(.node-action:enabled, .node-icon, .node-full-link):hover {
     background: var(--ks-accent-wash);
 }
 @container node (width < 18rem) {
@@ -375,10 +336,10 @@
     .node-identity-line h3 {
         flex-basis: 100%;
     }
-    .node-identity .node-facts {
+    :is(.node-identity, .node-observer-info) .node-facts {
         display: block;
     }
-    .node-identity dt:not(:first-child) {
+    :is(.node-identity, .node-observer-info) dt:not(:first-child) {
         margin-block-start: 0.25rem;
     }
 }
@@ -416,9 +377,11 @@
         align-items: start;
         padding-block-start: 0.5rem;
     }
-    .node-full .node-receptions {
+    .node-full .node-evidence {
         padding-inline-start: 1.25rem;
         border-inline-start: 1px solid var(--ks-rule);
+    }
+    .node-full .node-receptions {
         border-block-start: 0;
     }
 }
@@ -426,8 +389,7 @@
     .node-receptions > .node-receptions-end {
         min-block-size: 2.75rem;
     }
-    .nodes-overview
-        :is(.node-action, .node-icon, .node-full-link, .node-back, .node-technical button) {
+    .nodes-overview :is(.node-action, .node-icon, .node-full-link, .node-back) {
         min-block-size: 2.75rem;
     }
     .nodes-overview :is(.node-icon, .node-full-link) {

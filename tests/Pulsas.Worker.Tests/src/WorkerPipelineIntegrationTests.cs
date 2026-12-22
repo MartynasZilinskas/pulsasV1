@@ -26,6 +26,8 @@ using Xunit;
 
 namespace Pulsas.Worker.Tests;
 
+// Broker tests must not publish to the same regional topics concurrently.
+[Collection(nameof(WorkerPipelineIntegrationTests))]
 public partial class WorkerPipelineIntegrationTests
 {
     [PipelineTheory]
@@ -726,6 +728,38 @@ public partial class WorkerPipelineIntegrationTests
                 await Publish(raw, at.AddTicks(2), null, false);
                 await WaitForQueuesAsync(12, 5);
             }
+            else
+            {
+                foreach (var state in new[] { "online", "offline" })
+                {
+                    await publisher.PublishAsync(
+                        new MqttApplicationMessageBuilder()
+                            .WithTopic($"meshcore/{region}/{observer}/status")
+                            .WithPayload(
+                                ObserverReports.Status(
+                                    new(observer, "Status test"),
+                                    state,
+                                    DateTimeOffset.UtcNow
+                                )
+                            )
+                            .WithQualityOfServiceLevel(MqttQualityOfServiceLevel.AtLeastOnce)
+                            .Build(),
+                        token
+                    );
+                    var online = state == "online";
+                    await WaitForQueuesAsync(online ? 7 : 8, 4);
+                    var presence = await database.Observers.AsNoTracking().SingleAsync(token);
+                    Assert.Equal("Status test", presence.Name);
+                    Assert.Equal("RAK4631", presence.HardwareModel);
+                    Assert.Equal("v1.17.0", presence.FirmwareVersion);
+                    Assert.Equal("meshcore-dev/meshcore-ha:3.0.7", presence.ClientVersion);
+                    Assert.True(presence.DeviceUptimeSeconds > 0);
+                    Assert.Equal(region, presence.StatusRegionCode);
+                    Assert.NotNull(presence.LastOnlineAt);
+                    Assert.Equal(online, presence.OnlineSince != null);
+                    Assert.Equal(online, presence.LastStatusAt == presence.LastOnlineAt);
+                }
+            }
             await publisher.DisconnectAsync(new MqttClientDisconnectOptions(), token);
 
             async Task WaitForQueuesAsync(long ingestion, long? content, long quarantine = 0)
@@ -814,7 +848,10 @@ public partial class WorkerPipelineIntegrationTests
                 Assert.NotNull(row.ReceptionIdentity);
                 Assert.Null(row.HeardAt);
             });
-            var node = await database.MeshNodes.SingleAsync(token);
+            var node = await database.MeshNodes.SingleAsync(
+                n => n.AdvertMetadataTimestamp != null,
+                token
+            );
             Assert.Equal(sender.PublicKey.ToArray(), node.PublicKey);
             Assert.Equal("synthetic-1", node.Name);
             var messages = await database.ChatMessages.ToArrayAsync(token);

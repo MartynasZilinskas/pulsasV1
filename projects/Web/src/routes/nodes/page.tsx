@@ -1,26 +1,32 @@
-import { Button } from "@ui-sdk/react/button";
+"use client";
+
 import { Drawer, DrawerBackdrop, DrawerContent } from "@ui-sdk/react/drawer";
 import { Input } from "@ui-sdk/react/input";
+import { SegmentedControl, SegmentedControlItem } from "@ui-sdk/react/segmented-control";
 import {
-    Select,
-    SelectContent,
-    SelectItem,
-    SelectItemIndicator,
-    SelectLabel,
-    SelectTrigger,
-    SelectValue,
-} from "@ui-sdk/react/select";
-import { useLayoutEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent } from "react";
+    useLayoutEffect,
+    useRef,
+    useState,
+    useSyncExternalStore,
+    type KeyboardEvent,
+    type MouseEvent,
+} from "react";
 import { useStore } from "zustand";
-import { NodeRoleIcon, nodeRoles, type NodeRole } from "../../components/nodes/node-role";
+import { nodeRoles, type NodeRole } from "../../components/nodes/node-role";
+import { NodeRoleBadge } from "../../components/nodes/node-role-badge";
 import { PublicKey } from "../../components/public-key";
 import { Panel } from "../../components/ui/panel";
 import { nodeRegistryStore } from "../../nodes/node-registry";
 import { reconnectNodeRegistry } from "../../nodes/node-registry-sync";
+import { useNodeObservers } from "../../nodes/use-node-observers";
 import { PacketSplitLayout } from "../packets/packet-split-layout";
+import "../packets/packet-traffic-workspace.css";
+import { ListFilter, RegionSelect, type RegionFilter } from "./list-filter";
+import { ListColumns, ListMessage } from "./list-parts";
 import { listNodes, nodeName, nodePrefix, nodeRole, type NodeSort } from "./node-list";
 import { NodeLocation, NodeOverview, Prefix } from "./node-overview";
 import { searchNodes } from "./node-search";
+import { ObserverTable, observerColumns, searchObservers } from "./observer-table";
 import "./page.css";
 
 const inlineQuery = "(min-width: 64rem)";
@@ -39,12 +45,7 @@ const columns = [
     ["location", "Location"],
 ] as const;
 
-const sortIcons = {
-    none: "m4.5 6 3.5-3.5L11.5 6m-7 4 3.5 3.5 3.5-3.5",
-    ascending: "M8 13.5v-11m-4.5 4.5L8 2.5 12.5 7",
-    descending: "M8 2.5v11M3.5 9 8 13.5 12.5 9",
-};
-
+type NodeView = "all" | "observers";
 type RoleFilter = NodeRole | "all";
 const types = [
     { value: "all" as const, label: "All" },
@@ -57,12 +58,21 @@ const types = [
 export default function NodesPage({
     selectedId,
     onSelect,
+    view,
+    onViewChange,
+    observerId,
 }: {
     selectedId: string | null;
     onSelect: (id: string | null, replace?: boolean) => void;
+    view: NodeView;
+    onViewChange: (view: NodeView) => void;
+    observerId: string | null;
 }) {
     const [query, setQuery] = useState("");
+    const [observerQuery, setObserverQuery] = useState("");
     const [role, setRole] = useState<RoleFilter>("all");
+    const [nodeRegion, setNodeRegion] = useState<RegionFilter>();
+    const [observerRegion, setObserverRegion] = useState<RegionFilter>();
     const [sort, setSort] = useState<NodeSort>({ column: "name", direction: "ascending" });
     const inline = useSyncExternalStore(
         subscribeToLayout,
@@ -73,21 +83,42 @@ export default function NodesPage({
     const inspector = useRef<HTMLElement>(null);
     const { nodesById, loadStatus, syncStatus, minimumAdvertPrefixBytes } =
         useStore(nodeRegistryStore);
-    const matches = listNodes(nodesById, query, role, sort);
+    const { observers, now, isPending, isError, refetch } = useNodeObservers(view);
+    const all = view === "all";
+    const region = all ? nodeRegion : observerRegion;
+    const regions = new Set<string | null>();
+    if (all) {
+        for (const node of nodesById.values()) {
+            if (node.hasAcceptedAdvert) regions.add(node.regionCode);
+        }
+    } else {
+        for (const observer of observers) regions.add(observer.regionCode);
+    }
+    const inRegion = ({ regionCode }: { regionCode: string | null }) =>
+        region === undefined || regionCode === region;
+    const matches = all ? listNodes(nodesById, query, role, sort).filter(inRegion) : [];
+    const observerMatches = all ? [] : searchObservers(observers, observerQuery).filter(inRegion);
+    const count = all ? matches.length : observerMatches.length;
     const selected = selectedId ? nodesById.get(selectedId) : undefined;
+    const currentId = all
+        ? selected?.id
+        : observerMatches.find(({ id, nodeId }) =>
+              selectedId ? nodeId === selectedId : id === observerId,
+          )?.id;
 
     useLayoutEffect(() => {
         if (scroller.current) scroller.current.scrollTop = 0;
-    }, [query, role, sort]);
+    }, [query, role, sort, observerQuery, region]);
 
     useLayoutEffect(() => {
         const viewport = scroller.current;
-        if (!selectedId || !viewport) return;
+        if (!currentId || !viewport) return;
         const row = viewport.querySelector<HTMLTableRowElement>("tr[aria-current]");
-        if (row === opener.current) return;
+        if (!row || row === opener.current) return;
         opener.current = row;
-        if (row) revealRow(row);
-    }, [selectedId, selected?.id]);
+        if (selectedId) revealRow(row);
+        else row.scrollIntoView({ block: "center", inline: "nearest" });
+    }, [currentId, selectedId, view]);
 
     function revealRow(row: HTMLTableRowElement) {
         const viewport = scroller.current;
@@ -115,6 +146,26 @@ export default function NodesPage({
         onSelect(id);
     }
 
+    function onRowClick(event: MouseEvent<HTMLTableRowElement>) {
+        const row = event.currentTarget;
+        const id = row.dataset.nodeId;
+        if (
+            !id ||
+            event.defaultPrevented ||
+            (event.target as Element).closest(
+                'button:not(.node-row-action), a, [data-slot="tooltip-content"]',
+            ) ||
+            event.metaKey ||
+            event.ctrlKey ||
+            event.shiftKey ||
+            event.altKey
+        )
+            return;
+        const selection = window.getSelection();
+        if (selection && !selection.isCollapsed && selection.containsNode(row, true)) return;
+        selectRow(row, id);
+    }
+
     function onRowKeyDown(event: KeyboardEvent<HTMLTableRowElement>) {
         const row = event.currentTarget;
         if (
@@ -131,10 +182,11 @@ export default function NodesPage({
             event.preventDefault();
             const next =
                 event.key === "ArrowUp" ? row.previousElementSibling : row.nextElementSibling;
-            if (!(next instanceof HTMLTableRowElement) || !next.dataset.nodeId) return;
+            if (!(next instanceof HTMLTableRowElement) || !next.classList.contains("ks-data-row"))
+                return;
             next.focus({ preventScroll: true });
             revealRow(next);
-            if (inline && selectedId) {
+            if (inline && selectedId && next.dataset.nodeId) {
                 opener.current = next;
                 onSelect(next.dataset.nodeId, true);
             }
@@ -147,27 +199,112 @@ export default function NodesPage({
         }
     }
 
+    function rowProps(nodeId: string | null, rowId = nodeId) {
+        const expanded = inline && nodeId !== null && nodeId === selectedId;
+        const browse = `Use Up and Down to browse ${all ? "nodes" : "observers"}.`;
+        return {
+            className: "ks-data-row",
+            "data-node-id": nodeId ?? undefined,
+            tabIndex: nodeId ? 0 : -1,
+            "aria-current": rowId === currentId || undefined,
+            "aria-controls": expanded ? "node-overview" : undefined,
+            "aria-haspopup": nodeId && !inline ? "dialog" : undefined,
+            "aria-description": !nodeId
+                ? `${loadStatus === "loading" ? "Loading node details." : "Node details unavailable."} ${browse}`
+                : expanded
+                  ? `${browse} Press Right to focus node details.`
+                  : `${browse} Press Enter or Space to view node details.`,
+            onKeyDown: onRowKeyDown,
+            onClick: onRowClick,
+        } as const;
+    }
+
     function selectNeighbor(id: string) {
-        const neighbor = nodesById.get(id);
-        if (role !== "all" && (!neighbor || nodeRole(neighbor) !== role)) setRole("all");
-        if (query && (!neighbor || !searchNodes(new Map([[id, neighbor]]), query).length))
-            setQuery("");
+        if (all) {
+            const neighbor = nodesById.get(id);
+            if (role !== "all" && (!neighbor || nodeRole(neighbor) !== role)) setRole("all");
+            if (neighbor && !inRegion(neighbor)) setNodeRegion(undefined);
+            if (query && (!neighbor || !searchNodes(new Map([[id, neighbor]]), query).length))
+                setQuery("");
+        } else {
+            const neighbor = observers.find(({ nodeId }) => nodeId === id);
+            if (neighbor && !inRegion(neighbor)) setObserverRegion(undefined);
+            if (neighbor && observerQuery && !searchObservers([neighbor], observerQuery).length)
+                setObserverQuery("");
+        }
         inspector.current?.focus({ preventScroll: true });
         onSelect(id);
     }
 
     const loadFailed = loadStatus === "error" || loadStatus === "interrupted";
     let status = "";
-    if (loadStatus === "idle") status = "Node registry not connected.";
+    if (!all) {
+        if (isPending) status = "Loading observers…";
+        else if (!observerMatches.length && !isError)
+            status = observers.length ? "No matching observers." : "No observers recorded.";
+        else if (observerId && !isError && !observers.some(({ id }) => id === observerId))
+            status = "The linked observer wasn’t found.";
+    } else if (loadStatus === "idle") status = "Node registry not connected.";
     else if (loadStatus === "loading") status = "Loading nodes…";
     else if (loadFailed) status = "Couldn’t load the full node list.";
     else if (syncStatus === "stale") status = "Live updates stopped. Nodes may be out of date.";
     else if (!matches.length)
-        status = nodesById.size ? "No matching nodes." : "No nodes in the registry.";
+        status = regions.size ? "No matching nodes." : "No nodes with accepted adverts.";
+
+    let registryNotice = "";
+    if (observerMatches.some(({ nodeId }) => !nodeId)) {
+        if (loadStatus === "loading") registryNotice = "Loading node details for observers…";
+        else if (loadStatus === "idle") registryNotice = "Node registry not connected.";
+        else if (loadFailed) registryNotice = "Couldn’t load the full node registry.";
+        else if (syncStatus === "stale") registryNotice = "Node registry updates stopped.";
+        else registryNotice = "Some observer details aren’t available yet. Reload the registry.";
+    }
+
+    const columnCount = all ? columns.length : observerColumns.length;
+    const messages = (
+        <>
+            {status && (
+                <ListMessage
+                    columnCount={columnCount}
+                    retry={all && loadFailed ? reconnectNodeRegistry : undefined}
+                >
+                    {status}
+                </ListMessage>
+            )}
+            {!all && isError && (
+                <ListMessage columnCount={columnCount} retry={refetch}>
+                    Couldn’t load observers. Results may be incomplete or out of date.
+                </ListMessage>
+            )}
+            {registryNotice && (
+                <ListMessage
+                    columnCount={columnCount}
+                    retry={
+                        loadStatus === "loading" || loadStatus === "idle"
+                            ? undefined
+                            : reconnectNodeRegistry
+                    }
+                >
+                    {registryNotice}
+                </ListMessage>
+            )}
+        </>
+    );
 
     const list = (
         <div className="nodes-list">
             <search className="nodes-toolbar">
+                <SegmentedControl
+                    className="packets-segments"
+                    aria-label="Node view"
+                    value={view}
+                    onValueChange={(next) => {
+                        if (next === "all" || next === "observers") onViewChange(next);
+                    }}
+                >
+                    <SegmentedControlItem value="all">All</SegmentedControlItem>
+                    <SegmentedControlItem value="observers">Observers</SegmentedControlItem>
+                </SegmentedControl>
                 <div className="nodes-search">
                     <svg
                         aria-hidden="true"
@@ -181,46 +318,28 @@ export default function NodesPage({
                     </svg>
                     <Input
                         type="search"
-                        aria-label="Search nodes"
-                        placeholder="Search nodes by name, public key or ID"
+                        aria-label={all ? "Search nodes" : "Search observers"}
+                        placeholder={
+                            all ? "Search nodes by name, public key or ID" : "Search observers"
+                        }
                         autoComplete="off"
                         spellCheck={false}
-                        value={query}
-                        onValueChange={setQuery}
+                        value={all ? query : observerQuery}
+                        onValueChange={all ? setQuery : setObserverQuery}
                     />
                 </div>
-                <div className="nodes-type">
-                    <Select<RoleFilter>
-                        items={types}
-                        value={role}
-                        onValueChange={(value) => setRole(value ?? "all")}
-                    >
-                        <SelectLabel>Type</SelectLabel>
-                        <SelectTrigger>
-                            <SelectValue />
-                            <svg
-                                aria-hidden="true"
-                                viewBox="0 0 16 16"
-                                fill="none"
-                                stroke="currentColor"
-                                strokeWidth="1.5"
-                            >
-                                <path d="m4 6 4 4 4-4" />
-                            </svg>
-                        </SelectTrigger>
-                        <SelectContent className="nodes-options" align="end" sideOffset={4}>
-                            {types.map(({ value, label }) => (
-                                <SelectItem key={value} value={value} label={label}>
-                                    {label}
-                                    <SelectItemIndicator aria-hidden="true">✓</SelectItemIndicator>
-                                </SelectItem>
-                            ))}
-                        </SelectContent>
-                    </Select>
+                <div className="nodes-filters">
+                    {all && (
+                        <ListFilter label="Type" items={types} value={role} onChange={setRole} />
+                    )}
+                    <RegionSelect
+                        regions={regions}
+                        value={region}
+                        onChange={all ? setNodeRegion : setObserverRegion}
+                    />
                 </div>
                 <output>
-                    {matches.length > 0 &&
-                        `${matches.length} ${matches.length === 1 ? "node" : "nodes"}`}
+                    {count > 0 && `${count} ${all ? "node" : "observer"}${count === 1 ? "" : "s"}`}
                 </output>
             </search>
             <div
@@ -228,135 +347,53 @@ export default function NodesPage({
                 ref={scroller}
                 tabIndex={0}
                 role="region"
-                aria-label="Node list scroll area"
+                aria-label={all ? "Node list scroll area" : "Observer list scroll area"}
+                key={view}
             >
-                <table className="ks-data-table nodes-table" aria-labelledby="nodes-heading">
-                    <colgroup>
-                        {columns.map(([column]) => (
-                            <col key={column} className={`nodes-col-${column}`} />
-                        ))}
-                    </colgroup>
-                    <thead>
-                        <tr>
-                            {columns.map(([column, label]) => {
-                                const direction =
-                                    column === sort.column ? sort.direction : undefined;
+                {!all ? (
+                    <ObserverTable observers={observerMatches} now={now} rowProps={rowProps}>
+                        {messages}
+                    </ObserverTable>
+                ) : (
+                    <table className="ks-data-table nodes-table" aria-labelledby="nodes-heading">
+                        <ListColumns columns={columns} sort={sort} onSort={setSort} />
+                        <tbody>
+                            {messages}
+                            {matches.map((node) => {
+                                const prefix = nodePrefix(node);
+                                const role = nodeRole(node);
+                                const name = nodeName(node);
                                 return (
-                                    <th key={column} scope="col" aria-sort={direction}>
-                                        <Button
-                                            aria-label={`Sort by ${label}`}
-                                            onClick={() =>
-                                                setSort({
-                                                    column,
-                                                    direction:
-                                                        direction === "ascending"
-                                                            ? "descending"
-                                                            : "ascending",
-                                                })
-                                            }
-                                        >
-                                            <svg
-                                                aria-hidden="true"
-                                                width="14"
-                                                height="14"
-                                                viewBox="0 0 16 16"
-                                                fill="none"
-                                                stroke="currentColor"
-                                                strokeWidth="1.25"
-                                                strokeLinecap="round"
-                                                strokeLinejoin="round"
-                                            >
-                                                <path d={sortIcons[direction ?? "none"]} />
-                                            </svg>
-                                            {label}
-                                        </Button>
-                                    </th>
+                                    <tr key={node.id} {...rowProps(node.id)}>
+                                        <td>
+                                            <Prefix
+                                                value={prefix}
+                                                minimum={minimumAdvertPrefixBytes}
+                                                name={name}
+                                            />
+                                        </td>
+                                        <td className="nodes-role" data-tone={nodeRoles[role].tone}>
+                                            <NodeRoleBadge
+                                                role={role}
+                                                observer={node.actsAsObserver}
+                                            />
+                                        </td>
+                                        <td className="nodes-name" title={name}>
+                                            {name}
+                                        </td>
+                                        <td>
+                                            <PublicKey value={node.publicKey} />
+                                        </td>
+                                        <td>{node.regionCode ?? "—"}</td>
+                                        <td>
+                                            <NodeLocation node={node} />
+                                        </td>
+                                    </tr>
                                 );
                             })}
-                        </tr>
-                    </thead>
-                    <tbody>
-                        {status && (
-                            <tr className="nodes-message">
-                                <td colSpan={columns.length}>
-                                    <div>
-                                        <span role={loadFailed ? "alert" : "status"}>{status}</span>
-                                        {loadFailed && (
-                                            <Button onClick={reconnectNodeRegistry}>Reload</Button>
-                                        )}
-                                    </div>
-                                </td>
-                            </tr>
-                        )}
-                        {matches.map((node) => {
-                            const prefix = nodePrefix(node);
-                            const role = nodeRole(node);
-                            const name = nodeName(node);
-                            return (
-                                <tr
-                                    className="ks-data-row"
-                                    key={node.id}
-                                    data-node-id={node.id}
-                                    tabIndex={0}
-                                    aria-current={node === selected || undefined}
-                                    aria-controls={
-                                        inline && node === selected ? "node-overview" : undefined
-                                    }
-                                    aria-haspopup={!inline ? "dialog" : undefined}
-                                    aria-description={
-                                        inline && node === selected
-                                            ? "Use Up and Down to browse nodes. Press Right to focus node details."
-                                            : "Use Up and Down to browse nodes. Press Enter or Space to view node details."
-                                    }
-                                    onKeyDown={onRowKeyDown}
-                                    onClick={(event) => {
-                                        if (
-                                            event.defaultPrevented ||
-                                            (event.target as Element).closest(
-                                                'button, a, [data-slot="tooltip-content"]',
-                                            ) ||
-                                            event.metaKey ||
-                                            event.ctrlKey ||
-                                            event.shiftKey ||
-                                            event.altKey
-                                        )
-                                            return;
-                                        const selection = window.getSelection();
-                                        if (
-                                            selection &&
-                                            !selection.isCollapsed &&
-                                            selection.containsNode(event.currentTarget, true)
-                                        )
-                                            return;
-                                        selectRow(event.currentTarget, node.id);
-                                    }}
-                                >
-                                    <td>
-                                        <Prefix
-                                            value={prefix}
-                                            minimum={minimumAdvertPrefixBytes}
-                                            name={name}
-                                        />
-                                    </td>
-                                    <td className="nodes-role" data-tone={nodeRoles[role].tone}>
-                                        <NodeRoleIcon role={role} />
-                                        {nodeRoles[role].label}
-                                    </td>
-                                    <td className="nodes-name" title={name}>
-                                        {name}
-                                    </td>
-                                    <td>
-                                        <PublicKey value={node.publicKey} />
-                                    </td>
-                                    <td>{node.regionCode ?? "—"}</td>
-                                    <td>
-                                        <NodeLocation node={node} />
-                                    </td>
-                                </tr>
-                            );
-                        })}
-                    </tbody>
-                </table>
+                        </tbody>
+                    </table>
+                )}
             </div>
         </div>
     );
@@ -365,6 +402,7 @@ export default function NodesPage({
         <NodeOverview
             nodeId={selectedId}
             node={selected}
+            liveObserver={all ? undefined : observers.find((row) => row.nodeId === selectedId)}
             onSelect={selectNeighbor}
             close={inline ? closeOverview : undefined}
         />

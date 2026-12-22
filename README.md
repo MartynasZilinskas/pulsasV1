@@ -64,11 +64,37 @@ Gateway support notifications. HTTP health, socket acknowledgment, and paginatio
 completion do not prove a gap-free stream. A failed stream can leave cached data
 stale; reload Web to reinitialize it. Live delivery has no automatic replay.
 
+### Nodes and observer presence
+
+**Nodes → All** lists only registry nodes with accepted, verified advert metadata.
+**Observers** lists every reporter, including those known only through MQTT. A first
+report creates a missing registry identity by full public key, without assigning a
+role or location. An accepted advert enriches that same node. Each view filters
+independently by its displayed region. While Observers is open, `meshObserverChanged` updates
+presence and a full refresh every 60 seconds updates packet statistics and
+corrects missed events. Packets/hour and Total packets count stored receptions
+by server arrival, not distinct payloads. Region is the latest status topic's region,
+falling back to the last reception and then the registry.
+
+The Worker accepts `meshcore/{region}/{publicKey}/status` with `online` or `offline`
+in `status`, a matching `origin_id`, an ISO timestamp with offset in `timestamp`,
+and an optional reporting name in `origin`. These are publisher claims, not verified
+adverts. Timestamps over five seconds ahead of arrival are rejected. Only strictly
+newer reports advance presence. Online becomes Stale after one minute; a disconnect
+stays Offline until a newer online report. Connection duration (`uptimeSeconds`)
+starts over after either break. **Uptime** shows `deviceUptimeSeconds`, the last
+reported whole seconds since boot (`stats.uptime_secs`, falling back to top-level
+`uptime_secs`). It does not tick between reports or reset on disconnect. Missing
+or invalid samples preserve the previous value, or display `—` if none exists.
+Packets alone leave status Unknown. No status history is backfilled.
+
 ### Synthetic observer traffic
 
 In Aspire, select **Start traffic** on `traffic-generator` to run `Lithuania`
-by default. The generator stays idle until you start it. Use **Stop traffic**
-to end a run early. In local development, Aspire adds missing `VNO`, `KUN`,
+by default. The generator stays idle until you start it. In **Nodes → Observers**,
+the 25 reporting stations go Online, refresh every 15 seconds, and go Offline
+when the run ends or you select **Stop traffic**. Other observers keep their
+own status. In local development, Aspire adds missing `VNO`, `KUN`,
 `PLQ` and `SQQ` receiving regions after migration, leaving existing rows intact.
 It subscribes the Worker to all four feeds by default and waits for it to be
 ready before launching the generator. No Drizzle setup is needed for `Lithuania`.
@@ -81,6 +107,13 @@ See [TrafficGenerator scenarios](projects/TrafficGenerator/README.md) for seeded
 playback, simulated observer status and isolated end-to-end checks.
 
 ## Rolling Worker upgrades
+
+**ObserverPresence cutover:** Stop old ingestion consumers before running DatabaseSetup.
+It applies `ObserverPresence`, `ObserverClientVersion` and `ObserverNodesAndDeviceUptime`,
+then adds missing observer identities in restartable batches. Start the updated
+Gateway and Worker only after setup completes. PostgreSQL cannot directly remove the
+new `mqtt_broker` enum label on downgrade. Old Workers quarantine `/status` reports as `InvalidTopic`,
+so the normal overlapping rollout below is unsafe for this upgrade.
 
 See [Worker configuration](configuration/README.md) for loading a channel/scope
 snapshot. Workers sharing a database must use the same authoritative config.

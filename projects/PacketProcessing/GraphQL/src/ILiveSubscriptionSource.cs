@@ -12,4 +12,5 @@ public interface ILiveSubscriptionSource
         CancellationToken cancellationToken
     );
     IAsyncEnumerable<Guid> ReadChangedNodesAsync(CancellationToken cancellationToken);
+    IAsyncEnumerable<Guid> ReadChangedObserversAsync(CancellationToken cancellationToken);
 }

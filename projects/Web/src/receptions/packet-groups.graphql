@@ -212,8 +212,7 @@ query GroupReceptions(
                             rssi
                             snr
                             observer {
-                                name
-                                publicKey
+                                ...ReceptionObserver
                             }
                             region {
                                 code

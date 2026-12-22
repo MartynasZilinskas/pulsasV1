@@ -8,6 +8,7 @@ using Pulsas.MeshCore.Packets;
 using Pulsas.MeshCore.Payloads.Adverts;
 using Pulsas.PacketProcessing.Core.Ingestion;
 using Pulsas.Persistence.Nodes;
+using Pulsas.Persistence.Observers;
 using Pulsas.TrafficGenerator;
 using Xunit;
 using static Pulsas.PacketProcessing.Contracts.Ingestion.IReportIngestionManager;
@@ -16,6 +17,49 @@ namespace Pulsas.Worker.Tests;
 
 public partial class PathAssessmentIntegrationTests
 {
+    [PgmqFact]
+    public async Task Observer_backfill_only_adds_missing_identities_once()
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var token = timeout.Token;
+        await using var database = await TestDatabase.CreateAsync(token);
+        await using var db = database.CreateDbContext();
+        using var key = AdvertSigningKey.Generate();
+        var existing = NearKeyNode(key.PublicKey, 31, "Advertised");
+        db.MeshNodes.Add(existing);
+        var created = Instant.FromUtc(2026, 11, 12, 0, 0);
+        foreach (var bytes in new[] { key.PublicKey.ToArray(), existing.PublicKey })
+        {
+            db.Observers.Add(
+                new StoredObserver
+                {
+                    Id = Guid.CreateVersion7(),
+                    PublicKey = bytes,
+                    CreatedAt = created,
+                    ModifiedAt = created,
+                    Name = "Reported",
+                }
+            );
+        }
+        await db.SaveChangesAsync(token);
+        await ObserverNodes.BackfillAsync(db, token);
+        var added = await db.MeshNodes.SingleAsync(
+            n => n.SourceType == MeshNodeSourceType.MqttBroker,
+            token
+        );
+        Assert.Equal(key.PublicKey.ToArray(), added.PublicKey);
+        Assert.Equal(created, added.CreatedAt);
+        Assert.Null(added.Name);
+        Assert.Null(added.AdvertMetadataTimestamp);
+        await ObserverNodes.BackfillAsync(db, token);
+        var nodes = await db.MeshNodes.AsNoTracking().ToListAsync(token);
+        Assert.Equal(2, nodes.Count);
+        Assert.Contains(nodes, n => n.Id == added.Id);
+        Assert.Contains(nodes, n =>
+            n.Id == existing.Id && n.Name == existing.Name && n.SourceType == existing.SourceType
+        );
+    }
+
     [PgmqFact]
     public async Task Historical_ingestion_and_replay_do_not_establish_presence()
     {
@@ -243,9 +287,14 @@ public partial class PathAssessmentIntegrationTests
         );
 
         await using var db = database.CreateDbContext();
-        Assert.False(
-            await db.MeshNodes.AnyAsync(node => node.PublicKey == forged.PublicKey.ToArray(), token)
+        var mqtt = await db.MeshNodes.SingleAsync(
+            node => node.PublicKey == forged.PublicKey.ToArray(),
+            token
         );
+        Assert.Equal(MeshNodeSourceType.MqttBroker, mqtt.SourceType);
+        Assert.Null(mqtt.AdvertMetadataTimestamp);
+        Assert.Null(mqtt.Name);
+        Assert.Null(mqtt.Role);
         Assert.True(
             await db.MeshNodes.AnyAsync(
                 node => node.PublicKey == imported.PublicKey.ToArray(),

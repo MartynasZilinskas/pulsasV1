@@ -219,7 +219,14 @@ public partial class MeshPacketGroupReadManager
                     observer.PublicKey,
                     observer.Name,
                     observer.ModifiedAt,
-                    observer.LastOnlineAt
+                    observer.LastOnlineAt,
+                    observer.LastStatusAt,
+                    observer.OnlineSince,
+                    observer.StatusRegionCode,
+                    observer.FirmwareVersion,
+                    observer.HardwareModel,
+                    observer.ClientVersion,
+                    observer.DeviceUptimeSeconds
                 ),
                 item.Count,
                 item.Repeats

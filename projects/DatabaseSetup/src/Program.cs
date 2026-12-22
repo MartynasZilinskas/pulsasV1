@@ -52,6 +52,7 @@ if (builder.Configuration["PacketSearchBackfill"] is { } backfill)
 else
 {
     await database.Database.MigrateAsync(cancellation.Token);
+    await ObserverNodes.BackfillAsync(database, cancellation.Token);
     Console.WriteLine("Pulsas database migrations applied.");
     if (
         builder.Environment.IsDevelopment()

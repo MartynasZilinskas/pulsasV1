@@ -58,6 +58,8 @@ test(
             publicKey: "abcd",
             advertPathPrefixWidth: null,
             role: null,
+            actsAsObserver: false,
+            hasAcceptedAdvert: true,
             sourceType: "ObservedAdvert",
             regionCode: null,
             location: null,
@@ -71,6 +73,7 @@ test(
             publicKey: "ef123456".repeat(8),
             advertPathPrefixWidth: "ONE_BYTE",
             role: "REPEATER",
+            actsAsObserver: true,
             location: { latitude: 55.71, longitude: 21.14 },
         };
         const sensor = {
@@ -106,13 +109,45 @@ test(
         }));
         let pendingActivity;
         let pendingReceptions;
+        let failRegistry = false;
+        let observerRows = [];
+        let failObservers = false;
+        const observerLoads = [];
         await page.route("**/*", async (route) => {
             const url = new URL(route.request().url());
             if (url.origin !== origin) return route.abort();
             if (url.pathname !== "/graphql") return route.continue();
             const { operationName, query, variables } = route.request().postDataJSON();
             const empty = { edges: [], pageInfo: { hasNextPage: false, endCursor: null } };
+            if (operationName === "NodeObservers") {
+                const { after } = variables;
+                observerLoads.push(after);
+                assert.match(query, /packetStats/);
+                assert.match(query, /deviceUptimeSeconds/);
+                if (failObservers) return route.fulfill({ status: 503 });
+                const more = observerRows.length > 2 && !after;
+                const edges = observerRows
+                    .slice(after ? 2 : 0, more ? 2 : undefined)
+                    .map((node) => ({ node }));
+                const pageInfo = { hasNextPage: more, endCursor: more ? "next" : null };
+                return route.fulfill({ json: { data: { observers: { edges, pageInfo } } } });
+            }
+            if (operationName === "NodeRegistry" && failRegistry) {
+                failRegistry = false;
+                return route.fulfill({ status: 503 });
+            }
             if (operationName === "NodeActivity") {
+                assert.equal(typeof variables.includeObserver, "boolean");
+                assert.match(query, /clientVersion/);
+                assert.match(query, /deviceUptimeSeconds/);
+                if (variables.observerOnly) {
+                    const selected = extraNodes.find(({ node }) => node.id === variables.id).node;
+                    const observer = observerRows.find(
+                        (row) => row.publicKey === selected.publicKey,
+                    );
+                    assert.ok(observer);
+                    return route.fulfill({ json: { data: { meshNodeById: { observer } } } });
+                }
                 await pendingActivity?.promise;
                 if (quietRelays.some((item) => item.id === variables.id)) {
                     const meshNodeActivity = {
@@ -136,9 +171,52 @@ test(
                               ],
                           }
                         : null;
-                return route.fulfill({ json: { data: { meshNodeActivity } } });
+                const meshNodeById = variables.includeObserver
+                    ? {
+                          observer: {
+                              id: observerRows[0]?.id,
+                              deviceUptimeSeconds: 1965600,
+                              firmwareVersion: "v1.17.0",
+                              hardwareModel: "RAK4631",
+                              clientVersion:
+                                  variables.id === relay.id
+                                      ? "meshcore-dev/meshcore-ha:3.0.7"
+                                      : null,
+                          },
+                      }
+                    : undefined;
+                return route.fulfill({ json: { data: { meshNodeActivity, meshNodeById } } });
+            }
+            if (operationName === "NodeObserverReceptions") {
+                assert.match(query, /first:\s*3\b/);
+                assert.match(query, /observerIds/);
+                const reporter = observerRows.find((row) => row.id === variables.id);
+                assert.ok(reporter);
+                const edges = (
+                    reporter.packetStats.totalPackets === 0
+                        ? []
+                        : variables.after
+                          ? receptionIds.slice(3)
+                          : receptionIds.slice(0, 3)
+                ).map((id) => ({
+                    node: {
+                        id,
+                        arrivedAt: received,
+                        heardAt: null,
+                        region: { code: "KUN" },
+                        packet: { __typename: "MeshPacket", payload: { type: 5 } },
+                    },
+                }));
+                const pageInfo = {
+                    hasNextPage: !!edges.length && !variables.after,
+                    endCursor: "next",
+                };
+                return route.fulfill({
+                    json: { data: { meshPacketReceptions: { edges, pageInfo } } },
+                });
             }
             if (operationName === "NodeAdvertReceptions") {
+                assert.match(query, /first:\s*3\b/);
                 await pendingReceptions?.promise;
                 if (variables.id !== relay.id && variables.id !== secondRelay.id)
                     return route.fulfill({ json: { data: { meshNodeAdvertReceptions: empty } } });
@@ -147,7 +225,7 @@ test(
                     failMore = false;
                     return route.fulfill({ status: 503 });
                 }
-                const edges = (more ? receptionIds.slice(5) : receptionIds.slice(0, 5)).map(
+                const edges = (more ? receptionIds.slice(3) : receptionIds.slice(0, 3)).map(
                     (id) => ({
                         node: {
                             id,
@@ -189,6 +267,9 @@ test(
                 return route.fulfill({ json: { data: { initialMapCenter: null } } });
             pages++;
             assert.match(query, /meshNodes/);
+            assert.match(query, /actsAsObserver/);
+            assert.match(query, /hasAcceptedAdvert/);
+            assert.doesNotMatch(query, /firmwareVersion|hardwareModel|clientVersion|packetStats/);
             assert.match(query, /advertPathPrefixWidth/);
             assert.match(query, /minimumAdvertPrefixBytes/);
             return route.fulfill({
@@ -205,6 +286,7 @@ test(
         });
 
         const subscriptions = [];
+        const observerStreams = [];
         await page.routeWebSocket("**/*", (socket) => {
             if (socket.url() !== "ws://127.0.0.1:5100/graphql/ws") return socket.close();
             const operation = { socket };
@@ -220,6 +302,20 @@ test(
                     operation.id = message.id;
                 if (message.type === "complete" && message.id === operation.id)
                     operation.completed = true;
+                if (
+                    message.type === "subscribe" &&
+                    message.payload.query.includes("meshObserverChanged")
+                ) {
+                    assert.doesNotMatch(message.payload.query, /packetStats/);
+                    assert.match(message.payload.query, /deviceUptimeSeconds/);
+                    observerStreams.push({
+                        socket,
+                        id: message.id,
+                        closed: Promise.withResolvers(),
+                    });
+                }
+                if (message.type === "complete")
+                    observerStreams.find((stream) => stream.id === message.id)?.closed.resolve();
             });
         });
 
@@ -264,7 +360,7 @@ test(
         const name = table.getByRole("columnheader", { name: /name/i });
         const rows = table.getByRole("row").filter({ hasText: /Snapshot|Relay/ });
         const relayRow = rows.filter({ hasText: "Relay 10" });
-        const role = relayRow.getByRole("cell", { name: "Repeater", exact: true });
+        const role = relayRow.getByRole("cell", { name: /Repeater.*Observer/ });
         const tint = () => role.evaluate((cell) => getComputedStyle(cell).backgroundColor);
         const idleTint = await tint();
         await role.hover();
@@ -277,7 +373,8 @@ test(
             "Region",
             "Location",
         ]);
-        assert.equal(await relayRow.getByRole("cell").nth(1).innerText(), "Repeater");
+        await role.locator('.ks-badge-modifiers [data-tone="violet"] svg').waitFor();
+        assert.equal(await rows.first().locator(".ks-badge-modifiers").count(), 0);
         assert.equal(await relayRow.getByRole("cell").nth(2).innerText(), relay.name);
         assert.equal(await relayRow.getByRole("cell").first().innerText(), "ef");
         assert.equal(await rows.first().getByRole("cell").first().innerText(), "9876ab");
@@ -435,9 +532,13 @@ test(
             await button.locator('[data-glyph="check"]').waitFor();
         }
         const grip = main.getByRole("separator", { name: "Resize node overview" });
+        const handle = grip.locator("svg");
+        await handle.waitFor();
+        const handleBounds = await handle.boundingBox();
         const initial = await grip.boundingBox();
         await grip.hover();
         assert.deepEqual(await grip.boundingBox(), initial);
+        assert.deepEqual(await handle.boundingBox(), handleBounds);
         await page.mouse.down();
         await page.mouse.move(initial.x - 55, initial.y + initial.height / 2, { steps: 4 });
         await page.mouse.up();
@@ -458,6 +559,15 @@ test(
         await split.waitFor({ state: "hidden" });
         await overview.getByText("KUN", { exact: true }).waitFor();
         const adverts = overview.getByRole("link", { name: /Advert VNO/ });
+        assert.equal(await adverts.count(), 3);
+        const info = overview.locator(".node-receptions + .node-observer-info");
+        await info.getByRole("heading", { name: "Observer info" }).waitFor();
+        await info.getByText("v1.17.0").waitFor();
+        await info.getByText("RAK4631").waitFor();
+        await info.getByText("Client", { exact: true }).waitFor();
+        await info.getByText("22d 18h").waitFor();
+        await info.getByText("meshcore-dev/meshcore-ha:3.0.7").waitFor();
+        await identity.locator('.ks-badge-modifiers [data-tone="violet"] svg').waitFor();
         const more = overview.getByRole("button", { name: "Load more" });
         await more.scrollIntoViewIfNeeded();
         const rowMetrics = (element) =>
@@ -477,7 +587,7 @@ test(
         assert.ok(Math.abs(moreWidth.offset) < 1, "center Load more in the row");
         await more.click({ position: { x: moreWidth.width - 4, y: 12 } });
         await overview.getByText(/Couldn’t load more receptions/).waitFor();
-        assert.equal(await adverts.count(), 5);
+        assert.equal(await adverts.count(), 3);
         await overview.getByRole("button", { name: "Retry" }).click();
         const complete = overview.getByText("All receptions shown.");
         await complete.waitFor();
@@ -498,14 +608,7 @@ test(
             await adverts.last().getAttribute("href"),
             `/packets?reception=${receptionIds[5]}`,
         );
-        const technical = overview.getByRole("button", { name: "Technical details" });
-        await technical.scrollIntoViewIfNeeded();
-        const width = await technical.evaluate((button) => {
-            return [button.clientWidth, button.parentElement.clientWidth];
-        });
-        assert.equal(width[0], width[1]);
-        await technical.click({ position: { x: width[0] - 4, y: 10 } });
-        await overview.getByText(relay.id).waitFor();
+        assert.equal(await overview.getByText("Technical details").count(), 0);
         await overview.getByRole("button", { name: "Close node overview" }).click();
         await overview.waitFor({ state: "hidden" });
         await page.waitForURL(`${origin}/nodes`);
@@ -528,23 +631,18 @@ test(
             loadGeneration: 1,
         });
         const [{ socket, id }] = active;
-        socket.send(
-            JSON.stringify({
-                type: "next",
-                id,
-                payload: {
-                    data: {
-                        meshNodeChanged: {
-                            ...node,
-                            name: "🧑‍🚀 Live relay Šiauliai",
-                            regionCode: "SQQ",
-                            location: { latitude: 55.93, longitude: 23.31 },
-                            advertPathPrefixWidth: "TWO_BYTES",
-                        },
-                    },
-                },
-            }),
-        );
+        const sendNode = (meshNodeChanged) =>
+            socket.send(
+                JSON.stringify({ type: "next", id, payload: { data: { meshNodeChanged } } }),
+            );
+        const liveNode = {
+            ...node,
+            name: "🧑‍🚀 Live relay Šiauliai",
+            regionCode: "SQQ",
+            location: { latitude: 55.93, longitude: 23.31 },
+            advertPathPrefixWidth: "TWO_BYTES",
+        };
+        sendNode(liveNode);
         await table.getByText("🧑‍🚀 Live relay Šiauliai", { exact: true }).waitFor();
         assert.equal((await readRegistry()).name, "🧑‍🚀 Live relay Šiauliai");
         await search.fill("sialuiai");
@@ -556,6 +654,11 @@ test(
         await overview.getByRole("heading", { name: "🧑‍🚀 Live relay Šiauliai" }).waitFor();
         await identity.getByText("🧑‍🚀", { exact: true }).waitFor();
         await overview.getByText("SQQ", { exact: true }).waitFor();
+        assert.equal(await info.count(), 0);
+        sendNode({ ...liveNode, actsAsObserver: true });
+        await live.getByRole("cell", { name: /Unknown.*Observer/ }).waitFor();
+        await info.getByText("RAK4631").waitFor();
+        await info.getByText("Unknown", { exact: true }).waitFor();
         await page.keyboard.press("Escape");
         await overview.waitFor({ state: "hidden" });
         await live.and(page.locator(":focus")).waitFor();
@@ -568,6 +671,10 @@ test(
         assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
         await relayRow.getByText("Relay 10", { exact: true }).click();
         const drawer = page.getByRole("dialog", { name: "Node overview" });
+        await drawer.getByText("RAK4631").waitFor();
+        await drawer.getByText("meshcore-dev/meshcore-ha:3.0.7").waitFor();
+        await drawer.getByRole("button", { name: "Load more" }).waitFor();
+        assert.equal(await drawer.getByRole("link", { name: /Advert VNO/ }).count(), 3);
         const drawerAvatar = drawer
             .locator('.node-identity-line [aria-hidden="true"]')
             .filter({ hasText: /^R[1E]?$/ });
@@ -580,8 +687,9 @@ test(
         await drawer.getByRole("button", direction).tap();
         await split.waitFor();
         assert.equal(page.url(), selectedUrl);
-        await drawer.getByRole("button", { name: "Technical details" }).click();
-        await drawer.getByText(relay.id).waitFor();
+        assert.equal(await drawer.getByText("Technical details").count(), 0);
+        await page.keyboard.press("Escape");
+        await split.waitFor({ state: "hidden" });
         await page.keyboard.press("Escape");
         await drawer.waitFor({ state: "hidden" });
         await page.setViewportSize({ width: 1280, height: 720 });
@@ -596,9 +704,7 @@ test(
         assert.equal(subscriptions.filter((operation) => operation.id).length, 1);
         assert.equal(pages, pagesBeforeNavigation);
 
-        await page.route(`${origin}/graphql`, (route) => route.fulfill({ status: 503 }), {
-            times: 1,
-        });
+        failRegistry = true;
         await page.goto(`${origin}/nodes`);
         const errorCell = table.getByRole("cell").filter({ hasText: /load.*node/i });
         await errorCell.waitFor();
@@ -635,7 +741,7 @@ test(
         assert.ok(Math.abs((await overview.boundingBox()).width - 400) < 1);
         const sidebarPositions = () =>
             overview
-                .locator(".node-facts dt, .node-section-title, .node-technical")
+                .locator(".node-facts dt, .node-section-title")
                 .evaluateAll((parts) =>
                     parts.map((part) => Math.round(part.getBoundingClientRect().top)),
                 );
@@ -826,6 +932,9 @@ test(
         await full.locator(".node-identity-line").getByText("ef", { exact: true }).waitFor();
         await full.getByText(relay.publicKey).waitFor();
         await full.getByText("Observed advert", { exact: true }).waitFor();
+        await full.getByText("RAK4631").waitFor();
+        await full.getByText("meshcore-dev/meshcore-ha:3.0.7").waitFor();
+        await full.locator('.ks-badge-modifiers [data-tone="violet"] svg').waitFor();
         await page.evaluate(() => {
             navigator.clipboard.writeText = async () => {
                 throw new DOMException("Clipboard unavailable", "NotAllowedError");
@@ -841,6 +950,385 @@ test(
         await full.getByRole("link", { name: /Back to nodes/ }).click();
         await page.waitForURL(selectedUrl);
         await overview.waitFor();
+        assert.deepEqual(observerLoads, []);
+        assert.deepEqual(observerStreams, []);
+
+        const start = Date.now();
+        await page.clock.install({ time: start });
+        const observer = {
+            id: "706d69b6-fba0-4d4a-8d55-f92bac784777",
+            publicKey: relay.publicKey.toUpperCase(),
+            status: "ONLINE",
+            name: "Hilltop",
+            regionCode: "VNO",
+            lastStatusAt: new Date(start - 15_000).toISOString(),
+            deviceUptimeSeconds: 90000,
+            packetStats: {
+                packetsLastHour: 48,
+                totalPackets: 10_000_000,
+                lastPacketAt: received,
+                lastRegionCode: "KUN",
+            },
+        };
+        const offline = {
+            ...observer,
+            id: "91724668-71d1-4381-9cd0-387777b74210",
+            publicKey: "ab329641".repeat(8),
+            name: "Harbour",
+            status: "OFFLINE",
+            regionCode: null,
+            deviceUptimeSeconds: null,
+            packetStats: { ...observer.packetStats, packetsLastHour: 12 },
+        };
+        const stale = {
+            ...offline,
+            id: "a7e838cf-d6c6-4019-afc2-9f4f82fb9188",
+            name: "Lighthouse",
+            publicKey: "bb242852".repeat(8),
+            status: "STALE",
+            packetStats: {
+                ...observer.packetStats,
+                packetsLastHour: 0,
+                totalPackets: 0,
+                lastPacketAt: null,
+            },
+        };
+        observerRows = [observer, offline, stale];
+        const mqtt = {
+            ...node,
+            id: "78a49cc1-8c11-42a3-bd67-64dfb913e7bc",
+            publicKey: offline.publicKey,
+            name: null,
+            actsAsObserver: true,
+            sourceType: "mqtt_broker",
+            hasAcceptedAdvert: false,
+        };
+        extraNodes.push(
+            { node: mqtt },
+            {
+                node: {
+                    ...mqtt,
+                    id: "a5202b11-40eb-4bcf-b7ac-be20bac95244",
+                    publicKey: stale.publicKey,
+                },
+            },
+            {
+                node: {
+                    ...mqtt,
+                    id: "98c271f4-4c2b-45d7-9e10-b921c77df018",
+                    publicKey: "cc".repeat(32),
+                    name: "Imported only",
+                    sourceType: "mesh_core_map",
+                    regionCode: "PLQ",
+                    actsAsObserver: false,
+                },
+            },
+        );
+        await page.setViewportSize({ width: 1440, height: 900 });
+        await page.goto(`${origin}/nodes`);
+        const group = main.getByRole("radiogroup", { name: "Node view" });
+        const all = group.getByRole("radio", { name: "All" });
+        const observers = group.getByRole("radio", { name: "Observers" });
+        const harbour = table.getByRole("row", { name: /Harbour/ });
+        await relayRow.waitFor();
+        const nameColor = await relayRow
+            .locator(".nodes-name")
+            .evaluate((cell) => getComputedStyle(cell).color);
+        assert.ok(await all.isChecked());
+        assert.equal(await harbour.count(), 0);
+        assert.equal(observerLoads.length, 0);
+        assert.equal(await table.getByText(observer.name, { exact: true }).count(), 0);
+        assert.equal(await relayRow.count(), 1);
+        assert.equal(await table.locator(`[data-node-id="${mqtt.id}"]`).count(), 0);
+        assert.equal(await table.getByText("Imported only").count(), 0);
+        const regionFilter = main.getByRole("combobox", { name: /Region/ });
+        const chooseRegion = async (label) => {
+            await regionFilter.press("Enter");
+            await page.getByRole("option", { name: label, exact: true }).click();
+        };
+        await regionFilter.click();
+        assert.equal(await page.getByRole("option", { name: "PLQ" }).count(), 0);
+        await page.getByRole("option", { name: "KUN", exact: true }).click();
+        assert.equal(await relayRow.count(), 0);
+        assert.equal(await sensorRow.count(), 1);
+        await chooseRegion("Unassigned");
+        await snapshot.waitFor();
+        assert.equal(await sensorRow.count(), 0);
+        await type.click();
+        await page.getByRole("option", { name: "Unknown", exact: true }).click();
+        await search.fill(node.publicKey);
+        await snapshot.waitFor();
+
+        failObservers = true;
+        await all.press("ArrowRight");
+        await page.waitForURL(`${origin}/nodes?view=observers`);
+        await observers.and(page.locator(":focus")).waitFor();
+        assert.ok(await observers.isChecked());
+        assert.equal(await type.count(), 0);
+        await table
+            .getByRole("alert")
+            .filter({ hasText: /load observers/ })
+            .waitFor();
+        failObservers = false;
+        await table.getByRole("button", { name: "Reload" }).press("Enter");
+        const lighthouse = table.getByRole("row", { name: /Lighthouse/ });
+        const hilltop = table.getByRole("row", { name: /Hilltop/ });
+        await lighthouse.waitFor();
+        assert.match(await regionFilter.innerText(), /All regions/);
+        await chooseRegion("KUN");
+        assert.equal(await harbour.count(), 1);
+        assert.equal(await hilltop.count(), 0);
+        await chooseRegion("All regions");
+        await hilltop.waitFor();
+        assert.equal(
+            await hilltop.getByRole("button").evaluate((button) => getComputedStyle(button).color),
+            nameColor,
+        );
+        assert.deepEqual(observerLoads, [null, null, "next"]);
+        assert.equal(observerStreams.length, 1);
+        const stream = observerStreams[0];
+        assert.equal(stream.socket, subscriptions.at(-1).socket);
+        assert.deepEqual(await table.getByRole("columnheader").allInnerTexts(), [
+            "Status",
+            "Name",
+            "Region",
+            "Packets/hour",
+            "Total packets",
+            "Uptime",
+            "Last status",
+            "Last packet",
+        ]);
+        assert.deepEqual(await table.locator("tbody tr td:first-child").allInnerTexts(), [
+            "Online",
+            "Offline",
+            "Stale",
+        ]);
+        assert.equal(
+            await table.getByRole("columnheader").nth(3).getAttribute("aria-sort"),
+            "descending",
+        );
+        const widths = () =>
+            hilltop.getByRole("cell").evaluateAll((cells) => cells.map((cell) => cell.clientWidth));
+        const wide = await widths();
+        assert.equal(wide[1], Math.max(...wide));
+        assert.ok(wide[1] > 2 * wide[4]);
+        await page.setViewportSize({ width: 1280, height: 900 });
+        const narrow = await widths();
+        assert.ok(Math.abs(wide[1] - narrow[1] - 160) <= 1);
+        const total = hilltop.getByRole("cell").nth(4);
+        assert.equal((await total.innerText()).replace(/\D/g, ""), "10000000");
+        assert.ok(
+            await total.evaluate(
+                (cell) =>
+                    cell.scrollWidth <= cell.clientWidth &&
+                    getComputedStyle(cell).whiteSpace === "nowrap",
+            ),
+        );
+        await page.mouse.move(0, 0);
+        const backgrounds = await harbour.evaluate((row) =>
+            [row, row.cells[0], row.cells[1]].map((el) => getComputedStyle(el).backgroundColor),
+        );
+        assert.notEqual(backgrounds[1], backgrounds[2]);
+        assert.equal(
+            backgrounds[0],
+            await hilltop.evaluate((row) => getComputedStyle(row).backgroundColor),
+        );
+        await harbour.click();
+        await page.waitForURL(`${origin}/nodes?view=observers&node=${mqtt.id}`);
+        await overview.getByRole("heading", { name: "Harbour" }).waitFor();
+        await overview.getByText("MQTT broker").waitFor();
+        await overview.getByText("Recent packets received").waitFor();
+        await info.getByText("Offline").waitFor();
+        assert.equal(await overview.getByText("Location", { exact: true }).count(), 0);
+        const packets = overview.locator(".node-reception-list a");
+        await packets.nth(2).waitFor();
+        assert.equal(await packets.count(), 3);
+        assert.match(await packets.first().innerText(), /Group text/i);
+        await more.click();
+        await packets.nth(5).waitFor();
+        assert.equal(
+            await packets.last().getAttribute("href"),
+            `/packets?reception=${receptionIds[5]}`,
+        );
+        await overview.getByRole("button", { name: "Close node overview" }).click();
+        await overview.waitFor({ state: "hidden" });
+        assert.equal(await harbour.getByRole("cell").nth(2).innerText(), "KUN");
+        assert.equal(await harbour.getByRole("cell").nth(5).innerText(), "—");
+        assert.equal(await lighthouse.getByRole("cell").last().innerText(), "—");
+        assert.equal(
+            await hilltop.getByRole("cell").last().locator("time").getAttribute("datetime"),
+            received,
+        );
+        assert.equal(await hilltop.getByRole("cell").nth(5).innerText(), "1d 1h");
+        await table.getByRole("button", { name: "Sort by Packets/hour" }).press("Enter");
+        const rates = table.locator("tbody tr td:nth-child(4)");
+        assert.deepEqual(await rates.allInnerTexts(), ["0", "12", "48"]);
+        const fills = await rates.evaluateAll((cells) =>
+            cells.map((cell) => {
+                const style = getComputedStyle(cell);
+                return style.backgroundImage === "none" ? null : parseFloat(style.backgroundSize);
+            }),
+        );
+        assert.deepEqual(fills, [0, 25, 100]);
+        const markerColors = await table.locator("tbody tr td:first-child").evaluateAll((cells) =>
+            cells.map((cell) => {
+                const marker = getComputedStyle(cell, "::before");
+                return marker.width === marker.height && parseFloat(marker.borderRadius) > 0
+                    ? marker.backgroundColor
+                    : null;
+            }),
+        );
+        assert.ok(markerColors.every(Boolean));
+        assert.equal(new Set(markerColors).size, 3);
+        const observerSearch = main.getByRole("searchbox", { name: "Search observers" });
+        await observerSearch.fill("offline");
+        assert.deepEqual(await rates.allInnerTexts(), ["12"]);
+        await observerSearch.fill("");
+        const pushObserver = ({ packetStats: _packetStats, ...meshObserverChanged }) => {
+            stream.socket.send(
+                JSON.stringify({
+                    type: "next",
+                    id: stream.id,
+                    payload: { data: { meshObserverChanged } },
+                }),
+            );
+        };
+        const heartbeat = new Date(start + 1_000).toISOString();
+        pushObserver({
+            ...offline,
+            status: "ONLINE",
+            lastStatusAt: heartbeat,
+            deviceUptimeSeconds: 0,
+        });
+        await harbour.getByText("Online", { exact: true }).waitFor();
+        await page.clock.fastForward(5000);
+        assert.equal(await harbour.getByRole("cell").nth(5).innerText(), "0s");
+        pushObserver({
+            ...offline,
+            status: "ONLINE",
+            lastStatusAt: new Date(start + 6_000).toISOString(),
+            deviceUptimeSeconds: 5,
+        });
+        await harbour.getByText("5s", { exact: true }).waitFor();
+        pushObserver({
+            ...offline,
+            deviceUptimeSeconds: 5,
+            lastStatusAt: new Date(start + 7_000).toISOString(),
+        });
+        await harbour.getByText("Offline", { exact: true }).waitFor();
+        assert.equal(await harbour.getByRole("cell").nth(5).innerText(), "5s");
+        assert.deepEqual(await rates.allInnerTexts(), ["0", "12", "48"]);
+        const newlySeen = {
+            ...stale,
+            id: sensor.id,
+            publicKey: sensor.publicKey,
+            name: "Observatory",
+            status: "UNKNOWN",
+            lastStatusAt: null,
+        };
+        pushObserver(newlySeen);
+        const observatory = table.getByRole("row", { name: /Observatory/ });
+        await observatory.waitFor();
+        assert.equal(await observatory.getByRole("cell").nth(4).innerText(), "—");
+        await page.clock.fastForward(45_000);
+        await hilltop.getByText("Stale", { exact: true }).waitFor();
+        assert.equal(await hilltop.getByRole("cell").nth(5).innerText(), "1d 1h");
+        await chooseRegion("VNO");
+        assert.equal(await harbour.count(), 0);
+        assert.equal(observerLoads.length, 3);
+        await observers.press("ArrowLeft");
+        await page.waitForURL(`${origin}/nodes`);
+        await stream.closed.promise;
+        await page.clock.fastForward(65_000);
+        assert.equal(observerLoads.length, 3);
+        assert.equal(await harbour.count(), 0);
+        assert.equal(await observatory.count(), 0);
+        await all.and(page.locator(":focus")).waitFor();
+        assert.equal(await search.inputValue(), node.publicKey);
+        assert.match(await type.innerText(), /Unknown/);
+        assert.match(await regionFilter.innerText(), /Unassigned/);
+        await observers.click();
+        await hilltop.waitFor();
+        assert.match(await regionFilter.innerText(), /VNO/);
+        await chooseRegion("All regions");
+        assert.equal(observerStreams.length, 2);
+        const secondStream = observerStreams[1];
+        secondStream.socket.send(JSON.stringify({ type: "complete", id: secondStream.id }));
+        observerRows[0] = {
+            ...observer,
+            status: "OFFLINE",
+            lastStatusAt: new Date(start + 118_000).toISOString(),
+            deviceUptimeSeconds: 90500,
+            packetStats: { ...observer.packetStats, packetsLastHour: 0, totalPackets: 10_000_001 },
+        };
+        await page.clock.fastForward(61_000);
+        await hilltop.getByText("Offline", { exact: true }).waitFor();
+        assert.equal(await hilltop.getByRole("cell").nth(3).innerText(), "0");
+        assert.equal((await total.innerText()).replace(/\D/g, ""), "10000001");
+        assert.equal(observerLoads.length, 7);
+        const observerUrl = `${origin}/nodes?view=observers&node=${relay.id}`;
+        await hilltop.getByRole("cell").nth(2).click();
+        await page.waitForURL(observerUrl);
+        await overview.getByRole("heading", { name: relay.name }).waitFor();
+        await hilltop.and(page.locator("[aria-current]")).waitFor();
+        assert.ok(await observers.isChecked());
+        await handle.waitFor();
+        const originalGrip = await grip.boundingBox();
+        await grip.hover();
+        assert.deepEqual(await grip.boundingBox(), originalGrip);
+        await page.mouse.down();
+        await page.mouse.move(originalGrip.x - 55, originalGrip.y + originalGrip.height / 2, {
+            steps: 4,
+        });
+        await page.mouse.up();
+        const moved = await grip.boundingBox();
+        assert.ok(moved.x < originalGrip.x - 30);
+        await grip.press("ArrowRight");
+        assert.ok((await grip.boundingBox()).x > moved.x);
+        for (const key of ["Home", "End"]) {
+            await grip.press(key);
+            assert.ok(await handle.isVisible());
+            assert.ok(await overview.getByRole("heading", { name: relay.name }).isVisible());
+            assert.ok(await total.evaluate((cell) => cell.scrollWidth <= cell.clientWidth));
+            assert.ok(
+                await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth),
+            );
+        }
+        await grip.press("Escape");
+        await hilltop.and(page.locator(":focus")).waitFor();
+        await hilltop.press("Enter");
+        await page.waitForURL(observerUrl);
+        await hilltop.press("ArrowRight");
+        await overview.and(page.locator(":focus")).waitFor();
+        await page.goBack();
+        await hilltop.waitFor();
+        await overview.waitFor({ state: "hidden" });
+        assert.equal(observerStreams.length, 2);
+        assert.equal(observerLoads.length, 7);
+        await page.setViewportSize({ width: 320, height: 640 });
+        await page.goto(`${origin}/observers?observer=${offline.id}`);
+        await harbour.and(page.locator("[aria-current]")).waitFor();
+        assert.equal(new URL(page.url()).pathname, "/nodes");
+        assert.equal(new URL(page.url()).searchParams.get("view"), "observers");
+        assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+        assert.equal(await grip.count(), 0);
+        const observerScroll = main.getByRole("region", { name: "Observer list scroll area" });
+        await observerScroll.evaluate((area) => {
+            area.scrollLeft = area.scrollWidth;
+        });
+        const lastPacket = await hilltop.getByRole("cell").last().boundingBox();
+        assert.ok(lastPacket.x >= 0 && lastPacket.x + lastPacket.width <= 320);
+        await all.tap();
+        await search.waitFor();
+        await observers.tap();
+        await harbour.getByRole("cell").first().tap();
+        await drawer.getByText("MQTT broker").waitFor();
+        await drawer.getByText("Recent packets received").waitFor();
+        await drawer.getByRole("button", { name: "Close node overview" }).tap();
+        await drawer.waitFor({ state: "hidden" });
+        await hilltop.getByRole("cell").first().tap();
+        await drawer.waitFor();
+        await page.waitForURL(observerUrl);
         assert.deepEqual(errors, []);
     },
 );

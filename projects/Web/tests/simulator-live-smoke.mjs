@@ -59,7 +59,7 @@ try {
     const status = await context.newPage();
     for (const tab of [page, status]) tab.on("pageerror", (error) => errors.push(error.message));
     const history = `${origin}/packets?packetMode=receptions`;
-    await status.goto(`${origin}/observers`);
+    await status.goto(`${origin}/simulated-observers`);
     await status.getByRole("heading", { name: "Simulated observers" }).waitFor();
     if (scenario === "Repeater") await status.getByText("Stale", { exact: true }).waitFor();
     await page.goto(history);

@@ -22,6 +22,7 @@ public interface IReportIngestionManager
         {
             public Option<LinkedPublicMessage> PublicMessage { get; init; }
             public Guid? PacketNeedingAlias { get; init; }
+            public Guid? NewObserverId { get; init; }
         }
     }
 

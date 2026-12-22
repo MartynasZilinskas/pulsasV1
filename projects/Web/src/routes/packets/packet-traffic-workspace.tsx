@@ -35,6 +35,7 @@ import {
 import { useStore } from "zustand";
 import { nodeRegistryStore } from "../../nodes/node-registry";
 import { CopyButton, NodeOverview } from "../nodes/node-overview";
+import { NodeHint } from "../nodes/node-hint";
 import { ReceptionFacts } from "../../components/packets/reception-facts";
 import type { PacketTableRow } from "../../components/packets/packet-table";
 import { PacketViewSwitch } from "../../components/packets/packet-view-switch";
@@ -46,6 +47,7 @@ import {
 } from "../../components/ui/time-histogram";
 import { createTimestampFormatter } from "../../components/ui/timestamp-format";
 import { PacketSplitLayout } from "./packet-split-layout";
+import type { ReceptionPreview } from "./packet-overview";
 import { GroupRefresh } from "./group-overview";
 import {
     PacketTrafficReceptions,
@@ -142,6 +144,7 @@ const browseArrow = (
         <path d="M8 13V3m-4 4 4-4 4 4" />
     </svg>
 );
+const browseSpinner = <span className="packets-path-spinner" aria-hidden="true" />;
 
 function subscribeToTrafficLayout(notify: () => void) {
     const layouts = [inlineDetailsQuery, phoneQuery].map((query) => window.matchMedia(query));
@@ -183,6 +186,17 @@ function receptionReturnTarget(workspace: HTMLElement | null, id?: string) {
 }
 
 type NodeInspection = { nodeId: string; hopId: string };
+type PathReception = ReceptionPreview & { pathKey: string };
+
+type ReceptionBrowse = {
+    previous?: () => void;
+    next?: () => void;
+    position?: string;
+    loading?: boolean;
+    direction?: "previous" | "next";
+    retry?: () => void;
+    loadMore?: () => void;
+};
 
 function CandidateOverview({
     nodeId,
@@ -237,6 +251,8 @@ function ReceptionDetails({
     drawer,
     groups,
     detailReception,
+    inspectedReceptionId,
+    receptionPreview,
     groupId,
     now,
     onInspectNode,
@@ -245,8 +261,8 @@ function ReceptionDetails({
     hint,
     row,
     filterNote,
-    previous,
-    next,
+    browse,
+    groupOverviewRef,
     unresolvedDetails,
     renderOverview,
     onHearing,
@@ -257,6 +273,8 @@ function ReceptionDetails({
     drawer: boolean;
     groups: boolean;
     detailReception?: boolean;
+    inspectedReceptionId?: string;
+    receptionPreview?: PathReception;
     groupId?: string;
     now: string;
     onInspectNode: (nodeId: string, hopId: string) => void;
@@ -265,8 +283,8 @@ function ReceptionDetails({
     hint: string;
     row?: PacketTableRow;
     filterNote?: string;
-    previous?: () => void;
-    next?: () => void;
+    browse: ReceptionBrowse;
+    groupOverviewRef: Ref<HTMLDivElement>;
     unresolvedDetails?: ReactNode;
     renderOverview: RenderOverview;
     onHearing: (row: PacketTableRow) => void;
@@ -278,7 +296,58 @@ function ReceptionDetails({
     const Hint = drawer ? DrawerDescription : "p";
     const HeaderAction = drawer ? DrawerClose : Button;
     const groupOverview = groups && !detailReception && Boolean(groupId || row?.group);
+    const loadingPrevious = browse.loading && browse.direction === "previous";
+    const loadingNext = browse.loading && browse.direction === "next";
+    const browseTarget = detailReception
+        ? "reception on this path"
+        : groups
+          ? "result"
+          : "reception";
+    const hideAction = (
+        <HeaderAction
+            className="ks-reception-header-action"
+            aria-label="Hide details"
+            title={groupOverview ? "Hide details" : undefined}
+            onClick={drawer ? undefined : hide}
+        >
+            {minimizeIcon}
+        </HeaderAction>
+    );
+    const closeAction = (
+        <HeaderAction
+            className="ks-reception-header-action"
+            aria-label={groupOverview ? "Close group overview" : "Close reception details"}
+            onClick={drawer ? undefined : close}
+            value={drawer ? "clear-reception" : undefined}
+        >
+            {closeIcon}
+        </HeaderAction>
+    );
     const previousDetailReception = useRef(detailReception);
+    const pathKey = receptionPreview?.pathKey;
+    const pathScroll = useRef<{ groupId: string; pathKey: string; top: number }>(null);
+    const receptionOverviewRef = useCallback(
+        (container: HTMLDivElement | null) => {
+            const previous = pathScroll.current;
+            pathScroll.current = null;
+            if (!container || !groupId || !pathKey) return;
+            // The first overview can replace a preview after the container ref attaches.
+            const overview = () =>
+                container.querySelector<HTMLElement>("[data-overview-reception]");
+            if (previous?.groupId === groupId && previous.pathKey === pathKey && previous.top) {
+                const element = overview();
+                if (element) {
+                    element.style.setProperty("--path-scroll-top", `${previous.top}px`);
+                    element.scrollTop = previous.top;
+                }
+            }
+            return () => {
+                const element = overview();
+                if (element) pathScroll.current = { groupId, pathKey, top: element.scrollTop };
+            };
+        },
+        [groupId, pathKey],
+    );
     const heading = useRef<HTMLHeadingElement>(null);
     const focusOverviewHeading = useCallback(() => {
         heading.current?.focus({ preventScroll: true });
@@ -287,6 +356,7 @@ function ReceptionDetails({
     useLayoutEffect(() => {
         if (previousDetailReception.current === detailReception) return;
         previousDetailReception.current = detailReception;
+        pathScroll.current = null;
         if (!open || !groups) return;
         const active = heading.current?.ownerDocument.activeElement;
         if (active?.closest(".packets-segments")) return;
@@ -298,6 +368,7 @@ function ReceptionDetails({
         <>
             <PanelHeader
                 className="packets-reception-header"
+                data-reception-drilldown={detailReception ? "" : undefined}
                 leading={
                     detailReception && (
                         <Button
@@ -323,63 +394,91 @@ function ReceptionDetails({
                 }
                 trailing={
                     <div className="packets-details-header-actions" data-drawer-no-drag="">
-                        <HeaderAction
-                            className="ks-reception-header-action"
-                            aria-label="Hide details"
-                            title="Hide details"
-                            onClick={drawer ? undefined : hide}
-                        >
-                            {minimizeIcon}
-                        </HeaderAction>
-                        <HeaderAction
-                            className="ks-reception-header-action"
-                            aria-label={
-                                groupOverview ? "Close group overview" : "Close reception details"
-                            }
-                            onClick={drawer ? undefined : close}
-                            value={drawer ? "clear-reception" : undefined}
-                        >
-                            {closeIcon}
-                        </HeaderAction>
+                        {groupOverview ? (
+                            hideAction
+                        ) : (
+                            <NodeHint text="Hide details and keep selection">{hideAction}</NodeHint>
+                        )}
+                        {groupOverview ? (
+                            closeAction
+                        ) : (
+                            <NodeHint text="Close and clear selection">{closeAction}</NodeHint>
+                        )}
                     </div>
                 }
             />
             <Hint id={hint} className="ks-visually-hidden">
                 {detailReception
-                    ? "Use Back to group overview to return to the selected group."
+                    ? "Use the Up and Down arrow keys to browse receptions on this path. Use Back to group overview to return to the selected group."
                     : groups
                       ? "Use the Up and Down arrow keys on the browse controls to browse loaded groups and standalone receptions."
                       : detailsHint}
             </Hint>
-            {!detailReception && (
-                <PanelActionBar className="ks-reception-browse" data-drawer-no-drag="">
-                    <Button
-                        className="ks-reception-step packets-reception-arrow"
-                        aria-label="Previous"
-                        aria-keyshortcuts="ArrowUp"
-                        title={groups ? "Previous group (↑)" : "Previous reception (↑)"}
-                        disabled={!previous}
-                        focusableWhenDisabled
-                        onClick={previous}
-                    >
-                        {browseArrow}
-                    </Button>
-                    <Button
-                        className="ks-reception-step packets-reception-arrow packets-reception-arrow-down"
-                        aria-label="Next"
-                        aria-keyshortcuts="ArrowDown"
-                        title={groups ? "Next group (↓)" : "Next reception (↓)"}
-                        disabled={!next}
-                        focusableWhenDisabled
-                        onClick={next}
-                    >
-                        {browseArrow}
-                    </Button>
-                    <CopyButton key={row?.id ?? groupId} />
-                </PanelActionBar>
+            <PanelActionBar className="ks-reception-browse" data-drawer-no-drag="">
+                <Button
+                    className="ks-reception-step packets-reception-arrow"
+                    aria-label="Previous"
+                    aria-keyshortcuts="ArrowUp"
+                    aria-busy={loadingPrevious || undefined}
+                    title={`Previous ${browseTarget} (↑)`}
+                    disabled={!browse.previous}
+                    focusableWhenDisabled
+                    onClick={browse.previous}
+                >
+                    {loadingPrevious ? browseSpinner : browseArrow}
+                </Button>
+                <Button
+                    className="ks-reception-step packets-reception-arrow packets-reception-arrow-down"
+                    aria-label="Next"
+                    aria-keyshortcuts="ArrowDown"
+                    aria-busy={loadingNext || undefined}
+                    title={`Next ${browseTarget} (↓)`}
+                    disabled={!browse.next}
+                    focusableWhenDisabled
+                    onClick={browse.next}
+                >
+                    {loadingNext ? browseSpinner : browseArrow}
+                </Button>
+                {detailReception && (
+                    <span className="packets-path-loading" role="status">
+                        {browse.loading && !browse.direction && browseSpinner}
+                        <span className="ks-visually-hidden">
+                            {browse.loading && "Loading path receptions…"}
+                        </span>
+                    </span>
+                )}
+                <CopyButton key={inspectedReceptionId ?? row?.id ?? groupId} />
+            </PanelActionBar>
+            {detailReception && row?.group && (
+                <div className="packets-path-browse" data-drawer-no-drag="">
+                    <span>
+                        Group <code>{row.group.displayAlias}</code>
+                    </span>
+                    {browse.position && (
+                        <span className="packets-path-position">
+                            <span>{browse.position}</span> on this path
+                        </span>
+                    )}
+                    <span role="status">{browse.retry && "Couldn’t load path receptions."}</span>
+                    {(browse.retry || browse.loadMore) && (
+                        <Button
+                            className="ks-reception-step"
+                            disabled={browse.loading}
+                            focusableWhenDisabled
+                            onClick={browse.retry ?? browse.loadMore}
+                        >
+                            {browse.retry ? "Retry" : "Load more receptions"}
+                        </Button>
+                    )}
+                </div>
             )}
             {filterNote && <p className="ks-reception-filter-note">{filterNote}</p>}
-            <div className="packets-reception-overview" key={row?.id} data-drawer-no-drag="">
+            <div
+                className="packets-reception-overview"
+                key={inspectedReceptionId ?? row?.id}
+                ref={groupOverview ? groupOverviewRef : receptionOverviewRef}
+                data-drawer-no-drag=""
+            >
                 {row
                     ? renderOverview(
                           row,
@@ -394,9 +493,9 @@ function ReceptionDetails({
                                   data-drawer-no-drag=""
                               >
                                   {row.group ? (
-                                      <p className="packet-group-context">
-                                          Group <code>{row.group.displayAlias}</code>
-                                      </p>
+                                      receptionPreview && (
+                                          <ReceptionFacts row={receptionPreview} now={now} />
+                                      )
                                   ) : (
                                       <ReceptionFacts row={row} now={now} />
                                   )}
@@ -567,7 +666,9 @@ export function PacketTrafficWorkspace({
         id?: string;
         groupId?: string;
         inspectedReceptionId?: string;
+        receptionPreview?: PathReception;
         detailReception?: boolean;
+        pathBrowse?: ReceptionBrowse;
         onBackToGroup?: () => void;
         onReopen?: () => void;
         row?: PacketTableRow;
@@ -592,6 +693,17 @@ export function PacketTrafficWorkspace({
     const filterDrawerBody = useRef<HTMLDivElement>(null);
     const inspector = useRef<HTMLElement>(null);
     const receptionDrawer = useRef<HTMLDivElement>(null);
+    const groupScroll = useRef<{ id: string; top: number }>(null);
+    const groupOverviewRef = useCallback((container: HTMLDivElement | null) => {
+        const group = container?.querySelector<HTMLElement>("[data-overview-group]");
+        const id = group?.dataset.overviewGroup;
+        if (!group || !id) return;
+        // Restore before PathReceptions brings the current card into view, if needed.
+        if (groupScroll.current?.id === id) group.scrollTop = groupScroll.current.top;
+        return () => {
+            groupScroll.current = { id, top: group.scrollTop };
+        };
+    }, []);
     const filtersToggle = useRef<HTMLButtonElement>(null);
     const resizeFocus = useRef<{
         area: "filters" | "details" | "details-splitter" | "list";
@@ -820,7 +932,14 @@ export function PacketTrafficWorkspace({
             target?.focus({ preventScroll: true });
         }
         if (!selectedId) detailsFocus.current = false;
-    }, [inline, selectedId, selected, selection?.unresolvedDetails]);
+    }, [
+        inline,
+        selectedId,
+        selected,
+        selection?.unresolvedDetails,
+        selection?.inspectedReceptionId,
+        selection?.pathBrowse?.loading,
+    ]);
 
     useEffect(() => {
         if (!selectedId) {
@@ -889,6 +1008,14 @@ export function PacketTrafficWorkspace({
 
     function browseReception(row: PacketTableRow, replace: boolean) {
         commitReception(row, replace);
+    }
+
+    function receptionBrowse(replace: boolean): ReceptionBrowse {
+        if (selection?.detailReception) return selection.pathBrowse ?? {};
+        return {
+            previous: previous && (() => browseReception(previous, replace)),
+            next: next && (() => browseReception(next, replace)),
+        };
     }
 
     function reopenDetails() {
@@ -979,15 +1106,15 @@ export function PacketTrafficWorkspace({
         }
         if (
             nodeId ||
-            selection?.detailReception ||
             (event.target instanceof Element && event.target.closest(".packets-reception-overview"))
         )
             return;
-        const row =
-            event.key === "ArrowUp" ? previous : event.key === "ArrowDown" ? next : undefined;
-        if (row) {
+        if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return;
+        const browse = receptionBrowse(true);
+        const action = event.key === "ArrowUp" ? browse.previous : browse.next;
+        if (action) {
             event.preventDefault();
-            browseReception(row, true);
+            action();
         }
     }
 
@@ -1375,13 +1502,15 @@ export function PacketTrafficWorkspace({
                 now={traffic.referenceTime}
                 onInspectNode={(nodeId, hopId) => setInspection({ nodeId, hopId })}
                 detailReception={selection?.detailReception}
+                inspectedReceptionId={selection?.inspectedReceptionId}
+                receptionPreview={selection?.receptionPreview}
                 open={Boolean(selectedId)}
                 title={title}
                 hint={hint}
                 row={selected}
                 filterNote={filterNote}
-                previous={previous && (() => browseReception(previous, false))}
-                next={next && (() => browseReception(next, false))}
+                browse={receptionBrowse(false)}
+                groupOverviewRef={groupOverviewRef}
                 unresolvedDetails={selection?.unresolvedDetails}
                 renderOverview={renderOverview}
                 onHearing={(row) => commitReception(row, false)}
@@ -1397,6 +1526,12 @@ export function PacketTrafficWorkspace({
             aria-label={showGroup ? "Selected group" : "Selected reception"}
             aria-atomic="true"
         >
+            {selectedId &&
+                !nodeId &&
+                selection?.detailReception &&
+                selection.pathBrowse?.position && (
+                    <span>Reception {selection.pathBrowse.position} on this path.</span>
+                )}
             {selectionAnnouncement && !nodeId && !selection?.detailReception && (
                 <span key={selectedId}>{selectionAnnouncement}</span>
             )}

@@ -268,7 +268,7 @@ public class ReportIngestionManager(
         };
         if (newObserver)
         {
-            database.Observers.Add(observer);
+            await ObserverNodes.AddObserverAsync(database, observer, clock, cancellationToken);
         }
         if (newBroker)
         {
@@ -291,11 +291,13 @@ public class ReportIngestionManager(
                 {
                     PublicMessage = publicMessage,
                     PacketNeedingAlias = packet is { DisplayAlias: null } ? packet.Id : null,
+                    NewObserverId = newObserver ? observer.Id : null,
                 }
             );
         }
         catch (DbUpdateException exception)
             when (IsConcurrentCreation(exception)
+                || PostgresWriteErrors.NodeKeyConflict(exception)
                 || PostgresWriteErrors.GroupAliasConflict(exception)
             )
         {

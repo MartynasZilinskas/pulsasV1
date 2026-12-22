@@ -128,6 +128,22 @@ test("the Packets histogram refreshes its own rolling tail and zooms to the samp
     const heldTail = new Promise((resolve) => {
         releaseTail = resolve;
     });
+    const groupText = reception("group-text", 5);
+    Object.assign(groupText.packet, {
+        routeType: "TRANSPORT_FLOOD",
+        scopeName: "#baltics",
+        payload: {
+            __typename: "GroupTextPayload",
+            type: 5,
+            channelHash: "d9",
+            chatMessage: {
+                id: uuid("chat"),
+                channel: { id: uuid("channel"), name: "#test" },
+                claimedSenderName: "Ada",
+                text: "Ada: On my way",
+            },
+        },
+    });
     await page.route("**/*", async (route) => {
         const url = new URL(route.request().url());
         if (url.origin !== origin) return route.abort();
@@ -142,21 +158,6 @@ test("the Packets histogram refreshes its own rolling tail and zooms to the samp
         if (operationName === "PacketHistory") {
             history.push(variables);
             assert.match(query, /routeType\s+scopeName\s+unresolvedScopeCode/);
-            const groupText = reception("group-text", 5);
-            Object.assign(groupText.packet, {
-                routeType: "TRANSPORT_FLOOD",
-                scopeName: "#baltics",
-            });
-            groupText.packet.payload = {
-                __typename: "GroupTextPayload",
-                type: 5,
-                channelHash: "d9",
-                chatMessage: {
-                    channel: { name: "#test" },
-                    claimedSenderName: "Ada",
-                    text: "Ada: On my way",
-                },
-            };
             const groupData = reception("group-data", 6);
             Object.assign(groupData.packet, {
                 routeType: "TRANSPORT_FLOOD",
@@ -176,12 +177,13 @@ test("the Packets histogram refreshes its own rolling tail and zooms to the samp
             });
         }
         if (operationName === "PacketReceptionOverview") {
-            assert.equal(variables.id, uuid("histogram-row"));
+            const selected = variables.id === groupText.id ? groupText : reception("histogram-row");
+            assert.equal(variables.id, selected.id);
             return route.fulfill({
                 json: {
                     data: {
                         meshPacketReceptionById: {
-                            ...reception("histogram-row"),
+                            ...selected,
                             __typename: "MeshPacketReception",
                             broker: null,
                             heardAt: null,
@@ -310,6 +312,18 @@ test("the Packets histogram refreshes its own rolling tail and zooms to the samp
         await scope.waitFor();
     }
     assert.equal(await routeBadge("histogram-row").locator("code").count(), 0);
+    await routeBadge("group-text").click();
+    const message = page.locator(`[data-overview-reception="${groupText.id}"]`);
+    await message.getByText("Group text", { exact: true }).waitFor();
+    const summary = message.getByRole("region", { name: "Summary" });
+    await summary.getByText("Ada", { exact: true }).waitFor();
+    await summary.getByText("On my way", { exact: true }).waitFor();
+    const destination = new URL(await summary.getByRole("link").getAttribute("href"), origin);
+    assert.equal(destination.pathname, "/channels");
+    assert.equal(destination.searchParams.get("message"), uuid("chat"));
+    assert.equal(destination.searchParams.get("channel"), uuid("channel"));
+    assert.doesNotMatch(await message.innerText(), /Message text not shown|Channel hash|Ada:/);
+    await page.getByRole("button", { name: "Close reception details" }).click();
     const showOpenCount = async (count) => {
         await bins.last().hover();
         await page.getByText(`${count} receptions`, { exact: true }).waitFor();
@@ -632,6 +646,7 @@ test(
             regionCode: "KUN",
             role: "REPEATER",
             sourceType: "ObservedAdvert",
+            hasAcceptedAdvert: true,
             location: null,
         };
         await page.addInitScript(() => {
@@ -653,6 +668,9 @@ test(
             switch (operationName) {
                 case "NodeRegistry":
                     data = { meshNodes: connection([registryNode]), minimumAdvertPrefixBytes: 2 };
+                    break;
+                case "NodeObservers":
+                    data = { observers: connection([]) };
                     break;
                 case "NodeActivity":
                     assert.equal(variables.id, registryNode.id);
@@ -739,6 +757,7 @@ test(
                     if (id === "history-11") await partialOverviewHold;
                     if (id === "history-12") await fullOverviewHold;
                     assert.match(query, /matchingNode\s*\{/);
+                    assert.doesNotMatch(query, /\bassessedAt\b/);
                     const { observer } = reception(id);
                     data = {
                         meshPacketReceptionById: {
@@ -759,8 +778,8 @@ test(
                             __typename: "MeshPacketReception",
                             broker: { name: "broker" },
                             heardAt: null,
-                            rssi: -91,
-                            snr: 2,
+                            rssi: id === "history-11" ? null : -91,
+                            snr: id === "history-11" ? 0 : 2,
                             packet: {
                                 ...reception(id).packet,
                                 pathPrefixWidth: "ONE_BYTE",
@@ -774,7 +793,6 @@ test(
                                 id !== "history-12"
                                     ? null
                                     : {
-                                          assessedAt: "2026-11-20T14:00:00Z",
                                           pathKind: "FLOOD_HISTORY",
                                           status: "PARTIAL",
                                           hops: [
@@ -798,7 +816,6 @@ test(
                         const result = data.meshPacketReceptionById;
                         result.packet.routeType = "DIRECT";
                         result.pathAssessment = {
-                            assessedAt: result.arrivedAt,
                             pathKind: "DIRECT_REMAINING_ROUTE",
                             status: "UNSUPPORTED_DIRECT_ASSESSMENT",
                             hops: [],
@@ -1145,7 +1162,7 @@ test(
                 releaseOverview();
             } else {
                 const fallbackBadge = overviewPanel.getByRole("button", {
-                    name: "Advert",
+                    name: "Node advert",
                     exact: true,
                 });
                 await fallbackBadge.focus();
@@ -1169,15 +1186,24 @@ test(
                 assert.ok(
                     await overviewHeading.evaluate((element) => element === document.activeElement),
                 );
-                await overview
-                    .getByRole("region", { name: "Exact packet" })
-                    .getByText("WirePacketCode", { exact: true })
-                    .waitFor();
-                await overview
-                    .getByRole("region", { name: "Reception", exact: true })
-                    .getByText("broker", { exact: true })
-                    .waitFor();
-                await overview.getByText("Unknown — no matching advert").waitFor();
+                const facts = overview.getByRole("region", { name: "Exact packet" });
+                await facts.getByText("WirePacketCode", { exact: true }).waitFor();
+                assert.equal(await facts.locator('dt:text-is("RSSI") + dd').innerText(), "Unknown");
+                assert.equal(await facts.locator('dt:text-is("SNR") + dd').innerText(), "0 dB");
+                const reporter = overview.getByRole("region", { name: "Observer", exact: true });
+                await reporter.getByText("Kaunas observer", { exact: true }).waitFor();
+                assert.equal(await reporter.locator("a, button").count(), 0);
+                const staticCard = reporter.locator(".reception-observer");
+                const background = () =>
+                    staticCard.evaluate((el) => getComputedStyle(el).backgroundColor);
+                const resting = await background();
+                await staticCard.hover();
+                assert.equal(await background(), resting);
+                assert.doesNotMatch(
+                    await reporter.innerText(),
+                    /Repeater|matching advert|RSSI|SNR/,
+                );
+                assert.doesNotMatch(await overview.innerText(), /broker|Technical details/i);
                 const retryAssessment = overview.getByRole("button", {
                     name: /retry.*assessment/i,
                 });
@@ -1189,8 +1215,9 @@ test(
                 );
                 await retryAssessment.click();
                 await retryAssessment.waitFor({ state: "hidden" });
-                const direct = overview.getByRole("region", { name: "Remaining route" });
-                await direct.getByText("Unsupported").waitFor();
+                const direct = overview.getByRole("region", { name: "Path", exact: true });
+                await direct.getByText(/not supported/i).waitFor();
+                assert.doesNotMatch(await direct.innerText(), /View on map|Assessed|no .*hops/i);
                 await direct
                     .getByRole("button", { name: /ab, Unknown, Candidates unknown/i })
                     .waitFor();
@@ -1254,16 +1281,27 @@ test(
         releaseFullOverview();
         await overview.waitFor();
         assert.ok(await copyLink.evaluate((element) => element === document.activeElement));
-        const hearing = overview.getByRole("region", { name: "Reception", exact: true });
-        for (const text of ["Kaunas observer", "Kaunas tower", "Repeater", "Matched by public key"])
+        const hearing = overview.getByRole("region", { name: "Observer", exact: true });
+        for (const text of ["Kaunas observer", "Repeater"])
             await hearing.getByText(text, { exact: true }).waitFor();
+        assert.doesNotMatch(await hearing.innerText(), /RSSI|SNR/);
+        assert.doesNotMatch(
+            await overview.innerText(),
+            /Kaunas tower|Advertised node|Matched by public key|broker|Technical details/i,
+        );
+        const nodeCard = hearing.getByRole("link", { name: /Kaunas observer/ });
+        assert.equal(await nodeCard.getAttribute("href"), `/nodes/${uuid("tower")}`);
+        assert.equal(await nodeCard.locator("a, button").count(), 0);
         assert.equal(await page.getByText("Synthetic fixture", { exact: true }).count(), 0);
-        await page
-            .getByRole("region", { name: "Exact packet" })
-            .getByText("WirePacketCode")
-            .waitFor();
+        const packetFacts = overview.getByRole("region", { name: "Exact packet" });
+        await packetFacts.getByText("WirePacketCode").waitFor();
+        assert.equal(await packetFacts.locator('dt:text-is("RSSI") + dd').innerText(), "-91 dBm");
+        assert.equal(await packetFacts.locator('dt:text-is("SNR") + dd').innerText(), "2 dB");
+        assert.doesNotMatch(await packetFacts.innerText(), /Heard by observer/);
         assert.equal(await page.getByRole("button", { name: /Browse .* hearings/ }).count(), 0);
         await overview.getByText("Loading candidates…", { exact: true }).waitFor();
+        const pathDetails = overview.getByRole("region", { name: "Path", exact: true });
+        assert.doesNotMatch(await pathDetails.innerText(), /Partial|Assessed|not supported/i);
         assert.equal(await overview.locator(".ks-path-hop[data-empty]").count(), 0);
         releaseRelated();
         const retryCandidates = overview.getByRole("button", { name: /retry.*candidate/i });

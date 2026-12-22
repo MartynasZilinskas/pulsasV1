@@ -143,6 +143,11 @@ async function withChannels(options, verify, search = "", scenario = {}) {
         if (target.pathname === "/graphql") {
             const body = request.postDataJSON();
             const query = body.query;
+            if (body.operationName === "NodeObservers") {
+                return route.fulfill({
+                    json: { data: { observers: connection([], false, null) } },
+                });
+            }
             if (query.startsWith("query NodeRegistry(")) {
                 return route.fulfill({
                     json: { data: { meshNodes: connection([], false, null) } },

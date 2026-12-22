@@ -22,7 +22,7 @@
     place-items: center;
     block-size: 1lh;
     flex: 0 0 0.875rem;
-    color: var(--ks-accent);
+    color: var(--ks-muted);
 }
 .node-reference-arrow svg {
     inline-size: 0.875rem;
@@ -41,6 +41,7 @@
 }
 .node-reference-heading {
     justify-content: space-between;
+    color: var(--ks-ink);
     font-size: 0.8125rem;
 }
 .node-reference .node-identity-subtitle {

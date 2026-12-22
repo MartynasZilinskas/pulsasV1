@@ -5,6 +5,9 @@ namespace Pulsas.Persistence;
 
 public static class PostgresWriteErrors
 {
+    public static bool NodeKeyConflict(DbUpdateException exception) =>
+        PublicUniqueViolation(exception) is ("node_information", "IX_node_information_PublicKey");
+
     public static bool GroupAliasConflict(DbUpdateException exception) =>
         PublicUniqueViolation(exception) is ("packet_contents", "ux_packet_contents_display_alias");
 

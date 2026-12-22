@@ -8,13 +8,16 @@ import {
     NeighborCard,
 } from "../../components/nodes/node-evidence-cards";
 import { receptionAgeLabel } from "../../components/packets/packet-table";
+import { PacketTypeBadge } from "../../components/packets/packet-type-badge";
 import { ExplainedBadge } from "../../components/ui/explained-badge";
 import { createTimestampFormatter } from "../../components/ui/timestamp-format";
 import { tooltipHoverDelay } from "../../components/ui/tooltip-delay";
 import { nodeRegistryStore, type MeshNodeRecord } from "../../nodes/node-registry";
 import { trafficTimeZone, trafficTimeZoneLabel } from "../packets/packet-traffic-receptions";
 import type { useNodeDetails } from "./node-details";
+import { NodeHint } from "./node-hint";
 import { nodeName, nodePrefix, nodeRole } from "./node-list";
+import { DeviceUptime, packetCount, statusLabels } from "./observer-values";
 
 type Details = ReturnType<typeof useNodeDetails>;
 export type EvidenceLayout = {
@@ -304,14 +307,55 @@ export function NodeActivity({
     );
 }
 
+function ObserverReception({
+    reception,
+    now,
+    full,
+}: {
+    reception: Details["receptions"][number];
+    now: string;
+    full: boolean;
+}) {
+    const { id, arrivedAt, heardAt, regionCode, packetType } = reception;
+    const arrival = timestamp.format(Date.parse(arrivedAt));
+    const heard = heardAt && timestamp.format(Date.parse(heardAt));
+    return (
+        <div className="ks-evidence-card node-reception" data-reception-id={id}>
+            <NodeHint text={`Received ${arrival}${heard ? ` · Heard ${heard}` : ""}`}>
+                <Link className="node-reception-summary" to="/packets" search={{ reception: id }}>
+                    <PacketTypeBadge code={packetType} passive fullLabel />{" "}
+                    <span className="ks-badge ks-region-badge" data-tone="neutral">
+                        {regionCode ?? "Unknown region"}
+                    </span>{" "}
+                    <time dateTime={arrivedAt}>{receptionAgeLabel(arrivedAt, now)}</time>
+                </Link>
+            </NodeHint>
+            {full && (
+                <div className="node-reception-times">
+                    <span>
+                        Received <time dateTime={arrivedAt}>{arrival}</time>
+                    </span>
+                    {heard && (
+                        <span>
+                            Heard <time dateTime={heardAt ?? undefined}>{heard}</time>
+                        </span>
+                    )}
+                </div>
+            )}
+        </div>
+    );
+}
+
 export function NodeReceptions({
     node,
+    observerOnly,
     details,
     full,
     now,
     layout,
 }: {
     node: MeshNodeRecord;
+    observerOnly: boolean;
     details: Details;
     full: boolean;
     now: string;
@@ -329,28 +373,51 @@ export function NodeReceptions({
     return (
         <section className="node-receptions">
             <div className="node-section-title">
-                <h3>Recent receptions</h3>
-                <Link
-                    to="/packets"
-                    search={{ packetSearch: node.publicKey, packetTypes: ["ADVERT"] }}
-                >
-                    View in Packets
-                </Link>
+                <h3>{observerOnly ? "Recent packets received" : "Recent receptions"}</h3>
+                {observerOnly ? (
+                    details.observer?.id && (
+                        <Link
+                            to="/packets"
+                            search={{
+                                observerIds: [details.observer.id],
+                                packetMode: "receptions",
+                            }}
+                        >
+                            View in Packets
+                        </Link>
+                    )
+                ) : (
+                    <Link
+                        to="/packets"
+                        search={{ packetSearch: node.publicKey, packetTypes: ["ADVERT"] }}
+                    >
+                        View in Packets
+                    </Link>
+                )}
             </div>
             <div className="node-reception-list">
                 {receptionsPending && !receptions.length && (
                     <CardPlaceholders kind="reception" heights={layout} />
                 )}
-                {receptions.map((reception) => (
-                    <AdvertReceptionCard
-                        key={reception.id}
-                        reception={reception}
-                        timestamp={timestamp}
-                        age={receptionAgeLabel(reception.arrivedAt, now)}
-                        expanded={full}
-                        link={<Link to="/packets" search={{ reception: reception.id }} />}
-                    />
-                ))}
+                {receptions.map((reception) =>
+                    observerOnly ? (
+                        <ObserverReception
+                            key={reception.id}
+                            reception={reception}
+                            now={now}
+                            full={full}
+                        />
+                    ) : (
+                        <AdvertReceptionCard
+                            key={reception.id}
+                            reception={reception}
+                            timestamp={timestamp}
+                            age={receptionAgeLabel(reception.arrivedAt, now)}
+                            expanded={full}
+                            link={<Link to="/packets" search={{ reception: reception.id }} />}
+                        />
+                    ),
+                )}
             </div>
             {receptionsError ? (
                 <div className="node-retry">
@@ -374,7 +441,7 @@ export function NodeReceptions({
                         ))}
                 </>
             ) : !receptions.length ? (
-                <p>No advert receptions recorded.</p>
+                <p>{observerOnly ? "No packets received." : "No advert receptions recorded."}</p>
             ) : hasMore || loadingMore ? (
                 <Button
                     className="node-action node-load-more"
@@ -387,6 +454,88 @@ export function NodeReceptions({
                 <p className="node-receptions-end" role="status">
                     All receptions shown.
                 </p>
+            )}
+        </section>
+    );
+}
+
+export function NodeObserverInfo({
+    details,
+    observerOnly,
+    now,
+}: {
+    details: Details;
+    observerOnly: boolean;
+    now: string;
+}) {
+    const { observer, activityPending, activityError, retryActivity } = details;
+    const placeholder = activityPending && <span className="node-placeholder" />;
+    const stats = observer?.packetStats;
+    return (
+        <section className="node-observer-info">
+            <div className="node-section-title">
+                <h3>Observer info</h3>
+            </div>
+            {activityError && (
+                <div className="node-retry">
+                    <span role="alert">Couldn’t load observer info.</span>
+                    <Button
+                        className="node-action"
+                        aria-label="Retry observer info"
+                        onClick={retryActivity}
+                    >
+                        Retry
+                    </Button>
+                </div>
+            )}
+            {activityPending && (
+                <span className="ks-visually-hidden" role="status">
+                    Loading observer info…
+                </span>
+            )}
+            {(!activityError || observer) && (
+                <dl className="node-facts" aria-hidden={activityPending}>
+                    {observerOnly && (
+                        <>
+                            <dt>Status</dt>
+                            <dd>{placeholder || statusLabels[observer?.status ?? "UNKNOWN"]}</dd>
+                            <dt>Last status</dt>
+                            <dd>
+                                {placeholder || (
+                                    <NodeTime
+                                        value={observer?.lastStatusAt ?? null}
+                                        now={now}
+                                        description="Last observer status"
+                                    />
+                                )}
+                            </dd>
+                            <dt>Packets/hour</dt>
+                            <dd>{placeholder || packetCount(stats?.packetsLastHour)}</dd>
+                            <dt>Total packets</dt>
+                            <dd>{placeholder || packetCount(stats?.totalPackets)}</dd>
+                            <dt>Last packet</dt>
+                            <dd>
+                                {placeholder || (
+                                    <NodeTime
+                                        value={stats?.lastPacketAt ?? null}
+                                        now={now}
+                                        description="Last packet received"
+                                    />
+                                )}
+                            </dd>
+                        </>
+                    )}
+                    <dt>Uptime</dt>
+                    <dd>
+                        {placeholder || <DeviceUptime seconds={observer?.deviceUptimeSeconds} />}
+                    </dd>
+                    <dt>Firmware version</dt>
+                    <dd>{placeholder || observer?.firmwareVersion?.trim() || "Unknown"}</dd>
+                    <dt>Hardware model</dt>
+                    <dd>{placeholder || observer?.hardwareModel?.trim() || "Unknown"}</dd>
+                    <dt>Client</dt>
+                    <dd>{placeholder || observer?.clientVersion?.trim() || "Unknown"}</dd>
+                </dl>
             )}
         </section>
     );

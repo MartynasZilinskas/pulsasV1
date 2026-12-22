@@ -62,18 +62,6 @@ query PacketFilterOptions(
     }
 }
 
-fragment ReceptionObserver on MeshObserver {
-    id
-    name
-    publicKey
-    matchingNode {
-        id
-        publicKey
-        name
-        role
-    }
-}
-
 query PacketReceptionOverview($id: ID!) {
     meshPacketReceptionById(id: $id) {
         __typename
@@ -100,7 +88,16 @@ query PacketReceptionOverview($id: ID!) {
                     }
                     payload {
                         ... on AdvertPayload {
+                            publicKey
                             signatureStatus
+                        }
+                        ... on GroupTextPayload {
+                            chatMessage {
+                                id
+                                channel {
+                                    id
+                                }
+                            }
                         }
                         ... on TracePayload {
                             flags
@@ -109,7 +106,6 @@ query PacketReceptionOverview($id: ID!) {
                 }
             }
             pathAssessment {
-                assessedAt
                 pathKind
                 status
                 hops {

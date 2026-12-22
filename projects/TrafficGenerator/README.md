@@ -208,25 +208,41 @@ corrupts reports. Counts below cover one cycle on a fresh database.
 
 The 26 packet publications yield 22 stored receptions, nine wire packets and
 nine payloads. Four jobs go to quarantine, but two are **content** jobs for
-already stored receptions. Two duplicate deliveries add no rows. Neither
-invalid nor valid reports refresh live presence.
+already stored receptions. Two duplicate deliveries add no rows. Only status
+reports refresh live presence, not packet reports.
 
 ## Development view
 
 Run the development Web server with `PULSAS_GATEWAY_URL` pointing to the local
-read-enabled Gateway and `PULSAS_SIMULATOR_URL=http://127.0.0.1:5300`.
+read-enabled Gateway.
 Set `Gateway__WebSocketFrontendOrigin` to the exact Vite origin. In Packets,
 select a reception and open **Full overview → Reception**. The advertised node
 requires full key equality and accepted signed metadata. This does not
 authenticate the publisher or prove presence or forwarding.
 
-With `TrafficGenerator__SimulatedStatus=true`, refresh `/observers` to see the in-memory snapshot.
-The listener is development-only and requires a loopback broker. Network runs
-send status to `pulsas/simulation/{region}/{publicKey}/status`, never into the
-packet queue. The original fixture retains its legacy status topic unless opted
-in. Online reports go stale after 90 seconds without an update. A reported
-disconnect remains offline until a newer report. Anyone on the development
-broker could publish synthetic status. This is not PULSAS-34 live presence.
+By default, network scenarios on `localhost`, `127.0.0.1` or `::1` publish
+`meshcore/{region}/{publicKey}/status`. The Worker persists these synthetic
+reports for **Nodes → Observers**. Reporting stations send a heartbeat every
+15 wall-clock seconds, independent of playback speed. An explicit disconnect
+ends the online session, including when a run stops or completes. The original `Kaunas`
+fixture still sends only start and end statuses. Use an isolated broker and
+database; anyone on the development broker can publish synthetic reports.
+
+Built-in scenarios report synthetic board models (`model`), firmware versions
+(`firmware_version`) and publishing software (`client_version`). For example,
+a RAK4631 running v1.17.0 might report via `meshcore-dev/meshcore-ha:3.0.7`.
+Custom inventories can set `clientVersion` alongside `model` and `firmwareVersion`.
+The Worker retains the last reported values across disconnects. Node overview
+shows the firmware, board, publishing client and last reported device uptime under
+**Observer info**. Synthetic `stats.uptime_secs` advances with wall time from a
+per-device simulated boot and is independent of MQTT reconnects and playback speed.
+
+For the separate in-memory snapshot, use `TrafficGenerator__SimulatedStatus=true`
+as in the examples above and set `PULSAS_SIMULATOR_URL=http://127.0.0.1:5300`
+on Web. This mode requires a loopback broker and sends status only to
+`pulsas/simulation/{region}/{publicKey}/status`, bypassing Worker presence.
+Refresh `/simulated-observers` to see the snapshot. Its stale threshold is
+90 seconds, compared with one minute for Worker presence.
 
 ## Qualification and comparison
 

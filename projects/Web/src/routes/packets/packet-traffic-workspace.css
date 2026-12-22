@@ -725,6 +725,17 @@
     --packets-reception-target: 44px;
     --panel-header-content-size: var(--packets-reception-target);
 }
+.packets-reception-header[data-reception-drilldown] {
+    position: relative;
+    flex-wrap: wrap;
+    gap: 0.25rem;
+}
+.packets-reception-header[data-reception-drilldown] .panel-header-main {
+    flex-basis: min(7.5rem, calc(100% - var(--packets-reception-target) - 0.25rem));
+}
+.packets-reception-header[data-reception-drilldown] .panel-header-edge:last-child {
+    margin-inline-start: auto;
+}
 .ks-reception-header-action,
 .ks-reception-step {
     flex: none;
@@ -750,16 +761,42 @@
     gap: 0.25rem;
     padding-block: 0.125rem;
 }
-.ks-reception-browse .node-icon {
+.ks-reception-details:not(.nodes-overview) .node-icon {
     min-inline-size: var(--packets-reception-target);
     min-block-size: var(--packets-reception-target);
+}
+.ks-reception-browse .node-icon {
     margin-inline-start: auto;
 }
-.ks-reception-browse .node-icon:focus-visible {
+.packets-path-loading {
+    flex: 1 1 0;
+    min-inline-size: 0;
+    color: var(--ks-accent);
+}
+.packets-path-spinner {
+    display: block;
+    box-sizing: border-box;
+    inline-size: 1rem;
+    block-size: 1rem;
+    border: 2px solid currentColor;
+    border-inline-end-color: transparent;
+    border-radius: 50%;
+}
+@media (prefers-reduced-motion: no-preference) {
+    .packets-path-spinner {
+        animation: packets-path-spin 0.75s linear infinite;
+    }
+    @keyframes packets-path-spin {
+        to {
+            rotate: 1turn;
+        }
+    }
+}
+.ks-reception-details:not(.nodes-overview) .node-icon:focus-visible {
     outline: 2px solid var(--ks-focus);
     outline-offset: -2px;
 }
-.ks-reception-browse .node-icon:hover {
+.ks-reception-details:not(.nodes-overview) .node-icon:hover {
     background: var(--ks-accent-wash);
 }
 .ks-reception-step {
@@ -849,8 +886,29 @@
     padding: 0.5rem 0;
     font: inherit;
 }
-.ks-reception-details-scroll .packet-group-context {
-    padding-block: 0.5rem;
+.packets-path-browse {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.25rem 0.5rem;
+    padding: 0.375rem var(--ks-reception-padding);
+    border-block-end: 1px solid var(--ks-rule);
+    color: var(--ks-muted);
+}
+.packets-path-browse code {
+    color: var(--ks-accent);
+    font-family: var(--ks-mono);
+    font-weight: 650;
+}
+.packets-path-position {
+    margin-inline-start: auto;
+    text-align: end;
+}
+.packets-path-browse [role="status"]:empty {
+    display: none;
+}
+.packets-path-browse .ks-reception-step {
+    max-inline-size: 100%;
 }
 .packets-panel-scroll {
     flex: 1;
@@ -866,43 +924,6 @@
     background: var(--ks-ground);
     color: var(--ks-muted);
     font-size: 0.8125rem;
-}
-.packet-technical {
-    margin-block-start: 0.5rem;
-    padding-block: 0.25rem;
-    border-block-start: 1px solid var(--ks-rule);
-}
-.packet-technical button {
-    display: flex;
-    align-items: center;
-    gap: 0.375rem;
-    min-block-size: var(--packets-reception-target);
-    inline-size: 100%;
-    padding: 0;
-    border: 0;
-    background: transparent;
-    color: inherit;
-    font: inherit;
-    font-weight: 625;
-    cursor: pointer;
-}
-.packet-technical button::before {
-    content: "";
-    inline-size: 0.375rem;
-    block-size: 0.375rem;
-    border-block-start: 1.5px solid;
-    border-inline-end: 1.5px solid;
-    rotate: 45deg;
-}
-.packet-technical button[aria-expanded="true"]::before {
-    rotate: 135deg;
-}
-.packet-technical button:focus-visible {
-    outline: 2px solid var(--ks-focus);
-    outline-offset: -2px;
-}
-.packet-technical button:is(:hover, :focus-visible) {
-    background: var(--ks-accent-wash);
 }
 
 @media (hover: hover) {
@@ -940,6 +961,14 @@
 }
 .ks-reception-header-action:active {
     background: var(--ks-rule);
+}
+.packets-reception-arrow:not([data-disabled]):active,
+.packets-reception-arrow[aria-busy="true"] {
+    background: var(--ks-accent-wash);
+    color: var(--ks-accent);
+}
+.packets-reception-arrow[aria-busy="true"] {
+    cursor: progress;
 }
 .packets-view-overview:not([data-disabled]):active {
     background: var(--ks-rule);

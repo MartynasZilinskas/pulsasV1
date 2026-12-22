@@ -9,6 +9,7 @@ using Pulsas.MeshCore.Packets;
 using Pulsas.PacketProcessing.Contracts.Paths;
 using Pulsas.Persistence;
 using Pulsas.Persistence.Analytics;
+using Pulsas.Persistence.Observers;
 using Pulsas.Persistence.Packets;
 using Pulsas.Persistence.Paths;
 using Pulsas.Persistence.Receptions;
@@ -44,7 +45,14 @@ public class ReceptionReadManager(IDbContextFactory<TrackingDbContext> dbFactory
                         row.Observer.PublicKey,
                         row.Observer.Name,
                         row.Observer.ModifiedAt,
-                        row.Observer.LastOnlineAt
+                        row.Observer.LastOnlineAt,
+                        row.Observer.LastStatusAt,
+                        row.Observer.OnlineSince,
+                        row.Observer.StatusRegionCode,
+                        row.Observer.FirmwareVersion,
+                        row.Observer.HardwareModel,
+                        row.Observer.ClientVersion,
+                        row.Observer.DeviceUptimeSeconds
                     ),
                     new BrokerRow(row.BrokerId, BrokerLabel(row.Broker.Endpoint)),
                     new RegionRow(
@@ -230,6 +238,33 @@ public class ReceptionReadManager(IDbContextFactory<TrackingDbContext> dbFactory
                 filter
             )
             .Select(Reception)
+            .SingleOrDefaultAsync(cancellationToken);
+    }
+
+    private static readonly Expression<Func<StoredObserver, ObserverRow>> ObserverProjection =
+        row =>
+            new(
+                row.Id,
+                row.PublicKey,
+                row.Name,
+                row.ModifiedAt,
+                row.LastOnlineAt,
+                row.LastStatusAt,
+                row.OnlineSince,
+                row.StatusRegionCode,
+                row.FirmwareVersion,
+                row.HardwareModel,
+                row.ClientVersion,
+                row.DeviceUptimeSeconds
+            );
+
+    public async Task<ObserverRow?> ReadObserverAsync(Guid id, CancellationToken cancellationToken)
+    {
+        await using var db = await dbFactory.CreateDbContextAsync(cancellationToken);
+        return await db
+            .Observers.AsNoTracking()
+            .Where(row => row.Id == id)
+            .Select(ObserverProjection)
             .SingleOrDefaultAsync(cancellationToken);
     }
 
@@ -429,7 +464,8 @@ public class ReceptionReadManager(IDbContextFactory<TrackingDbContext> dbFactory
         if (online is { } isOnline && onlineAfter is { } cutoff)
         {
             query = query.Where(row =>
-                (row.LastOnlineAt != null && row.LastOnlineAt > cutoff) == isOnline
+                (row.OnlineSince != null && row.LastStatusAt != null && row.LastStatusAt > cutoff)
+                == isOnline
             );
         }
         if (after is not null)
@@ -447,12 +483,53 @@ public class ReceptionReadManager(IDbContextFactory<TrackingDbContext> dbFactory
                 .OrderByDescending(row => row.ModifiedAt)
                 .ThenByDescending(row => row.Id)
                 .Take(limit)
-                .Select(row => new ObserverRow(
-                    row.Id,
-                    row.PublicKey,
-                    row.Name,
-                    row.ModifiedAt,
-                    row.LastOnlineAt
+                .Select(ObserverProjection)
+                .ToArrayAsync(cancellationToken),
+        ];
+    }
+
+    public async Task<ImmutableArray<ObserverRow>> ReadObserversByPublicKeysAsync(
+        IReadOnlyList<byte[]> publicKeys,
+        CancellationToken cancellationToken
+    )
+    {
+        await using var db = await dbFactory.CreateDbContextAsync(cancellationToken);
+        var keys = publicKeys.ToArray();
+        return
+        [
+            .. await db
+                .Observers.AsNoTracking()
+                .Where(row => keys.Contains(row.PublicKey))
+                .Select(ObserverProjection)
+                .ToArrayAsync(cancellationToken),
+        ];
+    }
+
+    public async Task<ImmutableArray<ObserverPacketStats>> ReadObserverPacketStatsAsync(
+        IReadOnlyList<Guid> ids,
+        Instant now,
+        CancellationToken cancellationToken
+    )
+    {
+        await using var db = await dbFactory.CreateDbContextAsync(cancellationToken);
+        var keys = ids.ToArray();
+        var from = ReceptionPredicates.StoredBoundary(now - Duration.FromHours(1));
+        var to = ReceptionPredicates.StoredBoundary(now);
+        return
+        [
+            .. await db
+                .MeshPacketReceptions.Where(row => keys.Contains(row.ObserverId))
+                .GroupBy(row => row.ObserverId)
+                .Select(group => new ObserverPacketStats(
+                    group.Key,
+                    group.LongCount(row => row.ArrivedAt >= from && row.ArrivedAt < to),
+                    group.LongCount(),
+                    group.Max(row => row.ArrivedAt),
+                    group
+                        .OrderByDescending(row => row.ArrivedAt)
+                        .ThenByDescending(row => row.Id)
+                        .Select(row => row.RegionCode)
+                        .First()
                 ))
                 .ToArrayAsync(cancellationToken),
         ];

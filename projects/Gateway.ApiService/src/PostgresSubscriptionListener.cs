@@ -61,6 +61,9 @@ internal class PostgresSubscriptionListener(
     public IAsyncEnumerable<Guid> ReadChangedNodesAsync(CancellationToken cancellationToken) =>
         ReadAsync(LiveNotifications.NodeChanged, null, cancellationToken);
 
+    public IAsyncEnumerable<Guid> ReadChangedObserversAsync(CancellationToken cancellationToken) =>
+        ReadAsync(LiveNotifications.ObserverChanged, null, cancellationToken);
+
     private async IAsyncEnumerable<Guid> ReadAsync(
         string topic,
         Guid? channelId,
@@ -158,7 +161,7 @@ internal class PostgresSubscriptionListener(
                 await db.OpenAsync(stoppingToken);
                 // LISTEN is connection state, not an application data read/write.
                 await using var listen = new NpgsqlCommand(
-                    $"LISTEN {LiveNotifications.ReceptionProcessed}; LISTEN {LiveNotifications.ChannelMessageAdded}; LISTEN {LiveNotifications.ChannelMessageUpserted}; LISTEN {LiveNotifications.NodeChanged};",
+                    $"LISTEN {LiveNotifications.ReceptionProcessed}; LISTEN {LiveNotifications.ChannelMessageAdded}; LISTEN {LiveNotifications.ChannelMessageUpserted}; LISTEN {LiveNotifications.NodeChanged}; LISTEN {LiveNotifications.ObserverChanged};",
                     db
                 );
                 await listen.ExecuteNonQueryAsync(stoppingToken);

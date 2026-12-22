@@ -10,4 +10,6 @@ public interface IReceptionLiveReadManager
         ReceptionFilter filter,
         CancellationToken cancellationToken
     );
+
+    Task<ObserverRow?> ReadObserverAsync(Guid id, CancellationToken cancellationToken);
 }

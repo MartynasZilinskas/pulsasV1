@@ -46,7 +46,7 @@ internal static class ReceptionPredicates
 
     // Round both bounds up to the next representable PostgreSQL instant so that
     // inclusive lower and exclusive upper comparisons retain their membership.
-    private static Instant StoredBoundary(Instant instant)
+    internal static Instant StoredBoundary(Instant instant)
     {
         const int ticksPerMicrosecond = 10;
         var ticks = instant.ToUnixTimeTicks();

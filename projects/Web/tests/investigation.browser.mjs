@@ -19,6 +19,7 @@ const node = {
     publicKey: "abcd",
     role: "REPEATER",
     sourceType: "ObservedAdvert",
+    hasAcceptedAdvert: true,
     location: { longitude: 24, latitude: 55 },
 };
 const connection = (nodes, endCursor = null, startCursor = null) => ({
@@ -124,6 +125,9 @@ async function open(t, mockHistory = () => connection([]), catalog = {}) {
         switch (operationName) {
             case "NodeRegistry":
                 data = { meshNodes: connection([]) };
+                break;
+            case "NodeObservers":
+                data = { observers: connection([]) };
                 break;
             case "MapNodeDetails":
                 assert.equal(variables.id, nodeId);
@@ -1214,11 +1218,12 @@ test(
         assert.deepEqual(new URL(page.url()).searchParams, selectedSearch);
         const inspector = page.getByRole("region", { name: "Reception details", exact: true });
         await inspector.getByText("DEEP002", { exact: true }).waitFor();
-        const fact = (name) => inspector.locator(`dt:text-is("${name}") + dd`).textContent();
-        assert.equal(await fact("Role"), "Repeater");
-        assert.equal(await fact("Advert name"), "Hilltop");
-        assert.equal(await fact("Observer"), "Kaunas observer");
-        assert.equal(await fact("RSSI"), "-90 dBm");
+        const summary = inspector.getByRole("region", { name: "Summary", exact: true });
+        await summary.getByText("Repeater", { exact: true }).waitFor();
+        await summary.getByText("Hilltop", { exact: true }).waitFor();
+        const observer = inspector.getByRole("region", { name: "Observer", exact: true });
+        await observer.getByText("Kaunas observer", { exact: true }).waitFor();
+        assert.match(await observer.innerText(), /-90 dBm/);
         assert.deepEqual(
             history()
                 .filter(({ aroundReceptionId }) => !aroundReceptionId)

@@ -11,7 +11,18 @@ const group = uuid(10),
     standalone = uuid(3);
 const at = (second) => `2026-11-20T14:00:0${second}Z`;
 const sequenceTime = (n) => new Date(Date.parse(at(0)) + n * 2).toISOString();
-const observer = { id: uuid(20), name: "Vilnius 1", publicKey: `0c3222${"8".repeat(52)}c4878a` };
+const observerKeyHex = `0c3222${"8".repeat(52)}c4878a`;
+const observer = {
+    id: uuid(20),
+    name: "Vilnius 1",
+    publicKey: observerKeyHex,
+    matchingNode: {
+        id: uuid(44),
+        publicKey: observerKeyHex,
+        name: "Vilnius tower",
+        role: "REPEATER",
+    },
+};
 const advertiser = {
     id: uuid(21),
     publicKey: `A1${"e".repeat(62)}`,
@@ -19,6 +30,7 @@ const advertiser = {
     role: "REPEATER",
     advertPathPrefixWidth: "ONE_BYTE",
     sourceType: "ObservedAdvert",
+    hasAcceptedAdvert: true,
     regionCode: "VNO",
     location: null,
 };
@@ -30,7 +42,7 @@ const payload = {
     publicKey: advertiser.publicKey.toLowerCase(),
     signatureStatus: "VERIFIED",
 };
-const hearing = (id) => ({
+const hearing = (id, pathHops = []) => ({
     __typename: "MeshPacketReception",
     id,
     sharedPayloadId: group,
@@ -45,7 +57,7 @@ const hearing = (id) => ({
         payload,
         routeType: "TRANSPORT_FLOOD",
         scopeName: "#lt",
-        pathHops: [],
+        pathHops,
         pathPrefixWidth: "ONE_BYTE",
     },
     pathAssessment: null,
@@ -141,8 +153,14 @@ test("Groups use authoritative history, bounded evidence and shared reception se
         holdHistory,
         holdLookup,
         holdOverview,
+        holdParent,
         holdPath,
+        holdNextReception,
+        failNextReception = false,
         holdMembership,
+        holdReception,
+        pathHops,
+        mappedReception,
         displacePath = false,
         failPath = false,
         failOverview = false,
@@ -234,6 +252,8 @@ test("Groups use authoritative history, bounded evidence and shared reception se
             });
         }
         requests.push({ operationName, ...v });
+        if (operationName === "GroupReceptions" && !/matchingNode\s*\{/.test(query))
+            errors.push("Group receptions did not request the observer's matching node");
         if (operationName === "GroupOverview") {
             await holdOverview;
             if (failOverview)
@@ -258,6 +278,10 @@ test("Groups use authoritative history, bounded evidence and shared reception se
                         },
                     },
                 });
+        }
+        if (operationName === "GroupReceptions" && v.after) {
+            await holdNextReception;
+            if (failNextReception) return route.fulfill({ status: 503 });
         }
         if (failMembership && operationName === "GroupReceptions" && v.reception)
             return route.fulfill({ json: { errors: [{ message: "Membership unavailable" }] } });
@@ -292,12 +316,16 @@ test("Groups use authoritative history, bounded evidence and shared reception se
         };
         const paths = [
             path("short", ["a1", "b2"], 2),
-            path("long", ["a1", "b2", "d4"], 3),
-            path("third", ["a1", "c3", "d4"], 2),
+            path(
+                "long",
+                pathHops?.map((hop) => hop.prefix) ?? ["a1", "b2", "d4"],
+                v.scope === "FULL" ? 3 : 2,
+            ),
+            path("third", ["a1", "c3", "a1"], 2),
         ];
         if (v.scope === "FULL" || displacePath) paths.unshift(path("empty", [], 2));
         const edge = (id) => ({
-            node: hearing(id),
+            node: id === mappedReception?.id ? mappedReception : hearing(id),
             matchesWire: id === other,
             matchesSelection: !unmatched || id !== other,
             possibleRepeat: id === other,
@@ -324,7 +352,9 @@ test("Groups use authoritative history, bounded evidence and shared reception se
             ]),
             receptions: v.reception
                 ? connection([edge(v.reception)])
-                : connection([edge(v.after ? other : rx)], v.after ? null : "next-rx"),
+                : v.after
+                  ? connection(v.scope === "FULL" ? [edge(other), edge(uuid(4))] : [edge(other)])
+                  : connection([edge(rx)], "next-rx"),
         };
         let history = nodes(updated ? [failure, item] : [item, failure]);
         if (adjacentGroup) {
@@ -372,7 +402,21 @@ test("Groups use authoritative history, bounded evidence and shared reception se
             {
                 NodeRegistry: {
                     minimumAdvertPrefixBytes: 1,
-                    meshNodes: nodes([advertiser]),
+                    meshNodes: nodes(
+                        mappedReception
+                            ? [
+                                  { ...advertiser, location: { longitude: 24, latitude: 55 } },
+                                  {
+                                      ...observer,
+                                      id: uuid(44),
+                                      role: null,
+                                      actsAsObserver: true,
+                                      hasAcceptedAdvert: false,
+                                      location: null,
+                                  },
+                              ]
+                            : [advertiser],
+                    ),
                 },
                 InitialMapCenter: { initialMapCenter: null },
                 GroupMapAssessments: {
@@ -419,13 +463,21 @@ test("Groups use authoritative history, bounded evidence and shared reception se
                     meshPacketReceptions: nodes([hearing(other), hearing(rx), failure]),
                 },
                 PacketReceptionOverview: {
-                    meshPacketReceptionById: v.id === standalone ? failure : hearing(v.id),
+                    meshPacketReceptionById:
+                        v.id === standalone
+                            ? failure
+                            : v.id === mappedReception?.id
+                              ? mappedReception
+                              : hearing(v.id, pathHops),
                 },
+                PacketPathCandidates: { meshPacketReceptionById: mappedReception },
             }[operationName] ??
             (operationName.startsWith("Group")
                 ? { meshPacketGroupById: { ...item, evidence } }
                 : null);
         if (operationName === "PacketGroupsByIds") await holdLookup;
+        if (operationName === "PacketGroup") await holdParent;
+        if (operationName === "PacketReceptionOverview") await holdReception;
         if (!data) errors.push(operationName);
         return route.fulfill({ json: { data } });
     });
@@ -446,6 +498,7 @@ test("Groups use authoritative history, bounded evidence and shared reception se
     const shortPath = observations.getByRole("button", { name: /^2H a1 b2\b/i });
     const longPath = observations.getByRole("button", { name: /^3H a1 b2 d4\b/i });
     const advanceReconciliation = () => page.evaluate(() => window.reconcile());
+    const background = (card) => card.evaluate((el) => getComputedStyle(el).backgroundColor);
     const waitForLive = (id) =>
         page.waitForFunction(
             async (id) =>
@@ -453,6 +506,518 @@ test("Groups use authoritative history, bounded evidence and shared reception se
                     .receptions[0]?.id === id,
             id,
         );
+    await t.test(
+        "stepping along a path keeps the layout stable across loading and optional observer times",
+        async (t) => {
+            t.after(async () => {
+                pathHops = undefined;
+                mappedReception = undefined;
+                await page.emulateMedia({ reducedMotion: "reduce" });
+                await page.setViewportSize({ width: 1440, height: 900 });
+            });
+            pathHops = ["a1", "b2", "d4", "e5", "f6", "07", "18", "29", "30"].map((prefix) => ({
+                prefix,
+            }));
+            mappedReception = {
+                ...hearing(rx, pathHops),
+                heardAt: at(1),
+                observer: {
+                    id: uuid(45),
+                    name: "West",
+                    publicKey: "ab".repeat(32),
+                    matchingNode: null,
+                },
+            };
+            await page.setViewportSize({ width: 1440, height: 540 });
+            await page.goto(
+                `${origin}/packets?group=${group}&reception=${other}&inspect=reception&path=long`,
+            );
+            const details = page.getByRole("region", { name: "Reception details", exact: true });
+            await details.getByText("Load more receptions").click();
+            await details.getByText("2 of 2", { exact: true }).waitFor();
+            await details.locator(`[data-overview-reception="${other}"]`).waitFor();
+            const heard = details.getByText("Heard by observer", { exact: true });
+            assert.equal(await heard.count(), 0);
+            assert.equal(await details.getByRole("button", { name: /Inspect hop/ }).count(), 9);
+            await page.evaluate(() => document.fonts.ready.then(() => true));
+            const layout = (panel = details) =>
+                panel.evaluate((el) => {
+                    const top = (selector) =>
+                        el.querySelector(selector)?.getBoundingClientRect().top ?? null;
+                    return {
+                        toolbar: top(".ks-reception-browse"),
+                        position: top(".packets-path-position"),
+                        facts: top('[aria-label="Exact packet"]'),
+                        arrival: top(".group-arrivals time"),
+                        signal: [...el.querySelectorAll(".group-arrivals dt")]
+                            .filter((term) => ["RSSI", "SNR"].includes(term.textContent))
+                            .map((term) => term.getBoundingClientRect().top),
+                        summary: top('[aria-label="Summary"]'),
+                        observer: top('[aria-label="Observer"]'),
+                        path: top('[aria-label="Path"]'),
+                        scroll: el.querySelector("[data-overview-reception]")?.scrollTop,
+                    };
+                });
+            const scroll = details.locator("[data-overview-reception]");
+            await scroll.evaluate((el) => {
+                el.scrollTop = 64;
+            });
+            assert.equal(await scroll.evaluate((el) => el.scrollTop), 64);
+            const before = await layout();
+            assert.equal(before.signal.length, 2);
+            const membership = Promise.withResolvers();
+            const overview = Promise.withResolvers();
+            holdMembership = membership.promise;
+            holdReception = overview.promise;
+            try {
+                const requested = (name) =>
+                    page.waitForRequest(
+                        (request) =>
+                            request.url() === `${origin}/graphql` &&
+                            request.postDataJSON().operationName === name,
+                    );
+                const checking = requested("GroupReceptions");
+                const loading = requested("PacketReceptionOverview");
+                const previous = details.getByRole("button", { name: "Previous", exact: true });
+                const arrowBox = await previous.boundingBox();
+                await previous.click();
+                await checking;
+                const duringCheck = await layout();
+                assert.deepEqual(await previous.boundingBox(), arrowBox);
+                assert.ok(await previous.isDisabled());
+                assert.ok(await previous.evaluate((el) => el === document.activeElement));
+                assert.equal(await previous.getAttribute("aria-busy"), "true");
+                const spinner = previous.locator(".packets-path-spinner");
+                assert.ok(await spinner.isVisible());
+                assert.equal(await spinner.evaluate((el) => el.getAnimations().length), 0);
+                await page.emulateMedia({ reducedMotion: "no-preference" });
+                assert.ok(await spinner.evaluate((el) => el.getAnimations().length > 0));
+                assert.equal(new URL(page.url()).searchParams.get("reception"), other);
+                membership.resolve();
+                await loading;
+                assert.deepEqual(duringCheck, before);
+                assert.deepEqual(await layout(), before);
+                assert.equal(await previous.getAttribute("aria-busy"), "true");
+                assert.equal(new URL(page.url()).searchParams.get("reception"), other);
+                overview.resolve();
+                await details.locator(`[data-overview-reception="${rx}"]`).waitFor();
+                await details.getByText("1 of 2", { exact: true }).waitFor();
+                assert.notEqual(await previous.getAttribute("aria-busy"), "true");
+                assert.equal(await spinner.count(), 0);
+                assert.equal(await details.getByText(/Possible repeat/).count(), 0);
+                assert.ok(await heard.isVisible());
+                assert.deepEqual(await layout(), before);
+                const next = details.getByRole("button", { name: "Next", exact: true });
+                await next.click();
+                await details.locator(`[data-overview-reception="${other}"]`).waitFor();
+                await details.getByText(/Possible repeat/).waitFor();
+                assert.equal(await heard.count(), 0);
+                assert.deepEqual(await layout(), before);
+
+                // Removing the notices below Path must not clamp the scroll position.
+                await scroll.evaluate((el) => {
+                    el.scrollTop = el.scrollHeight;
+                });
+                const bottom = await layout();
+                assert.ok(bottom.scroll > before.scroll);
+                await previous.press("ArrowUp");
+                await details.getByText("1 of 2", { exact: true }).waitFor();
+                assert.deepEqual(await layout(), bottom);
+                await next.press("ArrowDown");
+                await details.getByText(/Possible repeat/).waitFor();
+                assert.deepEqual(await layout(), bottom);
+
+                await scroll.evaluate((el) => {
+                    el.scrollTop = 0;
+                });
+                const grip = page.getByRole("separator", { name: "Resize reception details" });
+                await grip.press("End");
+                const narrow = await layout();
+                await previous.click();
+                await details.getByText("1 of 2", { exact: true }).waitFor();
+                assert.deepEqual(await layout(), narrow);
+
+                await page.setViewportSize({ width: 360, height: 800 });
+                const drawer = page.getByRole("dialog", { name: "Reception details" });
+                await drawer.getByText("1 of 2", { exact: true }).waitFor();
+                const mobile = await layout(drawer);
+                await drawer.getByRole("button", { name: "Next", exact: true }).click();
+                await drawer.getByText(/Possible repeat/).waitFor();
+                assert.deepEqual(await layout(drawer), mobile);
+            } finally {
+                holdMembership = undefined;
+                holdReception = undefined;
+                membership.resolve();
+                overview.resolve();
+            }
+        },
+    );
+    await t.test("failed and abandoned steps keep the current reception selected", async () => {
+        await page.goto(
+            `${origin}/packets?group=${group}&reception=${rx}&inspect=reception&path=long`,
+        );
+        const details = page.getByRole("region", { name: "Reception details", exact: true });
+        await details.getByText("1 of 2", { exact: true }).waitFor();
+        await details.locator(`[data-overview-reception="${rx}"]`).waitFor();
+        const gate = Promise.withResolvers();
+        try {
+            failMembership = true;
+            await details.getByRole("button", { name: "Next", exact: true }).click();
+            const retry = details.getByRole("button", { name: /retry/i });
+            await retry.waitFor();
+            assert.equal(new URL(page.url()).searchParams.get("reception"), rx);
+            failMembership = false;
+            holdReception = gate.promise;
+            const requested = page.waitForRequest(
+                (request) =>
+                    request.url() === `${origin}/graphql` &&
+                    request.postDataJSON().operationName === "PacketReceptionOverview",
+            );
+            await retry.click();
+            await requested;
+            await details.getByRole("button", { name: "Back to group overview" }).click();
+            await panel.waitFor();
+        } finally {
+            failMembership = false;
+            holdReception = undefined;
+            gate.resolve();
+        }
+        await panel.locator('[aria-current="true"]').waitFor();
+        const search = new URL(page.url()).searchParams;
+        assert.equal(search.get("reception"), rx);
+        assert.equal(search.get("inspect"), null);
+    });
+    await t.test("View on map isolates one reception and Back restores its group", async () => {
+        const selected = hearing(other);
+        mappedReception = {
+            ...selected,
+            observer: { ...observer, matchingNode: null },
+            heardAt: at(4),
+            packet: { ...selected.packet, pathHops: [{ prefix: "a1" }] },
+            pathAssessment: {
+                pathKind: "FLOOD_HISTORY",
+                status: "RESOLVED",
+                hops: [
+                    {
+                        position: 0,
+                        prefix: "a1",
+                        width: 1,
+                        outcome: "RESOLVED",
+                        selectedCandidate: { nodeId: advertiser.id },
+                        candidates: { items: [], hasMore: false },
+                    },
+                ],
+            },
+        };
+        try {
+            await page.goto(
+                `${origin}/packets?group=${group}&reception=${other}&inspect=reception&path=long&evidence=all&from=${at(0)}&to=${at(7)}`,
+            );
+            const inspector = page.locator(`[data-overview-reception="${other}"]`);
+            const observerCard = inspector.getByRole("region", { name: "Observer", exact: true });
+            const observerLink = observerCard.locator(`a[href="/nodes/${uuid(44)}"]`);
+            await observerLink.waitFor();
+            const route = inspector.getByRole("region", { name: "Path", exact: true });
+            assert.doesNotMatch(await route.innerText(), /\bResolved\b|Assessed|not supported/i);
+            await route.getByText("a1", { exact: true }).waitFor();
+            assert.match(await observerCard.locator(".ks-role-badge").innerText(), /Unknown/);
+            assert.match(
+                await observerCard.locator(".ks-badge-modifiers").textContent(),
+                /Observer/,
+            );
+            assert.doesNotMatch(await observerCard.innerText(), /Repeater|matching advert/);
+            const summary = inspector.getByRole("region", { name: "Summary", exact: true });
+            const summaryLink = summary.locator(`a[href="/nodes/${advertiser.id}"]`);
+            await summaryLink.waitFor();
+            assert.doesNotMatch(await summary.innerText(), /Signature|Verified/i);
+            for (const colorScheme of ["dark", "light"]) {
+                await page.emulateMedia({ colorScheme });
+                await page.locator(`html[data-theme="${colorScheme}"]`).waitFor();
+                await page.mouse.move(0, 0);
+                const color = (element) => element.evaluate((el) => getComputedStyle(el).color);
+                const ink = await color(inspector);
+                for (const card of [summaryLink, observerLink]) {
+                    assert.equal(await color(card.locator(".node-reference-heading strong")), ink);
+                    const arrow = await color(card.locator(".node-reference-arrow"));
+                    const muted = await color(card.locator(".ks-public-key"));
+                    assert.ok(arrow === ink || arrow === muted, `Expected neutral arrow: ${arrow}`);
+                }
+                const summaryBackground = await background(summaryLink);
+                assert.equal(
+                    summaryBackground,
+                    colorScheme === "light" ? "rgb(243, 245, 247)" : "rgb(24, 24, 24)",
+                );
+                const nameSize = (card) =>
+                    card
+                        .locator(".node-reference-heading strong")
+                        .evaluate((el) => parseFloat(getComputedStyle(el).fontSize));
+                assert.ok((await nameSize(summaryLink)) > (await nameSize(observerLink)));
+                const hasAvatarOutline = await summaryLink
+                    .locator('[data-slot="avatar"]')
+                    .evaluate((el) => {
+                        const style = getComputedStyle(el);
+                        return (
+                            style.outlineStyle !== "none" &&
+                            style.outlineColor !== "rgba(0, 0, 0, 0)"
+                        );
+                    });
+                assert.equal(hasAvatarOutline, colorScheme === "light");
+                const resting = await background(observerLink);
+                await summaryLink.hover();
+                const highlight = await background(summaryLink);
+                assert.notEqual(highlight, summaryBackground);
+                await observerLink.hover();
+                assert.notEqual(await background(observerLink), resting);
+                assert.equal(await background(observerLink), highlight);
+                await page.mouse.move(0, 0);
+                assert.equal(await background(observerLink), resting);
+            }
+            for (const [label, second] of [
+                ["Server arrival", 5],
+                ["Heard by observer", 4],
+            ]) {
+                const time = inspector.locator(`dt:text-is("${label}") + dd time`);
+                assert.equal(await time.getAttribute("datetime"), at(second));
+                assert.doesNotMatch(await time.innerText(), /2026|GMT|Unknown/);
+                await time.hover();
+                const hint = page.getByRole("tooltip").filter({ hasText: `16:00:0${second}` });
+                await hint.waitFor();
+                assert.match(await hint.innerText(), /2026.*GMT\+2/);
+            }
+            await inspector.getByText("View on map").click();
+            await page.getByRole("region", { name: "Map workspace" }).waitFor();
+            const search = new URL(page.url()).searchParams;
+            assert.equal(search.get("reception"), other);
+            assert.equal(search.get("packetMode"), "receptions");
+            assert.equal(Date.parse(search.get("from")), Date.parse(at(0)));
+            assert.equal(Date.parse(search.get("to")), Date.parse(at(7)));
+            for (const key of ["group", "path", "evidence", "inspect"]) assert.ok(!search.has(key));
+            await page.goBack();
+            await inspector.getByText("View on map").waitFor();
+            assert.equal(new URL(page.url()).searchParams.get("group"), group);
+            await page.getByRole("button", { name: "Back to group overview" }).click();
+            await panel.locator('[aria-current="true"]').waitFor();
+        } finally {
+            mappedReception = undefined;
+        }
+    });
+    await t.test(
+        "the drilldown browses only the verified path and scope across pages",
+        async () => {
+            const details = page.getByRole("region", { name: "Reception details", exact: true });
+            const previous = details.getByRole("button", { name: "Previous", exact: true });
+            const next = details.getByRole("button", { name: "Next", exact: true });
+            const location = () => new URL(page.url()).searchParams;
+            const open = (id) =>
+                page.goto(
+                    `${origin}/packets?group=${group}&reception=${id}&inspect=reception&evidence=all`,
+                );
+            const start = requests.length;
+            await open(other);
+            await details.getByText("Load more receptions").click();
+            await details.getByText("2 of 3", { exact: true }).waitFor();
+            assert.equal(location().get("reception"), other);
+            await next.click();
+            await details.getByText("3 of 3", { exact: true }).waitFor();
+            assert.equal(location().get("reception"), uuid(4));
+            assert.equal(location().get("path"), "long");
+            assert.equal(location().get("evidence"), "all");
+            assert.ok(await next.isDisabled());
+            await next.press("ArrowUp");
+            await details.getByText("2 of 3", { exact: true }).waitFor();
+            assert.equal(location().get("reception"), other);
+            await open(rx);
+            await details.getByText("1 of 3", { exact: true }).waitFor();
+            const context = details.locator(".packets-path-browse");
+            const position = context.getByText(/1 of 3 on this path/i);
+            await position.waitFor();
+            const groupCode = context.getByText("G-7K3M9X2W", { exact: true });
+            for (const colorScheme of ["dark", "light"]) {
+                await page.emulateMedia({ colorScheme });
+                await page.locator(`html[data-theme="${colorScheme}"]`).waitFor();
+                assert.ok(
+                    await groupCode.evaluate((el) => {
+                        const sample = document.createElement("span");
+                        sample.style.color = "var(--ks-accent)";
+                        el.after(sample);
+                        const accent = getComputedStyle(sample).color;
+                        sample.remove();
+                        return getComputedStyle(el).color === accent;
+                    }),
+                );
+            }
+            const rightEdge = await context.evaluate(
+                (el) =>
+                    el.getBoundingClientRect().right -
+                    parseFloat(getComputedStyle(el).paddingRight),
+            );
+            const label = await position.boundingBox();
+            assert.ok(Math.abs(label.x + label.width - rightEdge) <= 1);
+            assert.ok(await previous.isDisabled());
+            failNextReception = true;
+            try {
+                await next.click();
+                await details.getByRole("button", { name: /retry/i }).waitFor();
+                assert.equal(location().get("reception"), rx);
+            } finally {
+                failNextReception = false;
+            }
+            await details.getByRole("button", { name: /retry/i }).click();
+            await details.getByText("2 of 3", { exact: true }).waitFor();
+            assert.equal(location().get("reception"), other);
+            const pages = requests
+                .slice(start)
+                .filter((r) => r.operationName === "GroupReceptions" && !r.reception);
+            assert.ok(pages.some((r) => r.after === "next-rx"));
+            assert.ok(pages.every((r) => r.path === "long" && r.scope === "FULL"));
+            try {
+                await page.setViewportSize({ width: 360, height: 800 });
+                const mobile = page.getByRole("dialog").locator(".packets-path-browse");
+                await mobile.getByText(/2 of 3 on this path/i).waitFor();
+                assert.ok(await mobile.evaluate((el) => el.scrollWidth <= el.clientWidth));
+                const drawer = page.getByRole("dialog");
+                const strip = await mobile.boundingBox();
+                await drawer.getByRole("button", { name: "Previous", exact: true }).click();
+                await mobile.getByText(/1 of 3 on this path/i).waitFor();
+                assert.deepEqual(await mobile.boundingBox(), strip);
+            } finally {
+                await page.setViewportSize({ width: 1440, height: 900 });
+            }
+        },
+    );
+    await t.test("leaving the drilldown cancels a pending page step", async () => {
+        const gate = Promise.withResolvers();
+        await page.goto(
+            `${origin}/packets?group=${group}&reception=${rx}&inspect=reception&path=long`,
+        );
+        const details = page.getByRole("region", { name: "Reception details", exact: true });
+        await details.getByText("1 of 2", { exact: true }).waitFor();
+        holdNextReception = gate.promise;
+        try {
+            const requested = page.waitForRequest(
+                (request) =>
+                    request.url() === `${origin}/graphql` &&
+                    request.postDataJSON().variables?.after === "next-rx",
+            );
+            const next = details.getByRole("button", { name: "Next", exact: true });
+            await next.press("ArrowDown");
+            await requested;
+            assert.equal(await next.getAttribute("aria-busy"), "true");
+            assert.ok(await next.locator(".packets-path-spinner").isVisible());
+            await details.getByRole("button", { name: "Back to group overview" }).click();
+            await panel.waitFor();
+        } finally {
+            holdNextReception = undefined;
+            gate.resolve();
+        }
+        await panel.locator('[aria-current="true"]').waitFor();
+        const search = new URL(page.url()).searchParams;
+        assert.equal(search.get("reception"), rx);
+        assert.equal(search.get("inspect"), null);
+    });
+    await t.test("only a repeated prefix shows a warning callout in both themes", async () => {
+        await page.goto(`${origin}/packets?group=${group}&path=third`);
+        const warning = observations.getByRole("note", { name: "Warning" });
+        const title = warning.getByText("Repeated prefix", { exact: true });
+        const explanation =
+            "The path may loop back to the same node, or different nodes may share this prefix.";
+        await title.waitFor();
+        assert.equal(await warning.innerText(), `Repeated prefix\n${explanation}`);
+        const weight = (text) => text.evaluate((el) => Number(getComputedStyle(el).fontWeight));
+        assert.ok((await weight(title)) > (await weight(warning.getByText(explanation))));
+        await warning.locator('svg[aria-hidden="true"]').waitFor();
+        assert.ok(
+            await warning.evaluate((el) => {
+                const style = getComputedStyle(el);
+                return parseFloat(style.borderLeftWidth) > parseFloat(style.borderRightWidth);
+            }),
+        );
+        const fills = new Set();
+        for (const colorScheme of ["dark", "light"]) {
+            await page.emulateMedia({ colorScheme });
+            await page.locator(`html[data-theme="${colorScheme}"]`).waitFor();
+            fills.add(await background(warning));
+            assert.ok(await warning.evaluate((el) => el.scrollWidth <= el.clientWidth));
+        }
+        assert.equal(fills.size, 2);
+        try {
+            await page.setViewportSize({ width: 360, height: 800 });
+            await page.getByRole("dialog").getByRole("note", { name: "Warning" }).waitFor();
+            assert.ok(await warning.evaluate((el) => el.scrollWidth <= el.clientWidth));
+        } finally {
+            await page.setViewportSize({ width: 1440, height: 900 });
+        }
+        await shortPath.click();
+        await warning.waitFor({ state: "hidden" });
+    });
+    await t.test("a cached parent group refreshes without flashing a status line", async () => {
+        await page.goto(`${origin}/packets?packetMode=receptions&reception=${other}`);
+        const details = page.getByRole("region", { name: "Reception details", exact: true });
+        const parent = details.getByRole("region", { name: "Packet group", exact: true });
+        await parent.getByText(/11 receptions/).waitFor();
+        const height = (await parent.boundingBox()).height;
+        const gate = Promise.withResolvers();
+        try {
+            holdParent = gate.promise;
+            updated = 1;
+            const refresh = page.waitForRequest(
+                (request) =>
+                    request.url() === `${origin}/graphql` &&
+                    request.postDataJSON().operationName === "PacketGroup",
+            );
+            await table.locator(`[data-reception-id="${rx}"]`).press("Enter");
+            await refresh;
+            await details.locator(`[data-overview-reception="${rx}"]`).waitFor();
+            await parent.getByText(/11 receptions/).waitFor();
+            assert.equal((await parent.boundingBox()).height, height);
+            const status = parent.getByRole("status");
+            assert.match(await status.textContent(), /Refreshing parent group/);
+            assert.ok(await status.evaluate((el) => getComputedStyle(el).clipPath !== "none"));
+            gate.resolve();
+            await parent.getByText(/12 receptions/).waitFor();
+        } finally {
+            gate.resolve();
+            holdParent = undefined;
+            updated = 0;
+        }
+    });
+    await t.test("an empty direct route only reports that no hops remain", async () => {
+        const selected = hearing(other);
+        mappedReception = {
+            ...selected,
+            packet: { ...selected.packet, routeType: "DIRECT", pathHops: [] },
+            pathAssessment: {
+                pathKind: "DIRECT_REMAINING_ROUTE",
+                status: "UNSUPPORTED_DIRECT_ASSESSMENT",
+                hops: [],
+            },
+        };
+        try {
+            await page.goto(`${origin}/packets?packetMode=receptions&reception=${other}`);
+            const route = page.getByRole("region", { name: "Path", exact: true });
+            assert.equal((await route.innerText()).replace(/\s+/g, " "), "Path No remaining hops");
+        } finally {
+            mappedReception = undefined;
+        }
+    });
+    await t.test("unassessed prefixes do not imply an empty or unsupported path", async () => {
+        const selected = hearing(other);
+        mappedReception = {
+            ...selected,
+            packet: { ...selected.packet, pathHops: [{ prefix: "a1" }] },
+        };
+        try {
+            await page.goto(`${origin}/packets?packetMode=receptions&reception=${other}`);
+            const route = page.getByRole("region", { name: "Path", exact: true });
+            await route.getByText("a1", { exact: true }).waitFor();
+            assert.doesNotMatch(
+                await route.innerText(),
+                /no hops|not supported|unavailable|no assessment|assessed/i,
+            );
+        } finally {
+            mappedReception = undefined;
+        }
+    });
     await t.test(
         "group transport adapts to the space left by Scope without moving the row",
         async () => {
@@ -508,7 +1073,7 @@ test("Groups use authoritative history, bounded evidence and shared reception se
         }
     });
     await t.test(
-        "unverified adverts show only the advertised identity and never link",
+        "unverified adverts show the signature warning and never link to the advertised node",
         async () => {
             try {
                 groupPayload = {
@@ -526,15 +1091,36 @@ test("Groups use authoritative history, bounded evidence and shared reception se
                 const summary = panel.getByRole("region", { name: "Summary" });
                 await summary.getByText("PC", { exact: true }).waitFor();
                 await summary.getByText("a1eeee..eeeeee", { exact: true }).waitFor();
+                assert.match(await summary.innerText(), /Signature\s*:?\s*Not checked/i);
                 assert.equal(await summary.getByRole("link").count(), 0);
                 assert.equal(await summary.locator('[data-glyph="arrow-up-right"]').count(), 0);
-                groupPayload = { ...groupPayload, name: null, publicKey: null };
+                groupPayload = {
+                    ...groupPayload,
+                    name: null,
+                    publicKey: null,
+                    signatureStatus: "MALFORMED",
+                };
                 await page.reload();
                 await shortPath.waitFor();
                 await summary.locator(".ks-role-badge").filter({ hasText: "Repeater" }).waitFor();
+                assert.match(await summary.innerText(), /Signature\s*:?\s*Malformed/i);
                 assert.equal(await summary.getByRole("link").count(), 0);
                 assert.equal(await summary.locator(".ks-public-key").count(), 0);
+                const selected = hearing(other);
+                mappedReception = {
+                    ...selected,
+                    packet: {
+                        ...selected.packet,
+                        payload: { ...payload, signatureStatus: "INVALID_SIGNATURE" },
+                    },
+                };
+                await page.goto(`${origin}/packets?packetMode=receptions&reception=${other}`);
+                const details = page.locator(`[data-overview-reception="${other}"]`);
+                const advert = details.getByRole("region", { name: "Summary", exact: true });
+                assert.match(await advert.innerText(), /Signature\s*:?\s*Invalid signature/i);
+                assert.equal(await advert.getByRole("link").count(), 0);
             } finally {
+                mappedReception = undefined;
                 groupPayload = payload;
             }
         },
@@ -1179,6 +1765,7 @@ test("Groups use authoritative history, bounded evidence and shared reception se
     const advert = panel.getByRole("region", { name: "Summary" });
     const nodeLink = advert.locator(`a[href="/nodes/${advertiser.id}"]`);
     await nodeLink.waitFor();
+    assert.doesNotMatch(await advert.innerText(), /Signature|Verified/i);
     const advertTitle = advert.getByText(payload.name, { exact: true });
     await advert.getByText("🦗", { exact: true }).waitFor();
     const advertRole = advert.locator(".ks-role-badge");
@@ -1292,7 +1879,10 @@ test("Groups use authoritative history, bounded evidence and shared reception se
     );
     await panel.getByText(scopeName, { exact: true }).waitFor();
     await row.press("ArrowDown");
-    await page.locator(`[data-overview-reception="${standalone}"]`).waitFor();
+    const undecoded = page.locator(`[data-overview-reception="${standalone}"]`);
+    await undecoded.getByText("Decode error").waitFor();
+    assert.equal(await undecoded.getByText("View packet group").count(), 0);
+    assert.equal(await page.getByRole("button", { name: "Back to group overview" }).count(), 0);
     await page.keyboard.press("ArrowUp");
     await shortPath.waitFor();
     assert.ok(!requests.slice(defaultStart).some((r) => r.operationName === "GroupReceptions"));
@@ -1346,23 +1936,33 @@ test("Groups use authoritative history, bounded evidence and shared reception se
     await longPath.press("Enter");
     await panel.getByText("Load more receptions").click();
     await panel.getByText("Matching wire packet").waitFor();
-    const receptionCard = panel.locator(".group-reception").first();
+    const receptionCards = panel.locator("button.group-reception");
+    const receptionCard = receptionCards.first();
     assert.doesNotMatch(await observations.innerText(), /Heard by|Flood history|byte prefixes/);
-    const observerName = receptionCard
-        .locator(".node-reference")
-        .getByText("0c3222", { exact: true });
+    const observerName = receptionCard.getByText(observer.name, { exact: true });
     const observerKey = receptionCard.locator(".ks-public-key");
     const observerRole = receptionCard.locator(".ks-role-badge");
     const observerRegion = receptionCard.getByText("VNO", { exact: true });
     await checkArrow(receptionCard, observerRegion);
-    assert.match(await observerRole.innerText(), /Unknown/);
+    const checkObserver = async (card) => {
+        await card.getByText(observer.name, { exact: true }).waitFor();
+        assert.equal(await card.locator("a, button").count(), 0);
+        assert.match(await card.locator(".ks-role-badge").innerText(), /Repeater/);
+        assert.match(await card.locator(".ks-badge-modifiers").textContent(), /Observer/);
+        assert.equal(await card.locator(".ks-badge").count(), 1);
+        assert.equal(
+            await card.locator(".ks-public-key").getAttribute("title"),
+            observer.publicKey,
+        );
+    };
+    await checkObserver(receptionCard);
     assert.equal(await receptionCard.locator('[data-slot="avatar"]').count(), 0);
     assert.ok(Math.abs((await center(observerName)) - (await center(observerRegion))) < 2);
     assert.ok(Math.abs((await center(observerKey)) - (await center(observerRole))) < 2);
     assert.ok((await observerRole.boundingBox()).x < (await observerKey.boundingBox()).x);
     assert.ok((await center(observerRole)) > (await center(observerName)));
     assert.match(await receptionCard.innerText(), /0c3222\.\.c4878a/);
-    assert.doesNotMatch(await receptionCard.innerText(), /Vilnius 1|8WX2N7KM4P|2026/);
+    assert.doesNotMatch(await receptionCard.innerText(), /8WX2N7KM4P|2026/);
     assert.match(await receptionCard.innerText(), /-96 dBm.*5\.5 dB/s);
     const rxTime = receptionCard.locator("time");
     assert.equal(await rxTime.innerText(), age);
@@ -1373,21 +1973,77 @@ test("Groups use authoritative history, bounded evidence and shared reception se
         );
     }
     assert.ok(!(await receptionCard.innerText()).includes(observer.publicKey));
-    assert.equal(
-        await receptionCard.locator(".ks-public-key").getAttribute("title"),
-        observer.publicKey,
-    );
     assert.equal(await panel.getByText("All receptions shown.").count(), 0);
     await panel.getByText(/Possible repeat · 2 receptions/).waitFor();
-    await panel.getByText("Matching wire packet").click();
+    const receptionGate = Promise.withResolvers();
+    const matchingCard = receptionCards.filter({ hasText: "Matching wire packet" });
+    await page.mouse.move(0, 0);
+    const restingColor = await background(matchingCard);
+    await matchingCard.hover();
+    assert.notEqual(await background(matchingCard), restingColor);
+    const checkReceptionDetails = async (details) => {
+        const identity = details.getByRole("region", { name: "Observer", exact: true });
+        await checkObserver(identity.locator(`a[href="/nodes/${observer.matchingNode.id}"]`));
+        assert.doesNotMatch(await identity.innerText(), /RSSI|SNR/);
+        const facts = details.getByRole("region", { name: "Exact packet" });
+        assert.equal(await facts.locator('dt:text-is("RSSI") + dd').innerText(), "-96 dBm");
+        assert.equal(await facts.locator('dt:text-is("SNR") + dd').innerText(), "5.5 dB");
+        assert.equal(await facts.getByText("Heard by observer", { exact: true }).count(), 0);
+    };
+    holdReception = receptionGate.promise;
+    try {
+        await matchingCard.getByText(observer.name, { exact: true }).click();
+        const preview = page.locator(".ks-reception-details-scroll");
+        await checkReceptionDetails(preview);
+        await preview.getByText(hearing(other).packet.displayAlias, { exact: true }).waitFor();
+    } finally {
+        receptionGate.resolve();
+        holdReception = undefined;
+    }
     const child = page.locator(`[data-overview-reception="${other}"]`);
-    await child.getByText("G-7K3M9X2W").waitFor();
-    assert.match(await child.innerText(), /Matching 7/);
+    await child.waitFor();
+    await checkReceptionDetails(child);
+    const emptyPath = child.getByRole("region", { name: "Path", exact: true });
+    assert.match(await emptyPath.innerText(), /no hops/i);
+    assert.doesNotMatch(await emptyPath.innerText(), /\bEmpty\b|Assessed|not supported/i);
+    assert.doesNotMatch(await child.innerText(), /Matching 7/);
     await child.getByText("Matching wire packet").waitFor();
     await child.getByText(/Possible repeat/).waitFor();
+    await page.evaluate(() => {
+        Object.defineProperty(navigator, "clipboard", {
+            value: { writeText: async (value) => (window.copied = value) },
+        });
+    });
+    const drilldown = page.getByRole("region", { name: "Reception details", exact: true });
+    const actions = await controlLabels();
+    for (const label of ["Previous", "Next", "Copy link", "Back to group overview"])
+        assert.ok(actions.includes(label), actions.join(","));
+    assert.ok(!actions.includes("Copy public key"));
+    const previousReception = drilldown.getByRole("button", { name: "Previous", exact: true });
+    const nextReception = drilldown.getByRole("button", { name: "Next", exact: true });
+    await drilldown.getByText("G-7K3M9X2W", { exact: true }).waitFor();
+    await drilldown.getByText("2 of 2", { exact: true }).waitFor();
+    assert.ok(await nextReception.isDisabled());
+    await previousReception.click();
+    await page.locator(`[data-overview-reception="${rx}"]`).waitFor();
+    await drilldown.getByText("1 of 2", { exact: true }).waitFor();
+    assert.ok(await previousReception.isDisabled());
+    assert.equal(new URL(page.url()).searchParams.get("path"), "long");
+    assert.equal(new URL(page.url()).searchParams.get("reception"), rx);
+    await previousReception.press("ArrowDown");
+    await child.waitFor();
+    await drilldown.getByText("2 of 2", { exact: true }).waitFor();
+    assert.doesNotMatch(await child.innerText(), /matching advert|Advertised node|Broker/i);
+    await drilldown.getByRole("button", { name: "Copy link", exact: true }).click();
+    assert.equal(await page.evaluate(() => window.copied), page.url());
+    assert.equal(new URL(page.url()).searchParams.get("reception"), other);
+    assert.equal(await child.getByText("Technical details").count(), 0);
+    assert.equal(await child.getByText("View on map").count(), 0);
     assert.equal(await page.getByText("View packet group").count(), 0);
     await page.getByRole("button", { name: "Back to group overview" }).click();
-    await panel.locator('[aria-current="true"]').waitFor();
+    await matchingCard.and(panel.locator('[aria-current="true"]')).waitFor();
+    assert.notEqual(await background(matchingCard), restingColor);
+    assert.doesNotMatch(await matchingCard.innerText(), /\bSelected\b/);
     await longPath.click();
     await page.waitForURL(
         (url) => !url.searchParams.has("reception") && !url.searchParams.has("path"),
@@ -1429,6 +2085,12 @@ test("Groups use authoritative history, bounded evidence and shared reception se
         assert.equal(await cell.evaluate((el) => getComputedStyle(el).textOverflow), "ellipsis");
     }
     await child.waitFor();
+    const parentGroup = child.getByRole("region", { name: "Packet group", exact: true });
+    await parentGroup.getByRole("button", { name: "View packet group" }).waitFor();
+    assert.ok(
+        (await child.getByRole("region", { name: "Path", exact: true }).boundingBox()).y <
+            (await parentGroup.boundingBox()).y,
+    );
     const expectRetained = async (navigate) => {
         const gate = Promise.withResolvers();
         holdHistory = gate.promise;
@@ -1541,7 +2203,7 @@ test("Groups use authoritative history, bounded evidence and shared reception se
     await observations.getByRole("button", { name: /Load more paths/i }).click();
     await longPath.click();
     await panel.getByText("Load more receptions").click();
-    await panel.getByText("Matching wire packet").click();
+    await matchingCard.locator(".ks-public-key").click();
     await page.getByRole("button", { name: "Back to group overview" }).click();
     unmatched = true;
     await panel.getByText("All 14").click();
@@ -1697,7 +2359,7 @@ test("Groups use authoritative history, bounded evidence and shared reception se
     await panel.getByText("Matching 11").waitFor();
     await row.getByText("7/8", { exact: true }).waitFor();
     await shortPath.click();
-    const pathButton = panel.locator("button.group-reception").first();
+    const pathButton = receptionCards.first();
     await pathButton.focus();
     const failedRefresh = Promise.withResolvers();
     holdOverview = failedRefresh.promise;
@@ -1971,7 +2633,7 @@ test("Groups use authoritative history, bounded evidence and shared reception se
         async () => {
             await page.goto(`${origin}/packets?group=${group}`);
             await shortPath.click();
-            const readingPath = panel.locator("button.group-reception").first();
+            const readingPath = receptionCards.first();
             await readingPath.focus();
             const readingY = (await readingPath.boundingBox()).y;
             const displaced = Promise.withResolvers();

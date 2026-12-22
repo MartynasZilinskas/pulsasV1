@@ -30,7 +30,9 @@ export function listNodes(
     { column, direction }: NodeSort,
 ) {
     const matches = searchNodes(nodesById, query);
-    const rows = role === "all" ? matches : matches.filter((node) => nodeRole(node) === role);
+    const rows = matches.filter(
+        (node) => node.hasAcceptedAdvert && (role === "all" || nodeRole(node) === role),
+    );
     const order = direction === "ascending" ? 1 : -1;
 
     return rows.sort((a, b) => {

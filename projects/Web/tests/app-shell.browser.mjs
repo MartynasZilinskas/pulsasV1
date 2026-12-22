@@ -5,7 +5,7 @@ import { emptyPacketHistogram } from "./empty-packet-histogram.mjs";
 
 const origin = `http://127.0.0.1:${process.env.PULSAS_WEB_TEST_PORT ?? 5173}`;
 const primarySections = ["Packets", "Channels", "Map", "Nodes"];
-const overflowSections = ["Observers", "Analytics"];
+const overflowSections = ["Analytics"];
 let browser;
 
 before(async () => {
@@ -34,6 +34,8 @@ async function withShell(options, verify, useAgent = false) {
                 return route.fulfill({ json: { data: { initialMapCenter: null } } });
             if (operationName === "NodeRegistry")
                 return route.fulfill({ json: { data: { meshNodes: empty } } });
+            if (operationName === "NodeObservers")
+                return route.fulfill({ json: { data: { observers: empty } } });
             if (operationName === "PacketHistory")
                 return route.fulfill({ json: { data: { meshPacketReceptions: empty } } });
             if (operationName === "PacketGroupHistory")
@@ -194,15 +196,15 @@ test("navigation controls, icons, and labels stay stable between standard sectio
             }
             if (width === 390) {
                 await nav.getByRole("button", { name: "More", exact: true }).click();
-                const observers = page.getByRole("menuitem", { name: "Observers", exact: true });
-                await observers.waitFor();
+                const analytics = page.getByRole("menuitem", { name: "Analytics", exact: true });
+                await analytics.waitFor();
                 assert.deepEqual(
                     await geometry(),
                     initial,
                     "Opening More must not move navigation",
                 );
-                await observers.click();
-                await assertSection(page, "Observers");
+                await analytics.click();
+                await assertSection(page, "Analytics");
                 assert.deepEqual(
                     await geometry(),
                     initial,
@@ -318,7 +320,7 @@ test("skip link and keyboard More navigation preserve focus and dismissal", asyn
         await page.keyboard.press("Enter");
         const menu = page.getByRole("menu");
         await menu.waitFor();
-        await page.getByRole("menuitem", { name: "Observers", exact: true }).waitFor();
+        await page.getByRole("menuitem", { name: "Analytics", exact: true }).waitFor();
         await page.waitForFunction(
             () => document.activeElement?.getAttribute("role") === "menuitem",
         );
@@ -328,12 +330,6 @@ test("skip link and keyboard More navigation preserve focus and dismissal", asyn
                 .getByRole("menuitem", { name: "Analytics", exact: true })
                 .evaluate((node) => node === document.activeElement),
         );
-        await page.keyboard.press("ArrowUp");
-        assert.ok(
-            await page
-                .getByRole("menuitem", { name: "Observers", exact: true })
-                .evaluate((node) => node === document.activeElement),
-        );
         await page.keyboard.press("Escape");
         await menu.waitFor({ state: "hidden" });
         assert.ok(await more.evaluate((node) => node === document.activeElement));
@@ -341,12 +337,12 @@ test("skip link and keyboard More navigation preserve focus and dismissal", asyn
         await menu.waitFor();
         await page.keyboard.press("Home");
         await page.keyboard.press("Enter");
-        await assertSection(page, "Observers");
+        await assertSection(page, "Analytics");
         await menu.waitFor({ state: "hidden" });
         assert.ok(await more.evaluate((node) => node === document.activeElement));
         await more.press("Enter");
         await menu.waitFor();
-        await page.getByRole("heading", { name: "Observers", exact: true }).click();
+        await page.getByRole("heading", { name: "Analytics", exact: true }).click();
         await menu.waitFor({ state: "hidden" });
     });
 });
@@ -355,8 +351,8 @@ test("small and enlarged-text layouts scroll content clear of the bottom navigat
     for (const width of [320, 768, 1024]) {
         await withShell({ viewport: { width, height: 600 } }, async (page) => {
             await assertNoOverflow(page);
-            await page.goto(`${origin}/observers`);
-            await assertSection(page, "Observers");
+            await page.goto(`${origin}/analytics`);
+            await assertSection(page, "Analytics");
             await page.evaluate(() => {
                 document.documentElement.style.fontSize = "20px";
                 const content = document.querySelector(".app-section-message");
@@ -366,7 +362,7 @@ test("small and enlarged-text layouts scroll content clear of the bottom navigat
                 );
                 content.prepend(paragraph);
             });
-            const lastMessage = page.getByText("The Observers view has no live data connection.", {
+            const lastMessage = page.getByText("The Analytics view has no live data connection.", {
                 exact: true,
             });
             await lastMessage.scrollIntoViewIfNeeded();
@@ -481,7 +477,7 @@ test("compact bottom navigation keeps visible labels, accessible names, and SDK 
                         .filter((entry) => !entry.offPage)
                         .map((entry) => entry.label);
                     const action = await agent.act({
-                        steps: [{ ref: "More", action: "press", args: ["Observers"] }],
+                        steps: [{ ref: "More", action: "press", args: ["Analytics"] }],
                     });
                     return { labels, action };
                 });
@@ -491,7 +487,7 @@ test("compact bottom navigation keeps visible labels, accessible names, and SDK 
                         `${name} is missing from the SDK snapshot`,
                     );
                 assert.equal(result.action.ok, true, result.action.error?.message);
-                await assertSection(page, "Observers");
+                await assertSection(page, "Analytics");
                 assert.notEqual(
                     await nav
                         .getByRole("button", { name: "More", exact: true })
@@ -526,6 +522,46 @@ test("SDK agents can search and filter Nodes without a gateway connection", asyn
             });
             assert.equal(result.ok, true, result.error?.message);
             const input = page.getByRole("searchbox", { name: "Search nodes" });
+            assert.equal(await input.inputValue(), "relay");
+            assert.match(
+                await page.getByRole("combobox", { name: /type/i }).innerText(),
+                /Repeater/,
+            );
+            for (const label of ["Observers", "All"]) {
+                const action = await page.evaluate(async (label) => {
+                    const { agent } = await import("/tests/app-agent.mjs");
+                    const entries = agent
+                        .snapshot()
+                        .filter((entry) => !entry.offPage && entry.component !== "more");
+                    for (const entry of entries)
+                        if (!entry.label)
+                            throw new Error(`Unnamed ${entry.component} ${entry.ref}`);
+                    const view = entries.find((entry) => entry.label === "Node view");
+                    const choice = view?.items?.find((item) => item.label === label);
+                    if (!choice) throw new Error(`Node view is missing ${label}`);
+                    return agent.act({
+                        steps: [{ ref: view.ref, action: "setValue", args: [choice.value] }],
+                    });
+                }, label);
+                assert.equal(action.ok, true, action.error?.message);
+                await page
+                    .getByRole("radio", { name: label, exact: true, checked: true })
+                    .waitFor();
+                if (label === "Observers") {
+                    await page.waitForURL(`${origin}/nodes?view=observers`);
+                    await page
+                        .getByRole("table", { name: "Observers" })
+                        .getByText("No observers recorded.")
+                        .waitFor();
+                    assert.equal(
+                        await page
+                            .getByRole("link", { name: "Nodes", exact: true })
+                            .getAttribute("aria-current"),
+                        "page",
+                    );
+                }
+            }
+            await page.waitForURL(`${origin}/nodes`);
             assert.equal(await input.inputValue(), "relay");
             assert.match(
                 await page.getByRole("combobox", { name: /type/i }).innerText(),

@@ -3412,6 +3412,7 @@ test("overview distinguishes unknown reception, missing decode, empty history, m
             assert.ok(example, `visible mock receptions include ${kind}`);
             const overview = await openOverview(page, example.reception.row.id);
             const text = await overview.innerText();
+            assert.doesNotMatch(text, /\b(Partial|Empty|Assessed)\b|No assessment recorded/);
             if (kind === "signal") assert.match(text, /RSSI unknown\s*SNR unknown/);
             if (kind === "decode") {
                 assert.match(text, /Packet decode failed/);
@@ -3420,11 +3421,8 @@ test("overview distinguishes unknown reception, missing decode, empty history, m
                     0,
                 );
             }
-            if (kind === "empty") assert.match(text, /No path prefixes/);
-            if (kind === "assessment") {
-                assert.match(text, /No assessment recorded; prefixes unknown/);
-                assert.doesNotMatch(text, /No path prefixes/);
-            }
+            if (kind === "empty") assert.match(text, /no hops/i);
+            if (kind === "assessment") assert.doesNotMatch(text, /no hops|not supported/i);
             if (kind === "trace") {
                 assert.match(text, /SNR samples, not a node path/);
                 assert.equal(
@@ -3436,6 +3434,38 @@ test("overview distinguishes unknown reception, missing decode, empty history, m
             if (kind === "flood") assert.match(text, /Flood history/);
         }
     });
+});
+
+test("unsupported direct routes keep their recorded prefixes in the map overview", async () => {
+    const direct = mapReceptions.find((item) => item.packet.routeType === "TRANSPORT_DIRECT");
+    await withMap(
+        desktop,
+        async (page) => {
+            const overview = await openOverview(page, direct.id);
+            await overview.getByText(/not supported/i).waitFor();
+            assert.doesNotMatch(await overview.innerText(), /Assessed|No remaining hops/);
+            for (const [index, hop] of direct.packet.pathHops.entries()) {
+                const trigger = overview.getByRole("button", {
+                    name: new RegExp(`^Inspect prefix ${index + 1}: ${hop.prefix},`),
+                });
+                await trigger.waitFor();
+            }
+        },
+        undefined,
+        {
+            readOverview: (id) => {
+                assert.equal(id, direct.id);
+                return {
+                    ...direct,
+                    pathAssessment: {
+                        ...direct.pathAssessment,
+                        status: "UNSUPPORTED_DIRECT_ASSESSMENT",
+                        hops: [],
+                    },
+                };
+            },
+        },
+    );
 });
 
 test("overview scrolls internally with readable evidence at narrow and enlarged text in both themes", async () => {

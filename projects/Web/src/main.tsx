@@ -36,15 +36,23 @@ const SimulatedObservers =
         : null;
 
 function NodesRoute() {
-    const { node } = useSearch({ from: "/app/nodes" });
+    const { node, view, observer } = useSearch({ from: "/app/nodes" });
     const navigate = useNavigate({ from: "/nodes" });
     return (
         <Suspense fallback={<LoadingState label="Loading nodes" />}>
             <NodesPage
+                view={view ?? "all"}
+                observerId={observer ?? null}
+                onViewChange={(next) => {
+                    void navigate({
+                        search: { view: next === "observers" ? next : undefined },
+                        resetScroll: false,
+                    });
+                }}
                 selectedId={node ?? null}
                 onSelect={(id, replace = false) => {
                     void navigate({
-                        search: { node: id ?? undefined },
+                        search: { view, node: id ?? undefined },
                         replace,
                         resetScroll: false,
                     });
@@ -154,9 +162,24 @@ const map = createRoute({
 const nodes = createRoute({
     getParentRoute: () => appRoute,
     path: "/nodes",
-    validateSearch: (search: Record<string, unknown>): { node?: string } => ({
-        node: search.node === undefined ? undefined : parseUuid(search.node, "node"),
-    }),
+    validateSearch: (
+        search: Record<string, unknown>,
+    ): {
+        node?: string;
+        view?: "observers";
+        observer?: string;
+    } => {
+        const node = search.node === undefined ? undefined : parseUuid(search.node, "node");
+        if (search.view !== "observers") return { node };
+        return {
+            view: "observers",
+            node,
+            observer:
+                node || search.observer === undefined
+                    ? undefined
+                    : parseUuid(search.observer, "observer"),
+        };
+    },
     component: NodesRoute,
     errorComponent: RouteFailure,
 });
@@ -181,13 +204,23 @@ const observers = createRoute({
         observer:
             search.observer === undefined ? undefined : parseUuid(search.observer, "observer"),
     }),
+    beforeLoad: ({ search }) => {
+        throw redirect({
+            to: "/nodes",
+            search: { view: "observers", observer: search.observer },
+            replace: true,
+        });
+    },
+    errorComponent: RouteFailure,
+});
+const simulator = createRoute({
+    getParentRoute: () => appRoute,
+    path: "/simulated-observers",
     component: () =>
-        SimulatedObservers ? (
+        SimulatedObservers && (
             <Suspense fallback={<LoadingState label="Loading simulated observers" />}>
                 <SimulatedObservers />
             </Suspense>
-        ) : (
-            <SectionPage section="Observers" />
         ),
     errorComponent: RouteFailure,
 });
@@ -207,6 +240,7 @@ const router = createRouter({
             nodes,
             fullNode,
             observers,
+            ...(SimulatedObservers ? [simulator] : []),
             analytics,
         ]),
     ]),

@@ -752,7 +752,7 @@ test("desktop reception details opens an inline inspector, browses, and restores
         assert.notEqual(await timestamp.getAttribute("datetime"), initial);
         await details.getByRole("button", { name: "Previous", exact: true }).click();
         assert.equal(await timestamp.getAttribute("datetime"), initial);
-        const code = details.locator("dd code").first();
+        const code = details.locator(".packet-identity-line code");
         await code.dblclick();
         assert.equal(
             await page.evaluate(() => window.getSelection().toString()),
@@ -1821,18 +1821,15 @@ test("the inspector opens full details directly and follows an excluded same-cod
         const heading = summary.getByRole("heading", { name: "Reception details", exact: true });
         assert.equal(await overview.getAttribute("data-overview-reception"), "reception-0-1");
         assert.match(
-            await overview.getByRole("region", { name: "Reception", exact: true }).innerText(),
+            await overview.getByRole("region", { name: "Observer", exact: true }).innerText(),
             /Kaunas 1/,
         );
         assert.match(
-            await overview.getByRole("region", { name: "Exact packet", exact: true }).innerText(),
+            await overview.getByRole("region", { name: "Summary", exact: true }).innerText(),
             /Hilltop/,
         );
-        assert.ok(
-            await overview
-                .getByRole("region", { name: "Remaining route", exact: true })
-                .isVisible(),
-        );
+        const path = overview.getByRole("region", { name: "Path", exact: true });
+        assert.ok(await path.getByText("Remaining route").isVisible());
         await overview.getByRole("button", { name: /^Browse \d+ hearings$/ }).press("Enter");
         const duplicate = overview.getByRole("button", {
             name: "Open hearing at Vilnius 1: A41000, 2026-11-19T14:00:00.000Z",
@@ -1955,7 +1952,13 @@ test("full reception facts and title bar fit through enlarged text", async () =>
                 await reception(page, "reception-0-3").press("Enter");
                 const summary = touch ? detailDrawer(page) : inspector(page);
                 const facts = summary.locator(".packet-inspection-facts dl");
-                assert.equal(await facts.count(), 2);
+                assert.ok((await facts.count()) >= 2);
+                const sections = summary.locator(".packet-inspection-facts section[aria-label]");
+                assert.deepEqual(
+                    await sections.evaluateAll((elements) => elements.map((el) => el.ariaLabel)),
+                    ["Exact packet", "Summary", "Observer"],
+                );
+                assert.doesNotMatch(await summary.innerText(), /Broker|Technical details/);
                 assert.ok(
                     await facts.evaluateAll((lists) =>
                         lists.every((node) => node.scrollWidth <= node.clientWidth),
@@ -1963,24 +1966,28 @@ test("full reception facts and title bar fit through enlarged text", async () =>
                 );
                 if (fontSize === 16) {
                     const first = await summary.locator(".packet-identity-line").boundingBox();
-                    const end = await summary.getByText("Broker", { exact: true }).boundingBox();
-                    const scope = await summary.getByText("Scope", { exact: true }).boundingBox();
+                    const end = await sections.last().boundingBox();
+                    const transport = await summary
+                        .locator('dt:text-is("Transport")')
+                        .boundingBox();
+                    const scope = await summary.locator('dt:text-is("Scope")').boundingBox();
                     const arrival = await summary
                         .getByText("Server arrival", { exact: true })
                         .boundingBox();
                     const panel = await summary.boundingBox();
                     assert.ok(
-                        first.y < arrival.y && arrival.y < end.y,
-                        "Identity, arrival and observer facts are visible in reading order",
+                        first.y < transport.y && transport.y < arrival.y && arrival.y < end.y,
+                        "Packet identity, routing and timing precede observer details",
                     );
                     assert.ok(
-                        end.y + end.height - panel.y <= 310,
-                        "The full reception remains in the initial reading area",
+                        end.y + end.height <= panel.y + panel.height,
+                        "The observer card remains visible in the initial reading area",
                     );
                     assert.ok(
-                        Math.abs(scope.x - arrival.x) <= 1 && arrival.y < scope.y,
-                        "Reception comes before exact-packet facts, with aligned labels",
+                        Math.abs(transport.x - arrival.x) <= 1,
+                        "Routing and arrival labels align",
                     );
+                    assert.ok(transport.x < scope.x && Math.abs(transport.y - scope.y) <= 1);
                 }
 
                 const overview = page.getByRole("region", { name: "Packet overview", exact: true });
@@ -2252,7 +2259,14 @@ test("the inline packet inspector updates in place and retains an excluded exact
             await details.locator('dt:text-is("Trace tag") + dd').innerText(),
             "4294967295",
         );
-        assert.match(await serverArrival(details).innerText(), /15:59:49/);
+        await serverArrival(details).hover();
+        await page
+            .getByRole("tooltip")
+            .filter({ hasText: /15:59:49/ })
+            .waitFor();
+        const trace = details.getByRole("region", { name: "Path", exact: true });
+        assert.match(await trace.innerText(), /SNR samples, not a node path/);
+        assert.equal(await trace.getByText("View on map").count(), 0);
         const original = await details.elementHandle();
 
         const region = second.getByRole("cell", { name: "VNO", exact: true });
@@ -2433,6 +2447,11 @@ test("inspector navigation prefetches before loaded history ends and scrolls onl
         assert.equal(await selected.getAttribute("data-reception-id"), "reception-95-83");
         assert.ok((await position()).top < end.top);
         assert.ok(await selectedIsVisible());
+        const hint = details.getByText("Close and clear selection", { exact: true });
+        await hint.waitFor();
+        await page.keyboard.press("Escape");
+        await hint.waitFor({ state: "hidden" });
+        assert.ok(await close.evaluate((node) => node === document.activeElement));
         await page.keyboard.press("Escape");
         await details.waitFor({ state: "hidden" });
         assert.ok(await opener.evaluate((node) => node === document.activeElement));
@@ -2489,6 +2508,11 @@ test("the mobile details drawer keeps focus while keyboard navigation skips feed
             await page.keyboard.press("ArrowUp");
             assert.equal(await selected.getAttribute("data-reception-id"), "reception-95-79");
             assert.ok(await close.evaluate((node) => node === document.activeElement));
+            const hint = details.getByText("Close and clear selection", { exact: true });
+            await hint.waitFor();
+            await page.keyboard.press("Escape");
+            await hint.waitFor({ state: "hidden" });
+            assert.ok(await details.isVisible());
             await page.keyboard.press("Escape");
             await details.waitFor({ state: "hidden" });
             await opener.and(page.locator(":focus")).waitFor();
@@ -2526,7 +2550,7 @@ test("reception details separate Transport and Scope in the desktop inspector an
                 const transport = fact("Transport");
                 const scope = fact("Scope");
                 const arrival = fact("Server arrival");
-                assert.equal(await transport.innerText(), "T·Direct");
+                assert.match(await transport.innerText(), /^(Transport Direct|T-Direct)$/);
                 const scopeValue = scope.locator("code");
                 assert.equal(await scopeValue.innerText(), "#baltics");
                 assert.equal(

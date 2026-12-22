@@ -10,6 +10,7 @@ internal static class RegionalNetwork
 
     public static NetworkInventory Create(TrafficGeneratorOptions options)
     {
+        var station = 0;
         NetworkNode Station(
             string id,
             string region,
@@ -22,7 +23,7 @@ internal static class RegionalNetwork
                 id,
                 NodeRole.Repeater,
                 Neighbours: links,
-                Observer: new(options.Endpoint, region, "LT", "regional", "pulsas-generator-2")
+                Observer: ObserverConfiguration.Sample(options.Endpoint, region, station++)
             );
         // The two public fixture seeds from collision.json share one byte, not two.
         return new([

@@ -529,6 +529,7 @@ public class TrackingDbContext(DbContextOptions<TrackingDbContext> options) : Db
         observer.Property(x => x.Id).ValueGeneratedNever();
         observer.Property(x => x.CreatedAt).HasColumnType("timestamp with time zone");
         observer.Property(x => x.ModifiedAt).HasColumnType("timestamp with time zone");
+        observer.Property(x => x.LastStatusAt).IsConcurrencyToken();
         observer.HasIndex(x => x.PublicKey).IsUnique().HasDatabaseName("ux_observers_key");
         var broker = model.Entity<StoredBroker>();
         broker.ToTable("brokers");

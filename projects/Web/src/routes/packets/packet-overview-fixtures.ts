@@ -60,11 +60,7 @@ for (const row of trafficRows) {
 function payloadFacts(row: PacketTableRow): readonly { label: string; value: string }[] {
     switch (row.packetType) {
         case "0x04":
-            return [
-                { label: "Advert name", value: "Hilltop" },
-                { label: "Role", value: "Repeater" },
-                { label: "Signature", value: "Not checked" },
-            ];
+            return [{ label: "Signature", value: "Not checked" }];
         case "0x02":
             return [
                 { label: "Source hash", value: "aa" },

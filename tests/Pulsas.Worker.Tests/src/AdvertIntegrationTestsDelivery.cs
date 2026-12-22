@@ -205,7 +205,8 @@ public partial class AdvertIntegrationTestsDelivery(GeographyDatabase geographyD
             Options.Create(settings),
             logger ?? NullLogger<ReportQueueProcessor>.Instance,
             new PathAssessmentManager(database, SystemClock.Instance),
-            new PacketPayloadManager(SystemClock.Instance)
+            new PacketPayloadManager(SystemClock.Instance),
+            new ObserverStatusManager(database, SystemClock.Instance)
         );
 
     private async Task<bool> Process(

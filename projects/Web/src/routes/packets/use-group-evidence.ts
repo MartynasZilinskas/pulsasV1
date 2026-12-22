@@ -9,13 +9,20 @@ import {
     GroupOverviewDocument,
     GroupRegionsDocument,
     GroupReceptionsDocument,
+    type GroupFieldsFragment,
     type GroupPathsQueryVariables,
     type GroupOverviewQueryVariables,
     type GroupReceptionsQueryVariables,
     type PathPageFragment,
 } from "../../generated/graphql";
 import { investigationRoutes, useInvestigationSearch } from "../../receptions/investigation-search";
-import { messageBody, nextPage, observerLabel, packetGraphQL } from "../../receptions/packet-data";
+import {
+    advertSignatureWarnings,
+    messageBody,
+    nextPage,
+    packetGraphQL,
+    receptionObserver,
+} from "../../receptions/packet-data";
 import { groupSelection } from "../../receptions/packet-groups";
 import { pathPrefixBytes } from "../../receptions/path-prefix";
 
@@ -47,8 +54,7 @@ async function readReceptions(variables: GroupReceptionsQueryVariables, signal: 
             ...edge,
             id: node.id,
             arrivedAt: node.arrivedAt,
-            observer: observerLabel(node.observer),
-            observerKey: node.observer?.publicKey,
+            ...receptionObserver(node.observer),
             region: node.region?.code ?? "Unavailable",
             rssi: node.rssi,
             snr: node.snr,
@@ -144,10 +150,13 @@ export function usePages<T extends { id: string } | { key: string } | { code: st
     };
     return {
         items,
+        nextCursor: query.data?.pages.at(-1)?.next,
+        lastPageAfter: query.data?.pageParams.at(-1),
         more: query.hasNextPage,
         loading: enabled && (query.isPending || query.isFetchingNextPage),
         refreshing: enabled && query.isRefetching,
         error: query.isError,
+        nextPageFailed: query.isFetchNextPageError,
         retry: query.isFetchNextPageError
             ? loadMore
             : () => {
@@ -157,13 +166,13 @@ export function usePages<T extends { id: string } | { key: string } | { code: st
     };
 }
 
-export function useSelectedReception(id: string | undefined, full: boolean, rememberedId?: string) {
+export function useSelectedReception(id: string | undefined, full: boolean, reception?: string) {
     const { search } = useInvestigationSearch();
     const variables: GroupReceptionsQueryVariables = {
         id: id!,
         ...groupSelection(search),
         scope: full ? "FULL" : "MATCHING",
-        reception: search.reception ?? rememberedId,
+        reception: reception ?? search.reception,
     };
     return useQuery({
         queryKey: ["packet-groups", id, useSubmission(), "selected-reception", variables],
@@ -174,17 +183,23 @@ export function useSelectedReception(id: string | undefined, full: boolean, reme
     });
 }
 
-export function useGroupReceptions(id: string, full: boolean, pathKey: string) {
+export function usePathPages(id: string | undefined, full: boolean, pathKey: string | undefined) {
     const { search } = useInvestigationSearch();
     const variables: GroupReceptionsQueryVariables = {
-        id,
+        id: id!,
         ...groupSelection(search),
         scope: full ? "FULL" : "MATCHING",
         path: pathKey,
     };
-    const page = usePages(["receptions", variables], (after, signal) =>
-        readReceptions({ ...variables, after }, signal),
+    return usePages(
+        ["receptions", variables],
+        (after, signal) => readReceptions({ ...variables, after }, signal),
+        !!id && !!pathKey,
     );
+}
+
+export function useGroupReceptions(id: string, full: boolean, pathKey: string) {
+    const page = usePathPages(id, full, pathKey);
     const selected = useSelectedReception(id, full).data;
     const items = useMemo(
         () =>
@@ -194,6 +209,45 @@ export function useGroupReceptions(id: string, full: boolean, pathKey: string) {
         [page.items, selected, pathKey],
     );
     return { ...page, items };
+}
+
+export function useExactPath(
+    variables: GroupPathsQueryVariables,
+    key: string | undefined,
+    enabled: boolean,
+) {
+    return useQuery({
+        queryKey: ["packet-groups", variables.id, useSubmission(), "selected-path", variables, key],
+        enabled,
+        queryFn: async ({ signal }) =>
+            (await readPaths({ ...variables, key }, signal)).items[0] ?? null,
+        retry: false,
+    });
+}
+
+export function usePacketSummary(payload: GroupFieldsFragment["payload"], enabled: boolean) {
+    const advert = payload?.__typename === "AdvertPayload" ? payload : null;
+    const advertKey =
+        advert?.signatureStatus === "VERIFIED" ? advert.publicKey?.toLowerCase() : undefined;
+    const nodes = useStore(nodeRegistryStore, (state) =>
+        enabled && advertKey ? state.nodesById : undefined,
+    );
+    const advertNodeId = useMemo(() => {
+        if (!nodes) return;
+        for (const node of nodes.values())
+            if (node.hasAcceptedAdvert && node.publicKey.toLowerCase() === advertKey)
+                return node.id;
+    }, [nodes, advertKey]);
+    const message = payload?.__typename === "GroupTextPayload" ? payload.chatMessage : null;
+    return {
+        advertNodeId,
+        advertPublicKey: advert?.publicKey ?? undefined,
+        advertSignatureWarning: advert?.signatureStatus
+            ? advertSignatureWarnings[advert.signatureStatus]
+            : undefined,
+        message: message ? { ...message, text: messageBody(message) } : null,
+        channelHash: payload?.__typename === "GroupTextPayload" ? payload.channelHash : null,
+    };
 }
 
 export function useGroupEvidence(row: PacketTableRow) {
@@ -210,8 +264,8 @@ export function useGroupEvidence(row: PacketTableRow) {
     const client = useQueryClient();
     const submission = useSubmission();
     const group = row.group!;
-    const payload = group.payload;
     const includeSummary = usePacketSummaryEnabled();
+    const packetSummary = usePacketSummary(group.payload, includeSummary);
     const overview = overviewOptions({ ...variables, includeSummary }, submission);
     const initial = async () => evidence(await client.fetchQuery(overview));
     const paths = usePages(["paths", variables], async (after, signal) =>
@@ -221,13 +275,7 @@ export function useGroupEvidence(row: PacketTableRow) {
     );
     const index = paths.items.findIndex((path) => path.key === selectedPath);
     const offPage = !!selectedPath && !!paths.more && index < 0;
-    const exact = useQuery({
-        queryKey: ["packet-groups", id, submission, "selected-path", variables, selectedPath],
-        enabled: offPage,
-        queryFn: async ({ signal }) =>
-            (await readPaths({ ...variables, key: selectedPath }, signal)).items[0] ?? null,
-        retry: false,
-    });
+    const exact = useExactPath(variables, selectedPath, offPage);
     // Keep the expanded item in its reading position until the exact lookup settles.
     const selection = JSON.stringify([submission, variables, selectedPath]);
     const expanded = useMemo<{ index?: number; path?: (typeof paths.items)[number] }>(
@@ -292,23 +340,8 @@ export function useGroupEvidence(row: PacketTableRow) {
             })),
         };
     });
-    const advert = payload?.__typename === "AdvertPayload" ? payload : null;
-    const advertKey =
-        advert?.signatureStatus === "VERIFIED" ? advert.publicKey?.toLowerCase() : undefined;
-    const nodes = useStore(nodeRegistryStore, (state) =>
-        includeSummary && advertKey ? state.nodesById : undefined,
-    );
-    const advertNodeId = useMemo(() => {
-        if (!nodes) return;
-        for (const node of nodes.values())
-            if (node.publicKey.toLowerCase() === advertKey) return node.id;
-    }, [nodes, advertKey]);
-    const message = payload?.__typename === "GroupTextPayload" ? payload.chatMessage : null;
     return {
-        advertNodeId,
-        advertPublicKey: advert?.publicKey ?? undefined,
-        message: message ? { ...message, text: messageBody(message) } : null,
-        channelHash: payload?.__typename === "GroupTextPayload" ? payload.channelHash : null,
+        ...packetSummary,
         full,
         summary: full ? { ...group, ...group.full } : group,
         paths: {

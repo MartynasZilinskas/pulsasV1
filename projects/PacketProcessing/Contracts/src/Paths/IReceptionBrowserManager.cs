@@ -23,6 +23,26 @@ public interface IReceptionBrowserManager
         Position? after,
         CancellationToken cancellationToken
     );
+
+    Task<ImmutableArray<ObserverRow>> ReadObserversByPublicKeysAsync(
+        IReadOnlyList<byte[]> publicKeys,
+        CancellationToken cancellationToken
+    );
+
+    record ObserverPacketStats(
+        Guid ObserverId,
+        long PacketsLastHour,
+        long TotalPackets,
+        Instant LastPacketAt,
+        string LastRegionCode
+    );
+
+    Task<ImmutableArray<ObserverPacketStats>> ReadObserverPacketStatsAsync(
+        IReadOnlyList<Guid> ids,
+        Instant now,
+        CancellationToken cancellationToken
+    );
+
     Task<ImmutableArray<RegionRow>> ReadRegionsAsync(
         int limit,
         string? afterCode,

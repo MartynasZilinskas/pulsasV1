@@ -9,6 +9,7 @@ import {
 import { LoadingState, SectionError } from "../../components/ui/generic-states";
 import { GroupOverview } from "./group-overview";
 import { useReopenGroup } from "./use-group-evidence";
+import { usePathBrowse } from "./use-path-browse";
 import { useGroupHistory } from "./use-group-history";
 import { usePacketMode, usePacketPresentation } from "./use-packet-mode";
 import { receptionRow } from "../../receptions/packet-data";
@@ -72,6 +73,9 @@ export default function PacketsPage() {
         else if (lastKnownFacts.current?.id !== search.reception) lastKnownFacts.current = null;
     }, [row, search.reception]);
     const { setMode, modeCheck, remembered } = usePacketMode(row, grouped.detail);
+    const pathBrowse = usePathBrowse(
+        search.inspect && row?.group ? remembered.data?.pathKey : undefined,
+    );
     const clearSelection = () =>
         updateSearch(
             (current) => ({ ...current, ...clearGroup, packetMode: mode, reception: undefined }),
@@ -115,7 +119,9 @@ export default function PacketsPage() {
                     id: search.group ?? search.reception,
                     groupId: search.group,
                     inspectedReceptionId: search.inspect ? search.reception : undefined,
+                    receptionPreview: search.inspect ? (remembered.data ?? undefined) : undefined,
                     detailReception: search.inspect === "reception",
+                    pathBrowse,
                     onReopen: reopenGroup,
                     onBackToGroup: backToGroup,
                     row,
@@ -164,27 +170,37 @@ export default function PacketsPage() {
                             }
                         />
                     ) : row.group && !remembered.data ? (
-                        <ReceptionDetailStatus
-                            status={remembered.isPending ? "loading" : remembered.status}
-                            retry={remembered.refetch}
-                            onBack={backToGroup}
-                        />
+                        fallback(
+                            null,
+                            <ReceptionDetailStatus
+                                status={remembered.isPending ? "loading" : remembered.status}
+                                retry={remembered.refetch}
+                                onBack={backToGroup}
+                            />,
+                        )
                     ) : (
                         <PacketOverview
                             id={row.group ? search.reception! : row.id}
                             now={list.referenceTime}
                             onInspectNode={onInspectNode}
+                            onViewMap={() =>
+                                void navigate({
+                                    to: "/map",
+                                    state: true,
+                                    search: {
+                                        ...search,
+                                        ...clearGroup,
+                                        packetMode: "receptions",
+                                        reception: row.group ? search.reception : row.id,
+                                    },
+                                    resetScroll: false,
+                                })
+                            }
                             onClear={clearSelection}
                             onBack={row.group ? backToGroup : undefined}
                             groupContext={
                                 row.group && remembered.data
                                     ? {
-                                          alias: row.group.displayAlias,
-                                          scope: search.evidence === "all" ? "All" : "Matching",
-                                          count:
-                                              search.evidence === "all"
-                                                  ? row.group.fullReceptionCount
-                                                  : row.group.receptionCount,
                                           matchesWire: remembered.data.matchesWire,
                                           outside: !remembered.data.matchesSelection,
                                           possibleRepeat: remembered.data.possibleRepeat,

@@ -19,6 +19,11 @@ public record TrafficGeneratorOptions
     public int MaxReportsPerSecond { get; init; } = 25;
     internal bool Bounded => Scenario is "Busy" or "Faults" or "Lithuania";
 
+    // Keep synthetic network presence off external Worker feeds.
+    internal bool LocalBroker =>
+        Uri.TryCreate(Endpoint, UriKind.Absolute, out var uri)
+        && uri.Host is "127.0.0.1" or "[::1]" or "localhost";
+
     public bool IsValid() =>
         Scenario
             is "Kaunas"
@@ -45,7 +50,7 @@ public record TrafficGeneratorOptions
         && (
             !Bounded
             || (
-                uri.Host is "127.0.0.1" or "[::1]" or "localhost"
+                LocalBroker
                 && DurationSeconds is >= 1 and <= 3600
                 && MaxReportsPerSecond is >= 1 and <= 100
                 && Rounds <= 1000

@@ -77,7 +77,7 @@ namespace Pulsas.Persistence.Migrations
             NpgsqlModelBuilderExtensions.HasPostgresEnum(
                 modelBuilder,
                 "mesh_node_source_type",
-                new[] { "mesh_core_map", "observed_advert", "unknown" }
+                new[] { "mesh_core_map", "mqtt_broker", "observed_advert", "unknown" }
             );
             NpgsqlModelBuilderExtensions.HasPostgresEnum(
                 modelBuilder,
@@ -345,7 +345,11 @@ namespace Pulsas.Persistence.Migrations
             {
                 b.Property<Guid>("Id").HasColumnType("uuid");
 
+                b.Property<string>("ClientVersion").HasColumnType("text");
+
                 b.Property<Instant?>("CreatedAt").HasColumnType("timestamp with time zone");
+
+                b.Property<long?>("DeviceUptimeSeconds").HasColumnType("bigint");
 
                 b.Property<string>("FirmwareVersion").HasColumnType("text");
 
@@ -353,11 +357,19 @@ namespace Pulsas.Persistence.Migrations
 
                 b.Property<Instant?>("LastOnlineAt").HasColumnType("timestamp with time zone");
 
+                b.Property<Instant?>("LastStatusAt")
+                    .IsConcurrencyToken()
+                    .HasColumnType("timestamp with time zone");
+
                 b.Property<Instant>("ModifiedAt").HasColumnType("timestamp with time zone");
 
                 b.Property<string>("Name").HasColumnType("text");
 
+                b.Property<Instant?>("OnlineSince").HasColumnType("timestamp with time zone");
+
                 b.Property<byte[]>("PublicKey").IsRequired().HasColumnType("bytea");
+
+                b.Property<string>("StatusRegionCode").HasColumnType("text");
 
                 b.HasKey("Id");
 

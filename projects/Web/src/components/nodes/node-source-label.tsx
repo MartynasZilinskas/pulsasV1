@@ -5,6 +5,7 @@ export function nodeSourceLabel(source: string): string {
         .trim()
         .toLowerCase();
     if (words === "mesh core map") return "MeshCore Map";
+    if (words === "mqtt broker") return "MQTT broker";
     return words ? words[0].toUpperCase() + words.slice(1) : "Unknown";
 }
 

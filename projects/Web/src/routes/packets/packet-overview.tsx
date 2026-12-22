@@ -21,11 +21,18 @@ import {
     type ReceptionObserverFragment,
 } from "../../generated/graphql";
 import { nodeRegistryStore } from "../../nodes/node-registry";
-import { observerLabel, packetGraphQL, receptionRow } from "../../receptions/packet-data";
+import {
+    advertSignatureWarnings,
+    packetGraphQL,
+    receptionObserver,
+    receptionRow,
+} from "../../receptions/packet-data";
 import { useInvestigationSearch } from "../../receptions/investigation-search";
 import { readGroup } from "../../receptions/packet-groups";
 import { ParentGroup } from "./group-overview";
 import { pathPrefixBytes } from "../../receptions/path-prefix";
+import { mapCoordinates } from "../map/map-data";
+import { usePacketSummary } from "./use-group-evidence";
 
 type Candidate = {
     id: string;
@@ -40,7 +47,6 @@ type Path = {
     kind: "flood" | "direct" | "trace" | "unavailable";
     status: "Resolved" | "Partial" | "Unresolved" | "Empty" | "Unavailable" | "Unsupported";
     prefixWidth: number | null;
-    assessedAt: string | null;
     empty?: boolean;
     hops: readonly {
         id: string;
@@ -55,6 +61,7 @@ export type PacketOverviewData = {
     reception: {
         row: PacketTableRow;
         observer: string;
+        observerKey?: string;
         matchingNode?: ReceptionObserverFragment["matchingNode"];
         broker: string;
         heardAt: string | null;
@@ -64,11 +71,18 @@ export type PacketOverviewData = {
     packet: null | {
         id: string;
         code: string;
+        summary?: ReturnType<typeof usePacketSummary>;
         facts: readonly { label: string; value: string }[];
         path: Path;
     };
     otherHearings?: readonly Hearing[];
 };
+
+export type ReceptionPreview = Pick<PacketTableRow, "region" | "arrivedAt" | "code"> &
+    Pick<
+        PacketOverviewData["reception"],
+        "observer" | "observerKey" | "matchingNode" | "rssi" | "snr"
+    >;
 
 type Reception = Extract<
     PacketReceptionOverviewQuery["meshPacketReceptionById"],
@@ -107,7 +121,7 @@ const pathStatus = {
 } as const;
 const label = (value: string) => value[0] + value.slice(1).toLowerCase().replaceAll("_", " ");
 
-function payloadFacts(payload: Packet["payload"]) {
+function payloadFacts(payload: Packet["payload"], inInspector: boolean) {
     const facts: { label: string; value: string }[] = [];
     const add = (name: string, value: string | number | null | undefined) => {
         if (value !== null && value !== undefined && value !== "")
@@ -115,9 +129,11 @@ function payloadFacts(payload: Packet["payload"]) {
     };
     switch (payload?.__typename) {
         case "AdvertPayload":
-            add("Advert name", payload.name);
-            add("Role", payload.role && label(payload.role));
-            add("Signature", label(payload.signatureStatus));
+            if (!inInspector) {
+                add("Advert name", payload.name);
+                add("Role", payload.role && label(payload.role));
+                add("Signature", advertSignatureWarnings[payload.signatureStatus]);
+            }
             break;
         case "TextPayload":
             add("Source hash", payload.sourceHash);
@@ -125,8 +141,10 @@ function payloadFacts(payload: Packet["payload"]) {
             add("Message", "Encrypted contents unavailable");
             break;
         case "GroupTextPayload":
-            add("Channel hash", payload.channelHash);
-            add("Message", "Message text not shown in packet details");
+            if (!inInspector) {
+                add("Channel hash", payload.channelHash);
+                add("Message", "Message text not shown in packet details");
+            }
             break;
         case "AckPayload":
             add("Checksum", payload.checksumHex);
@@ -250,28 +268,27 @@ function packetPath(
         (!assessment && (packet.routeType === "DIRECT" || packet.routeType === "TRANSPORT_DIRECT"));
     const prefixWidth = pathPrefixBytes[packet.pathPrefixWidth];
     // Direct routes can have recorded prefixes even though the server does not assess them.
-    const hops: Path["hops"] =
-        assessment && (assessment.hops.length || !inspectPrefixes)
-            ? assessment.hops.map((hop) => ({
-                  id: String(hop.position),
-                  prefix: hop.prefix,
-                  outcome: outcomes[hop.outcome],
-                  candidates: candidates?.get(hop.position)?.map((candidate) => ({
-                      id: candidate.nodeId,
-                      publicKey: candidate.publicKey,
-                      name: nodeName(candidate.nodeId) || candidate.publicKey,
-                      confidence: candidate.confidence === "STRONG" ? "Strong" : "Weak",
-                      selected: candidate.selected,
-                      reasons: candidate.reasons.map((reason) => reasons[reason]),
-                      supportCount: candidate.supportCount,
-                  })),
-              }))
-            : (packet.pathHops ?? []).map(({ prefix }, index) => ({
-                  id: String(index),
-                  prefix,
-                  outcome: "Unknown",
-                  candidates: inspectPrefixes ? undefined : [],
-              }));
+    const hops: Path["hops"] = assessment?.hops.length
+        ? assessment.hops.map((hop) => ({
+              id: String(hop.position),
+              prefix: hop.prefix,
+              outcome: outcomes[hop.outcome],
+              candidates: candidates?.get(hop.position)?.map((candidate) => ({
+                  id: candidate.nodeId,
+                  publicKey: candidate.publicKey,
+                  name: nodeName(candidate.nodeId) || candidate.publicKey,
+                  confidence: candidate.confidence === "STRONG" ? "Strong" : "Weak",
+                  selected: candidate.selected,
+                  reasons: candidate.reasons.map((reason) => reasons[reason]),
+                  supportCount: candidate.supportCount,
+              })),
+          }))
+        : (packet.pathHops ?? []).map(({ prefix }, index) => ({
+              id: String(index),
+              prefix,
+              outcome: "Unknown",
+              candidates: inspectPrefixes ? undefined : [],
+          }));
     return {
         kind: trace ? "trace" : direct ? "direct" : "flood",
         status: assessment
@@ -280,7 +297,6 @@ function packetPath(
               ? "Empty"
               : "Unavailable",
         prefixWidth,
-        assessedAt: assessment?.assessedAt ?? null,
         empty: !trace && packet.pathHops?.length === 0,
         hops: trace ? [] : hops,
     };
@@ -328,6 +344,7 @@ export function ReceptionDetailStatus({
 
 export function PacketOverview({
     id,
+    onViewMap,
     onSelectReception,
     fallback,
     onFallbackFocusLost,
@@ -338,6 +355,7 @@ export function PacketOverview({
     onClear,
 }: {
     id: string;
+    onViewMap?: () => void;
     onSelectReception: (row: PacketTableRow) => void;
     fallback?: (ref: Ref<HTMLDivElement>, status?: ReactNode) => ReactNode;
     onFallbackFocusLost?: () => void;
@@ -351,6 +369,8 @@ export function PacketOverview({
     const query = useReceptionDetail(id);
     const reception = query.data;
     const packet = reception?.packet.__typename === "MeshPacket" ? reception.packet : null;
+    const inInspector = Boolean(onInspectNode);
+    const summary = usePacketSummary(packet?.payload ?? null, inInspector);
     const hasAssessmentHops = Boolean(reception?.pathAssessment?.hops.length);
     const candidates = useQuery({
         queryKey: ["packet-path-candidates", id],
@@ -392,11 +412,23 @@ export function PacketOverview({
         ) : undefined;
         return fallback ? fallback(trackFallback, status) : <div ref={trackFallback}>{status}</div>;
     }
+    const assessment = reception.pathAssessment;
+    const canMap =
+        onViewMap &&
+        assessment?.pathKind === "FLOOD_HISTORY" &&
+        !assessment.status.startsWith("UNSUPPORTED") &&
+        (packet?.routeType === "FLOOD" || packet?.routeType === "TRANSPORT_FLOOD") &&
+        packet.payload?.__typename !== "TracePayload" &&
+        assessment.hops.some(
+            (hop) =>
+                hop.outcome === "RESOLVED" &&
+                hop.selectedCandidate &&
+                mapCoordinates(nodes.get(hop.selectedCandidate.nodeId)?.location ?? null),
+        );
     const overview: PacketOverviewData = {
         reception: {
             row: receptionRow(reception),
-            observer: observerLabel(reception.observer),
-            matchingNode: reception.observer?.matchingNode,
+            ...receptionObserver(reception.observer),
             broker: reception.broker?.name ?? "Unavailable",
             heardAt: reception.heardAt,
             rssi: reception.rssi,
@@ -406,13 +438,14 @@ export function PacketOverview({
             ? {
                   id: packet.id,
                   code: packet.displayAlias ?? packet.shortHash,
-                  facts: payloadFacts(packet.payload),
+                  summary,
+                  facts: payloadFacts(packet.payload, inInspector),
                   path: packetPath(
                       packet,
                       reception.pathAssessment,
                       candidates.data,
                       (id) => nodes.get(id)?.name,
-                      Boolean(onInspectNode),
+                      inInspector,
                   ),
               }
             : null,
@@ -423,6 +456,7 @@ export function PacketOverview({
             overview={overview}
             onSelectReception={onSelectReception}
             onInspectNode={onInspectNode}
+            onViewMap={canMap ? onViewMap : undefined}
             now={now}
             groupContext={groupContext}
             assessmentFailed={"assessmentFailed" in reception}
@@ -438,7 +472,7 @@ export function PacketOverview({
                     <ReceptionParent
                         group={reception.sharedPayloadId}
                         id={id}
-                        inInspector={Boolean(onInspectNode)}
+                        inInspector={inInspector}
                     />
                 ) : null
             }

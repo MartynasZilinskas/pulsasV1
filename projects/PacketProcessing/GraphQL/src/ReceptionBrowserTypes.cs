@@ -46,9 +46,41 @@ public class Observer(ObserverRow row, Instant now)
 
     public string PublicKey => Convert.ToHexStringLower(row.PublicKey);
     public string? Name => row.Name;
+    public string? FirmwareVersion => row.FirmwareVersion;
+    public string? HardwareModel => row.HardwareModel;
+    public string? ClientVersion => row.ClientVersion;
     public Instant ModifiedAt => row.ModifiedAt;
     public Instant? LastOnlineAt => row.LastOnlineAt;
-    public bool Online => row.LastOnlineAt > Cutoff(now);
+    public bool Online => Status == MeshObserverStatus.Online;
+
+    [GraphQLDescription(
+        "Latest reported presence. An online report expires after one minute; packet traffic alone is not presence."
+    )]
+    public MeshObserverStatus Status => ObserverPresence.Status(row, now);
+
+    public Instant? LastStatusAt => row.LastStatusAt;
+
+    [GraphQLDescription(
+        "Seconds since the first consecutive accepted online report, null unless currently online. Not device boot time."
+    )]
+    public long? UptimeSeconds => ObserverPresence.UptimeSeconds(row, now);
+
+    [GraphQLDescription(
+        "Seconds since boot in the last valid device report, independent of connectivity."
+    )]
+    public long? DeviceUptimeSeconds => row.DeviceUptimeSeconds;
+
+    [GraphQLDescription("Region of the latest status topic, null without a status report.")]
+    public string? RegionCode => row.StatusRegionCode;
+
+    [Cost(100)]
+    [GraphQLDescription(
+        "Stored receptions by server arrival, including the preceding hour [now - 1h, now)."
+    )]
+    public async Task<MeshObserverPacketStats> GetPacketStatsAsync(
+        ObserverPacketStatsByIdDataLoader stats,
+        CancellationToken cancellationToken
+    ) => await stats.LoadAsync(Id, cancellationToken) ?? new(0, 0, null, null);
 
     [Cost(10)]
     [GraphQLDescription(
@@ -61,7 +93,7 @@ public class Observer(ObserverRow row, Instant now)
 
     internal static Observer From(ObserverRow row, Instant now) => new(row, now);
 
-    internal static Instant Cutoff(Instant now) => now - Duration.FromMinutes(1);
+    internal static Instant Cutoff(Instant now) => ObserverPresence.Cutoff(now);
 }
 
 public record Broker([property: GraphQLType(typeof(NonNullType<IdType>))] Guid Id, string Name);

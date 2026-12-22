@@ -14,6 +14,7 @@ using Pulsas.PacketProcessing.Core.Ingestion;
 using Pulsas.PacketProcessing.Core.Interpretation;
 using Pulsas.Persistence;
 using static Pulsas.PacketProcessing.Contracts.Chat.IGroupTextManager;
+using static Pulsas.PacketProcessing.Contracts.Ingestion.IObserverStatusManager;
 using static Pulsas.PacketProcessing.Contracts.Ingestion.IReportIngestionManager;
 using static Pulsas.PacketProcessing.Contracts.Nodes.IAdvertNodeManager;
 using static Pulsas.Worker.ApiService.Delivery.IReportReceiver;
@@ -29,7 +30,8 @@ public class ReportQueueProcessor(
     IOptions<ReportDeliveryOptions> options,
     ILogger<ReportQueueProcessor> logger,
     IPathAssessmentManager paths,
-    IPacketPayloadManager payloads
+    IPacketPayloadManager payloads,
+    IObserverStatusManager statuses
 ) : IReportQueueProcessor
 {
     private union WorkIssue(
@@ -167,6 +169,15 @@ public class ReportQueueProcessor(
         switch (issue)
         {
             case IngestReportResult.Captured capture:
+                if (capture.NewObserverId is { } newObserverId)
+                {
+                    await LiveNotifications.PublishObserverAsync(
+                        database,
+                        newObserverId,
+                        created: true,
+                        cancellationToken
+                    );
+                }
                 if (
                     capture.PacketNeedingAlias is { } packetId
                     && !await PacketAliasDelivery.TryIssueAsync(
@@ -324,7 +335,7 @@ public class ReportQueueProcessor(
         if (
             parts.Length != 4
             || parts[0] != "meshcore"
-            || parts[3] != "packets"
+            || parts[3] is not ("packets" or "status")
             || string.IsNullOrEmpty(parts[1])
             || parts[1].IndexOfAny(['+', '#', '\0']) >= 0
             || parts[2].Length != 64
@@ -333,15 +344,37 @@ public class ReportQueueProcessor(
         {
             return new WorkIssue(new WorkIssue.TerminalFailure("InvalidTopic"));
         }
+        var context = new ReportContext("mqtt", parts[1], parts[2], input.ArrivedAt);
+        if (parts[3] == "status")
+        {
+            var status = await statuses.RecordStatusAsync(
+                new(input.OriginalReport, context),
+                cancellationToken
+            );
+            return await status.Match(
+                left: error =>
+                    Task.FromResult<WorkIssue?>(
+                        error == StatusError.ConcurrentWrite
+                            ? new WorkIssue(new WorkIssue.ConcurrentWrite())
+                            : new WorkIssue(new WorkIssue.TerminalFailure(error.ToString()))
+                    ),
+                right: async result =>
+                {
+                    if (result is StatusResult.Changed changed)
+                    {
+                        await LiveNotifications.PublishObserverAsync(
+                            database,
+                            changed.ObserverId,
+                            changed.Created,
+                            cancellationToken
+                        );
+                    }
+                    return null;
+                }
+            );
+        }
         var stored = await ingestion.IngestReportAsync(
-            new(
-                input.ReceptionId,
-                input.BrokerEndpoint,
-                new(
-                    input.OriginalReport,
-                    new ReportContext("mqtt", parts[1], parts[2], input.ArrivedAt)
-                )
-            ),
+            new(input.ReceptionId, input.BrokerEndpoint, new(input.OriginalReport, context)),
             cancellationToken
         );
         return stored.Match<WorkIssue?>(

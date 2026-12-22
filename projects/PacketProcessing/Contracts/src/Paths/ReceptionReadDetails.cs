@@ -16,8 +16,18 @@ public record ObserverRow(
     byte[] PublicKey,
     string? Name,
     Instant ModifiedAt,
-    Instant? LastOnlineAt
-);
+    Instant? LastOnlineAt,
+    Instant? LastStatusAt = null,
+    Instant? OnlineSince = null,
+    string? StatusRegionCode = null,
+    string? FirmwareVersion = null,
+    string? HardwareModel = null,
+    string? ClientVersion = null,
+    long? DeviceUptimeSeconds = null
+)
+{
+    public static readonly Duration Freshness = Duration.FromMinutes(1);
+}
 
 public record BrokerRow(Guid Id, string Name);
 

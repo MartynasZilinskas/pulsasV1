@@ -6,6 +6,7 @@ import type { RouteKind } from "../components/packets/route-badge";
 import {
     PacketFilterOptionsDocument,
     PacketHistoryDocument,
+    type AdvertSignatureStatus,
     type MeshNodeRole,
     type MeshPacketReceptionFilterInput,
     type MeshPacketSearchInput,
@@ -13,6 +14,7 @@ import {
     type LiveReceptionFragment,
     type PacketFilterOptionsQuery,
     type PacketSummaryFieldsFragment,
+    type ReceptionObserverFragment,
     type RouteType,
 } from "../generated/graphql.ts";
 
@@ -78,7 +80,7 @@ export function matchesArrivalRange(arrivedAt: string, from: string, to: string)
     return at >= sortableInstant(from) && at < sortableInstant(to);
 }
 
-function packetTypeCode(type: number): PacketTypeCode | undefined {
+export function packetTypeCode(type: number): PacketTypeCode | undefined {
     const code = `0x${type.toString(16).padStart(2, "0").toUpperCase()}`;
     return Object.hasOwn(packetTypes, code) ? (code as PacketTypeCode) : undefined;
 }
@@ -103,6 +105,13 @@ export function messageBody({
     const prefix = claimedSenderName && `${claimedSenderName}: `;
     return prefix && text.startsWith(prefix) ? text.slice(prefix.length) : text;
 }
+
+export const advertSignatureWarnings = {
+    VERIFIED: undefined,
+    NOT_CHECKED: "Not checked",
+    MALFORMED: "Malformed",
+    INVALID_SIGNATURE: "Invalid signature",
+} satisfies Record<AdvertSignatureStatus, string | undefined>;
 
 export function advertSummary(
     { name, role }: { name: string | null; role: MeshNodeRole | null },
@@ -206,6 +215,14 @@ export function receptionRow(node: LiveReceptionFragment): PacketReception {
 
 export function observerLabel(observer: { name: string | null; publicKey: string } | null) {
     return observer?.name || observer?.publicKey || "Unavailable";
+}
+
+export function receptionObserver(observer: ReceptionObserverFragment | null) {
+    return {
+        observer: observerLabel(observer),
+        observerKey: observer?.publicKey,
+        matchingNode: observer?.matchingNode,
+    };
 }
 
 export function nextPage(

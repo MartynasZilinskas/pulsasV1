@@ -4,6 +4,8 @@ fragment RegistryNode on MeshNode {
     advertPathPrefixWidth
     name
     role
+    actsAsObserver
+    hasAcceptedAdvert
     sourceType
     regionCode
     location {
@@ -33,8 +35,67 @@ subscription NodeRegistryChanges {
     }
 }
 
-query NodeActivity($id: ID!) {
-    meshNodeActivity(id: $id) {
+subscription NodeObserverChanges {
+    meshObserverChanged {
+        id
+        publicKey
+        name
+        regionCode
+        status
+        lastStatusAt
+        deviceUptimeSeconds
+    }
+}
+
+query NodeObservers($after: Cursor) {
+    observers(first: 100, after: $after) {
+        edges {
+            node {
+                id
+                publicKey
+                name
+                regionCode
+                status
+                lastStatusAt
+                deviceUptimeSeconds
+                packetStats {
+                    packetsLastHour
+                    totalPackets
+                    lastPacketAt
+                    lastRegionCode
+                }
+            }
+        }
+        pageInfo {
+            hasNextPage
+            endCursor
+        }
+    }
+}
+
+query NodeActivity($id: ID!, $includeObserver: Boolean!, $observerOnly: Boolean!) {
+    meshNodeById(id: $id) @include(if: $includeObserver) {
+        observer {
+            id
+            firmwareVersion
+            hardwareModel
+            clientVersion
+            deviceUptimeSeconds
+            ... @include(if: $observerOnly) {
+                name
+                status
+                regionCode
+                lastStatusAt
+                packetStats {
+                    packetsLastHour
+                    totalPackets
+                    lastPacketAt
+                    lastRegionCode
+                }
+            }
+        }
+    }
+    meshNodeActivity(id: $id) @skip(if: $observerOnly) {
         firstSeenAt
         lastReceivedAt
         lastAdvertAt
@@ -51,8 +112,35 @@ query NodeActivity($id: ID!) {
     }
 }
 
+query NodeObserverReceptions($id: ID!, $after: Cursor) {
+    meshPacketReceptions(first: 3, after: $after, filter: { observerIds: [$id] }) {
+        edges {
+            node {
+                id
+                arrivedAt
+                heardAt
+                region {
+                    code
+                }
+                packet {
+                    __typename
+                    ... on MeshPacket {
+                        payload {
+                            type
+                        }
+                    }
+                }
+            }
+        }
+        pageInfo {
+            hasNextPage
+            endCursor
+        }
+    }
+}
+
 query NodeAdvertReceptions($id: ID!, $after: Cursor) {
-    meshNodeAdvertReceptions(id: $id, first: 5, after: $after) {
+    meshNodeAdvertReceptions(id: $id, first: 3, after: $after) {
         edges {
             node {
                 id

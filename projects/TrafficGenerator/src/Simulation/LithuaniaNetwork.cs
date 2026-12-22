@@ -103,13 +103,14 @@ internal static class LithuaniaNetwork
         Corridor(.05, "Ukmergė", "Anykščiai");
 
         var nodes = ImmutableArray.CreateBuilder<NetworkNode>();
+        var station = 0;
         foreach (var site in sites)
         {
             var city = site.Name;
             ObserverConfiguration? observer = site.Region is null
                 ? null
-                : new(options.Endpoint, site.Region, "LT", "LT radio", "pulsas-generator-2");
-            if (observer != null)
+                : ObserverConfiguration.Sample(options.Endpoint, site.Region, station++);
+            if (site.Region is { } region)
             {
                 var room = city + " Room";
                 var client = city + " Field";
@@ -124,7 +125,7 @@ internal static class LithuaniaNetwork
                         site.Lat + 7100,
                         site.Lon - 9800,
                         [new(city, 60, -68, 11)],
-                        observer
+                        ObserverConfiguration.Sample(options.Endpoint, region, station++)
                     )
                 );
                 nodes.Add(
@@ -136,7 +137,9 @@ internal static class LithuaniaNetwork
                         site.Lat - 5200,
                         site.Lon + 11700,
                         [new(city, 90, -82, 8, JitterMilliseconds: 40), new(room, 70, -75, 9)],
-                        site.ReportingClient ? observer : null
+                        site.ReportingClient
+                            ? ObserverConfiguration.Sample(options.Endpoint, region, station++)
+                            : null
                     )
                 );
             }

@@ -252,7 +252,7 @@ public partial class PathAssessmentIntegrationTests
             socket,
             "nodes",
             """
-            subscription { meshNodeChanged { id name publicKey role advertPathPrefixWidth regionCode location { latitude longitude } } }
+            subscription { meshNodeChanged { id name publicKey role sourceType hasAcceptedAdvert actsAsObserver advertPathPrefixWidth regionCode location { latitude longitude } } }
             """,
             null,
             token
@@ -261,6 +261,26 @@ public partial class PathAssessmentIntegrationTests
         using var advertiser = AdvertSigningKey.Generate();
         using var another = AdvertSigningKey.Generate();
         var at = DateTimeOffset.FromUnixTimeSeconds(DateTimeOffset.UtcNow.ToUnixTimeSeconds());
+        await ReceiveAndProcessAsync(
+            database,
+            observer,
+            PacketCodec.Encode(PacketCodec.Create(RouteType.Flood, PacketType.RawCustom, [1])),
+            at,
+            token
+        );
+        var mqtt = await ReadNodeAsync();
+        Assert.Equal("mqtt_broker", mqtt.GetProperty("sourceType").GetString());
+        Assert.True(mqtt.GetProperty("actsAsObserver").GetBoolean());
+        Assert.False(mqtt.GetProperty("hasAcceptedAdvert").GetBoolean());
+        Assert.Equal(JsonValueKind.Null, mqtt.GetProperty("role").ValueKind);
+        Assert.Equal(JsonValueKind.Null, mqtt.GetProperty("location").ValueKind);
+        await AdvertiseAsync(observer, at, "station", 54000000, 25000000);
+        var promoted = await ReadNodeAsync();
+        var stationId = mqtt.GetProperty("id").GetGuid();
+        Assert.Equal(stationId, promoted.GetProperty("id").GetGuid());
+        Assert.Equal("observed_advert", promoted.GetProperty("sourceType").GetString());
+        Assert.True(promoted.GetProperty("hasAcceptedAdvert").GetBoolean());
+        Assert.True(promoted.GetProperty("actsAsObserver").GetBoolean());
         await AdvertiseAsync(advertiser, at, "first", 54000000, 25000000);
         var added = await ReadNodeAsync();
         Assert.Equal("ONE_BYTE", added.GetProperty("advertPathPrefixWidth").GetString());
@@ -322,7 +342,7 @@ public partial class PathAssessmentIntegrationTests
                 ? info.GetProperty("endCursor").GetString()
                 : null;
         } while (after is not null);
-        Assert.True(found.SetEquals([id, otherId]));
+        Assert.True(found.SetEquals([id, otherId, stationId]));
         var tooLarge = await PostGraphqlQueryAsync(
             http,
             "{ meshNodes(first: 101) { edges { cursor } } }",
@@ -423,7 +443,7 @@ public partial class PathAssessmentIntegrationTests
             .MeshNodes.Where(n => n.PublicKey == publicKey)
             .Select(n => n.Id)
             .SingleAsync(token);
-        var peerId = await db.MeshNodes.Where(n => n.Id != id).Select(n => n.Id).SingleAsync(token);
+        var peerId = await ReadNodeIdAsync(database, relay, token);
         var activity = await ActivityAsync(id);
         Assert.Equal(at.AddSeconds(10), activity.GetProperty("firstSeenAt").GetDateTimeOffset());
         Assert.Equal(at.AddSeconds(15), activity.GetProperty("lastReceivedAt").GetDateTimeOffset());
@@ -584,26 +604,30 @@ public partial class PathAssessmentIntegrationTests
             at,
             token
         );
-        var results = new Dictionary<string, Guid>();
-        for (var index = 0; index < 3; index++)
+        // Both node subscriptions receive the reporting identity and the advertised node.
+        var results = new HashSet<(string Operation, Guid Id)>();
+        for (var index = 0; index < 5; index++)
         {
             var message = await ReadLiveAsync(socket, token);
             Assert.Equal("next", message.GetProperty("type").GetString());
             var operation = message.GetProperty("id").GetString()!;
             var field =
                 operation == replacementId ? "meshPacketReceptionProcessed" : "meshNodeChanged";
-            results.Add(
-                operation,
-                message
-                    .GetProperty("payload")
-                    .GetProperty("data")
-                    .GetProperty(field)
-                    .GetProperty("id")
-                    .GetGuid()
-            );
+            var resultId = message
+                .GetProperty("payload")
+                .GetProperty("data")
+                .GetProperty(field)
+                .GetProperty("id")
+                .GetGuid();
+            Assert.True(results.Add((operation, resultId)));
         }
-        Assert.Equal(receptionId, results[replacementId]);
-        Assert.Equal(results["registry"], results["sibling"]);
+        Assert.Contains((replacementId, receptionId), results);
+        foreach (var key in new[] { observer, advertiser })
+        {
+            var nodeId = await ReadNodeIdAsync(database, key, token);
+            Assert.Contains(("registry", nodeId), results);
+            Assert.Contains(("sibling", nodeId), results);
+        }
         await CloseLiveSocketAsync(socket, token);
 
         Task SendReplacementAsync() =>
@@ -1603,6 +1627,10 @@ public partial class PathAssessmentIntegrationTests
 
         public IAsyncEnumerable<Guid> ReadChangedNodesAsync(CancellationToken cancellationToken) =>
             ObserveAsync(inner.ReadChangedNodesAsync(cancellationToken), cancellationToken);
+
+        public IAsyncEnumerable<Guid> ReadChangedObserversAsync(
+            CancellationToken cancellationToken
+        ) => ObserveAsync(inner.ReadChangedObserversAsync(cancellationToken), cancellationToken);
 
         private async IAsyncEnumerable<Guid> ObserveAsync(
             IAsyncEnumerable<Guid> stream,

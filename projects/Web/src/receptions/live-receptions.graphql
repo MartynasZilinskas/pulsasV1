@@ -26,6 +26,18 @@ fragment LiveReception on MeshPacketReception {
     }
 }
 
+fragment ReceptionObserver on MeshObserver {
+    id
+    name
+    publicKey
+    matchingNode {
+        id
+        publicKey
+        name
+        role
+    }
+}
+
 fragment PacketSummaryFields on PacketPayload {
     __typename
     type

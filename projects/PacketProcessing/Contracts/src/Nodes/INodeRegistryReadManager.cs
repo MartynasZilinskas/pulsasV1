@@ -13,7 +13,9 @@ public interface INodeRegistryReadManager
         string SourceType,
         NodeLocation? Location,
         string? RegionCode,
-        short? AdvertPathPrefixWidth
+        short? AdvertPathPrefixWidth,
+        bool ActsAsObserver,
+        bool HasAcceptedAdvert
     );
 
     record NodeLocation(double Latitude, double Longitude);

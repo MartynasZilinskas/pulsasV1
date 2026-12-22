@@ -91,7 +91,7 @@ public class EnumContractTests
                     "candidate_reason",
                     "unknown,prefix_match,unique_known_prefix_match,region_match,region_mismatch,neighbour_support"
                 ),
-                ("mesh_node_source_type", "unknown,mesh_core_map,observed_advert"),
+                ("mesh_node_source_type", "unknown,mesh_core_map,observed_advert,mqtt_broker"),
                 ("advert_signature_status", "not_checked,malformed,invalid_signature,verified"),
                 (
                     "advert_signature_error_kind",

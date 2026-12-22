@@ -172,6 +172,7 @@ type Subscription {
   meshChannelMessageUpserted(channelId: ID!): MeshChannelMessage
     @cost(weight: "10")
   meshNodeChanged: MeshNode @cost(weight: "10")
+  meshObserverChanged: MeshObserverChanged @cost(weight: "10")
 }
 
 type AckPayload implements PacketPayload & DecodedPayload {
@@ -337,11 +338,16 @@ type MeshChannelNotFoundError {
 }
 
 type MeshNode {
+  observer: MeshObserver @cost(weight: "10")
   id: ID!
   publicKey: String!
   "Observed path width of the advert supplying the latest accepted metadata, or null without a linked packet."
   advertPathPrefixWidth: MeshPacketPathPrefixWidth
   name: String
+  "Whether an observer has this node's full public key, regardless of connectivity."
+  actsAsObserver: Boolean!
+  "Whether metadata from a signature-verified advert has been accepted for this node."
+  hasAcceptedAdvert: Boolean!
   role: MeshNodeRole
   sourceType: String!
   location: NodeLocation
@@ -386,14 +392,28 @@ type MeshNodeRegionActivity {
 }
 
 type MeshObserver {
+  "Stored receptions by server arrival, including the preceding hour [now - 1h, now)."
+  packetStats: MeshObserverPacketStats! @cost(weight: "100")
   "Registered node with this observer's complete public key and accepted metadata from a verified advert, or null when unmatched."
   matchingNode: MeshNode @cost(weight: "10")
   id: ID!
   publicKey: String!
   name: String
+  firmwareVersion: String
+  hardwareModel: String
+  clientVersion: String
   modifiedAt: Instant!
   lastOnlineAt: Instant
   online: Boolean!
+  "Latest reported presence. An online report expires after one minute; packet traffic alone is not presence."
+  status: MeshObserverStatus!
+  lastStatusAt: Instant
+  "Seconds since the first consecutive accepted online report, null unless currently online. Not device boot time."
+  uptimeSeconds: Long
+  "Seconds since boot in the last valid device report, independent of connectivity."
+  deviceUptimeSeconds: Long
+  "Region of the latest status topic, null without a status report."
+  regionCode: String
 }
 
 type MeshObserverActivityBucket {
@@ -419,6 +439,21 @@ type MeshObserverActivitySummary {
     @listSize(assumedSize: 17, requireOneSlicingArgument: false)
   buckets: [MeshObserverActivityBucket!]!
     @listSize(assumedSize: 120, requireOneSlicingArgument: false)
+}
+
+type MeshObserverChanged {
+  id: ID!
+  publicKey: String!
+  name: String
+  "Region of the latest status topic, null without a status report."
+  regionCode: String
+  "Latest reported presence. An online report expires after one minute; packet traffic alone is not presence."
+  status: MeshObserverStatus!
+  lastStatusAt: Instant
+  "Seconds since the first consecutive accepted online report, null unless currently online. Not device boot time."
+  uptimeSeconds: Long
+  "Seconds since boot in the last valid device report, independent of connectivity."
+  deviceUptimeSeconds: Long
 }
 
 type MeshObserverConnection {
@@ -451,6 +486,13 @@ type MeshObserverFloodOverlapNotFoundError {
 
 type MeshObserverNotFoundError {
   message: String!
+}
+
+type MeshObserverPacketStats {
+  packetsLastHour: Long!
+  totalPackets: Long!
+  lastPacketAt: Instant
+  lastRegionCode: String
 }
 
 type MeshPacket {
@@ -1062,6 +1104,13 @@ enum MeshNodeRole {
   RESERVED13
   RESERVED14
   RESERVED15
+}
+
+enum MeshObserverStatus {
+  UNKNOWN
+  ONLINE
+  STALE
+  OFFLINE
 }
 
 enum MeshPacketEvidenceScope {
