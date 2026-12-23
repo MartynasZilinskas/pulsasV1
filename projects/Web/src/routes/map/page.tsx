@@ -19,6 +19,7 @@ import {
 } from "../../components/packets/packet-table";
 import { PacketViewSwitch } from "../../components/packets/packet-view-switch";
 import { WorkspaceResizeHandle } from "../../components/ui/workspace-resize-handle";
+import { useGeography } from "../../geography";
 import { nodeRegistryStore } from "../../nodes/node-registry";
 import { clearGroup, useInvestigationSearch } from "../../receptions/investigation-search";
 import { GroupRefresh } from "../packets/group-overview";
@@ -91,6 +92,13 @@ export default function MapPage() {
         return located;
     }, [nodes]);
     const packets = useMapGroups(anchorsById);
+    const geography = useGeography();
+    const areaId = packets.selectedScope?.startsWith("#")
+        ? geography?.associations.scopes[packets.selectedScope]
+        : undefined;
+    const intendedArea = areaId
+        ? geography?.areas.features.find(({ id }) => id === areaId)
+        : undefined;
     const { traffic, groups, selectedId, switching, modeCheck, evidence } = packets;
     const { open: filtersOpen, setOpen: setFiltersOpen } = packets.filters;
     const filterTrigger = useRef<HTMLButtonElement>(null);
@@ -486,6 +494,16 @@ export default function MapPage() {
                         layersOpen={layersOpen}
                         onLayersOpenChange={changeLayersOpen}
                         scene={scene}
+                        intendedArea={intendedArea}
+                        prepareAreaFit={() => {
+                            setSettingsOpen(false);
+                            setLayersOpen(false);
+                            if (matchMedia("(max-width: 47.99rem)").matches) {
+                                changeNodesOpen(false);
+                                return 0;
+                            }
+                            return getLeftInset();
+                        }}
                         selectedId={locatedNode ?? null}
                         focusRequest={focusRequest}
                         routeFitRequest={activeFit ?? (readyToFit ? initialGroupFit : undefined)}

@@ -1,5 +1,6 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <ItemGroup>
+    <PackageReference Include="NetTopologySuite.IO.GeoJSON4STJ" />
     <InternalsVisibleTo Include="Pulsas.PacketProcessing.Tests" />
     <ProjectReference Include="../Contracts/Pulsas.PacketProcessing.Contracts.csproj" />
     <ProjectReference Include="../../Persistence/Pulsas.Persistence.csproj" />

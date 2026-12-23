@@ -1,6 +1,7 @@
 using System.Collections.Immutable;
 using System.Security.Cryptography;
 using System.Text;
+using Pulsas.PacketProcessing.Core.Geography;
 
 namespace Pulsas.Worker.ApiService.Configuration;
 
@@ -53,6 +54,17 @@ public static class ScopeConfiguration
         if (fixtureScope is not null && names.Add(fixtureScope))
         {
             Add(fixtureScope, PublicKey(fixtureScope));
+        }
+        if (configuration["GeographyCatalogue"] is { } path)
+        {
+            foreach (var scope in BoundaryCatalogue.PublicScopes(path))
+            {
+                var name = ConfigurationValues.PublicName(scope);
+                if (names.Add(name))
+                {
+                    Add(name, PublicKey(name));
+                }
+            }
         }
         return result.ToImmutable();
 

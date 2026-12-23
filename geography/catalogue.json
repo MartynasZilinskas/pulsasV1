@@ -1,0 +1,36 @@
+{
+  "files": ["lithuania.geojson"],
+  "territories": {
+    "KUN": { "name": "Pietų Lietuva", "country": "LT", "geoJsonAreaId": "KUN" },
+    "VNO": { "name": "Rytų Lietuva", "country": "LT", "geoJsonAreaId": "VNO" },
+    "PLQ": { "name": "Vakarų Lietuva", "country": "LT", "geoJsonAreaId": "PLQ" },
+    "SQQ": { "name": "Šiaurės Lietuva", "country": "LT", "geoJsonAreaId": "SQQ" }
+  },
+  "scopes": {
+    "#lt": { "geoJsonAreaId": "LT" },
+    "#kun": { "geoJsonAreaId": "KUN" },
+    "#vno": { "geoJsonAreaId": "VNO" },
+    "#plq": { "geoJsonAreaId": "PLQ" },
+    "#sqq": { "geoJsonAreaId": "SQQ" },
+    "#ka": { "geoJsonAreaId": "KA" },
+    "#km": { "geoJsonAreaId": "KM" },
+    "#ma": { "geoJsonAreaId": "MA" },
+    "#mm": { "geoJsonAreaId": "MM" },
+    "#aa": { "geoJsonAreaId": "AA" },
+    "#am": { "geoJsonAreaId": "AM" },
+    "#va": { "geoJsonAreaId": "VA" },
+    "#vm": { "geoJsonAreaId": "VM" },
+    "#ua": { "geoJsonAreaId": "UA" },
+    "#um": { "geoJsonAreaId": "UM" },
+    "#la": { "geoJsonAreaId": "LA" },
+    "#lm": { "geoJsonAreaId": "LM" },
+    "#ta": { "geoJsonAreaId": "TA" },
+    "#tm": { "geoJsonAreaId": "TM" },
+    "#ea": { "geoJsonAreaId": "EA" },
+    "#em": { "geoJsonAreaId": "EM" },
+    "#sa": { "geoJsonAreaId": "SA" },
+    "#sm": { "geoJsonAreaId": "SM" },
+    "#pa": { "geoJsonAreaId": "PA" },
+    "#pm": { "geoJsonAreaId": "PM" }
+  }
+}

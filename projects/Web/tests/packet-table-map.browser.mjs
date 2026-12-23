@@ -30,6 +30,8 @@ async function withIncomingPackets(width, touch, verify) {
     await context.route("**/*", (route) => {
         const target = new URL(route.request().url());
         if (target.origin === "https://tiles.openfreemap.org") return route.abort();
+        if (target.origin === origin && target.pathname === "/geography/areas.geojson")
+            return route.fulfill({ status: 404 });
         if (target.origin === origin && target.pathname === "/graphql") {
             const { operationName, variables } = route.request().postDataJSON();
             if (operationName === "PacketHistory")

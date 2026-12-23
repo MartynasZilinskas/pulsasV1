@@ -113,9 +113,19 @@ test(
         let observerRows = [];
         let failObservers = false;
         const observerLoads = [];
+        let revision = 1;
         await page.route("**/*", async (route) => {
             const url = new URL(route.request().url());
             if (url.origin !== origin) return route.abort();
+            if (url.pathname === "/geography/areas.geojson")
+                return route.fulfill({
+                    headers: { ETag: `"${revision}"` },
+                    json: {
+                        type: "FeatureCollection",
+                        features: [],
+                        associations: { scopes: {}, territories: {} },
+                    },
+                });
             if (url.pathname !== "/graphql") return route.continue();
             const { operationName, query, variables } = route.request().postDataJSON();
             const empty = { edges: [], pageInfo: { hasNextPage: false, endCursor: null } };
@@ -1329,6 +1339,23 @@ test(
         await hilltop.getByRole("cell").first().tap();
         await drawer.waitFor();
         await page.waitForURL(observerUrl);
+        // A reloaded border moved the advertised position, not the MQTT status.
+        const beforeReload = pages;
+        relay.regionCode = "KUN";
+        revision++;
+        await page.clock.fastForward(61_000);
+        await page.waitForFunction(async (id) => {
+            const { nodeRegistryStore } = await import("/src/nodes/node-registry.ts");
+            return nodeRegistryStore.getState().nodesById.get(id)?.regionCode === "KUN";
+        }, relay.id);
+        assert.equal(pages, beforeReload + 1);
+        await drawer.getByRole("button", { name: "Close node overview" }).tap();
+        await drawer.waitFor({ state: "hidden" });
+        await chooseRegion("VNO");
+        await hilltop.waitFor();
+        await all.tap();
+        await chooseRegion("KUN");
+        await relayRow.waitFor();
         assert.deepEqual(errors, []);
     },
 );

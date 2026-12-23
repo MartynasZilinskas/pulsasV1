@@ -54,7 +54,8 @@ Preserve the deferred node region foreign key in replacement migrations; don't
 force it immediate during deletion. Other historical references can still block
 deletion. Import valid SRID 4326 MultiPolygons that do not overlap; a shared edge
 is allowed. `ST_Multi(ST_GeomFromGeoJSON(...))` accepts a geometry object, not a
-FeatureCollection. GeoJSON coordinates are `[longitude, latitude]`. Configured
-border files are not automatically imported. [`examples/geography-demo.sql`](examples/geography-demo.sql)
+FeatureCollection. GeoJSON coordinates are `[longitude, latitude]`. DatabaseSetup
+imports the [geography catalogue](../../geography/README.md) when configured.
+[`examples/geography-demo.sql`](examples/geography-demo.sql)
 is opt-in synthetic data and does not run on startup. See the [disposable Worker
 test setup](../../tests/Pulsas.Worker.Tests/README.md) for PostGIS qualification.

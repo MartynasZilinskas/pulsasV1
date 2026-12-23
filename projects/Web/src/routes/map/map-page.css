@@ -92,6 +92,25 @@
 .map-workspace .map-preview-map-meta > p {
     flex: 1 1 12rem;
 }
+.map-intended-area {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    color: var(--ks-ink);
+    font-size: 0.75rem;
+    overflow-wrap: anywhere;
+}
+.map-intended-area::before {
+    content: "";
+    flex: none;
+    inline-size: 0.875rem;
+    block-size: 0.875rem;
+    border: 2px solid var(--ks-tone-ink);
+    background: var(--ks-tone-fill);
+}
+.map-intended-area .map-preview-button {
+    flex: none;
+}
 .map-workspace .map-preview-map-meta .map-preview-button {
     min-block-size: 2rem;
     padding-block: 0.25rem;

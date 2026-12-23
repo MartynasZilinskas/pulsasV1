@@ -25,6 +25,7 @@ export const raisedAmbiguousLayer = "preview-raised-ambiguous";
 export const hopLayer = "preview-hop-number";
 export const ambiguousLayer = "preview-ambiguous";
 export const chosenSource = "preview-chosen";
+export const intendedAreaSource = "intended-area";
 export const flowSource = "preview-flow";
 export const flowLayers = [
     "preview-flow-trail",
@@ -39,6 +40,7 @@ export const empty: GeoJSON.FeatureCollection = { type: "FeatureCollection", fea
 
 const palettes = {
     light: {
+        intendedArea: "#574184",
         strong: "#165e47",
         weak: "#8b5719",
         flow: "#a24319",
@@ -50,6 +52,7 @@ const palettes = {
         neutralFill: "#f3f5f7",
     },
     dark: {
+        intendedArea: "#dec8ff",
         strong: "#92e4bc",
         weak: "#ffca82",
         flow: "#ff9f78",
@@ -146,6 +149,7 @@ const possibleDashes = [8, 6];
 
 export function offlineStyle(theme: MapPreviewTheme = "light"): StyleSpecification {
     const {
+        intendedArea,
         strong: strongColor,
         weak: weakColor,
         flow: flowColor,
@@ -200,10 +204,24 @@ export function offlineStyle(theme: MapPreviewTheme = "light"): StyleSpecificati
                 clusterMaxZoom: 12,
             },
             paths: { type: "geojson", data: empty },
+            [intendedAreaSource]: { type: "geojson", data: empty },
             [chosenSource]: { type: "geojson", promoteId: previewId, data: empty },
             [flowSource]: { type: "geojson", data: empty },
         },
         layers: [
+            {
+                id: "intended-area-fill",
+                source: intendedAreaSource,
+                type: "fill",
+                paint: { "fill-color": intendedArea, "fill-opacity": 0.1 },
+            },
+            {
+                id: "intended-area-outline",
+                source: intendedAreaSource,
+                type: "line",
+                layout: { "line-join": "round" },
+                paint: { "line-color": intendedArea, "line-width": 2.5 },
+            },
             // Dash units are multiples of stroke width; the casing and ink share the same pixel pattern.
             {
                 id: weakPathHaloLayer,

@@ -1,4 +1,5 @@
 using System.Net;
+using System.Security.Cryptography;
 using ChilliCream.Nitro.App;
 using HotChocolate.AspNetCore;
 using Microsoft.AspNetCore.Http.Features;
@@ -11,6 +12,7 @@ using Pulsas.PacketProcessing.Contracts.Chat;
 using Pulsas.PacketProcessing.Contracts.Nodes;
 using Pulsas.PacketProcessing.Contracts.Paths;
 using Pulsas.PacketProcessing.Core.Chat;
+using Pulsas.PacketProcessing.Core.Geography;
 using Pulsas.PacketProcessing.Core.Nodes;
 using Pulsas.PacketProcessing.Core.Paths;
 using Pulsas.PacketProcessing.GraphQL;
@@ -139,6 +141,18 @@ public static class GatewayApplication
 
         var app = builder.Build();
         app.MapDefaultEndpoints();
+        if (builder.Configuration["GeographyCatalogue"] is { } path)
+        {
+            var bytes = BoundaryCatalogue.Load(path).GeoJson;
+            var tag = new EntityTagHeaderValue(
+                $"\"{Convert.ToHexString(SHA256.HashData(bytes.Span))}\""
+            );
+            app.MapGet("/geography/areas.geojson", (HttpContext context) =>
+            {
+                context.Response.Headers.CacheControl = "public, no-cache";
+                return Results.Bytes(bytes, "application/geo+json", entityTag: tag);
+            });
+        }
         if (readsEnabled)
         {
             var socketSlots = new SemaphoreSlim(16, 16);

@@ -68,6 +68,7 @@ export default defineConfig(({ command, isPreview }) => {
             strictPort: true,
             proxy: {
                 "^/graphql(?:\\?|$)": proxy,
+                "^/geography/areas\\.geojson$": proxy,
             },
         },
     };

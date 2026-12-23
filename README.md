@@ -94,8 +94,10 @@ In Aspire, select **Start traffic** on `traffic-generator` to run `Lithuania`
 by default. The generator stays idle until you start it. In **Nodes → Observers**,
 the 25 reporting stations go Online, refresh every 15 seconds, and go Offline
 when the run ends or you select **Stop traffic**. Other observers keep their
-own status. In local development, Aspire adds missing `VNO`, `KUN`,
-`PLQ` and `SQQ` receiving regions after migration, leaving existing rows intact.
+own status. In local development, Aspire imports the [Lithuanian boundaries](geography/README.md)
+for `VNO`, `KUN`, `PLQ` and `SQQ` after migration. It updates names and shapes by
+code, keeping existing IDs and reception history. Include any extra stored codes
+in the catalogue before starting against an existing database.
 It subscribes the Worker to all four feeds by default and waits for it to be
 ready before launching the generator. No Drizzle setup is needed for `Lithuania`.
 Set `TrafficGenerator__Scenario=Kaunas` for

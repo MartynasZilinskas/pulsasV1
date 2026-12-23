@@ -74,7 +74,9 @@ throughput or serialization. Grouped-head claims cannot serialize work whose
 producers commit out of order. Follow [rolling Worker upgrades](../README.md#rolling-worker-upgrades)
 when changing a shared startup snapshot.
 
-Border paths are retained as supplied, not opened or imported. Configure
-transport scopes separately from receiving regions; an MQTT topic segment has
-stricter limits than a stored region ID. Aspire applies the persistence schema
-but does not import this configuration into the database.
+The Worker retains `regions.*.border_file` as supplied. It does not import
+geometry from a secret file. Use the separate [public geography catalogue](../geography/README.md)
+for DatabaseSetup, Gateway and Worker. In that catalogue, relative paths resolve
+from the catalogue directory. Its public scope names supplement the Worker's
+configured transport scopes. An MQTT topic segment has stricter limits than a
+stored region ID.

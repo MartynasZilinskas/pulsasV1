@@ -197,6 +197,7 @@ export function useMapGroups(anchors: ReadonlyMap<string, LocatedMapAnchor>) {
         modeCheck,
         switching: !!previous,
         selectedId: previous ? previous.selectedId : selectedId,
+        selectedScope: row?.id === selectedId ? row?.scope : undefined,
         retryRefresh: groups && grouped.refreshError ? grouped.retryRefresh : undefined,
         refreshing: grouped.detail.isFetching,
         activate: (next: PacketTableRow, replace = false) => {

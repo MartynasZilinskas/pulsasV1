@@ -1,6 +1,8 @@
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Hosting;
+using NodaTime;
+using Pulsas.PacketProcessing.Core.Geography;
 using Pulsas.PacketProcessing.Core.Ingestion;
 using Pulsas.Persistence;
 using Pulsas.Persistence.Regions;
@@ -51,10 +53,28 @@ if (builder.Configuration["PacketSearchBackfill"] is { } backfill)
 }
 else
 {
-    await database.Database.MigrateAsync(cancellation.Token);
-    await ObserverNodes.BackfillAsync(database, cancellation.Token);
-    Console.WriteLine("Pulsas database migrations applied.");
-    if (
+    var reload = builder.Configuration.GetValue<bool>("ReloadGeography");
+    if (!reload)
+    {
+        await database.Database.MigrateAsync(cancellation.Token);
+        await ObserverNodes.BackfillAsync(database, cancellation.Token);
+        Console.WriteLine("Pulsas database migrations applied.");
+    }
+    if (builder.Configuration["GeographyCatalogue"] is { } path)
+    {
+        var manager = new BoundaryImportManager(database, SystemClock.Instance);
+        var result = await manager.ApplyAsync(new(path), cancellation.Token);
+        var changed = result.Match(
+            left: error => throw new InvalidDataException(error.Message),
+            right: success => success.ChangedTerritories
+        );
+        Console.WriteLine($"Changed territories: {changed}.");
+    }
+    else if (reload)
+    {
+        throw new InvalidOperationException("ReloadGeography requires GeographyCatalogue.");
+    }
+    else if (
         builder.Environment.IsDevelopment()
         && builder.Configuration.GetSection("AspireFixture:LithuaniaRegions").Get<string[]>()
             is { Length: > 0 } codes

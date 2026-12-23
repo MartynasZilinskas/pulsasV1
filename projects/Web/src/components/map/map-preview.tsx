@@ -45,6 +45,7 @@ import {
     gapHopLayer,
     gapLayer,
     hopLayer,
+    intendedAreaSource,
     labelLayer,
     labelZoom,
     loadPreviewImages,
@@ -100,6 +101,8 @@ type MapPreviewProps = {
         registryInterrupted: boolean;
     };
     scene: MapPreviewScene;
+    intendedArea?: GeoJSON.Feature<GeoJSON.Polygon | GeoJSON.MultiPolygon, { name: string }>;
+    prepareAreaFit?: () => number;
     selectedId: string | null;
     focusRequest: number;
     routeFitRequest?: { getLeftInset: () => number; includeMarkers?: boolean };
@@ -296,6 +299,8 @@ export function MapPreview({
     center,
     initialCamera,
     scene,
+    intendedArea,
+    prepareAreaFit,
     selectedId,
     focusRequest,
     routeFitRequest,
@@ -1097,6 +1102,15 @@ export function MapPreview({
             });
     }, [loadedMap, scene.paths]);
 
+    useLayoutEffect(() => {
+        const source = loadedMap?.getSource<GeoJSONSource>(intendedAreaSource);
+        if (!loadedMap || !source) return;
+        void source.setData(intendedArea ?? empty).catch((error: Error) => {
+            if (loadedMap.getSource(intendedAreaSource) === source)
+                loadedMap.fire(new MapLibreErrorEvent(error));
+        });
+    }, [loadedMap, intendedArea]);
+
     useEffect(() => {
         if (!loadedMap || !roleColors) return;
         const chosen = loadedMap.getSource<GeoJSONSource>(chosenSource);
@@ -1341,6 +1355,19 @@ export function MapPreview({
         fitScene(loadedMap, scene, mapCenter, selectedId);
     }
 
+    function fitArea() {
+        if (!loadedMap || !intendedArea) return;
+        const { geometry } = intendedArea;
+        const polygons =
+            geometry.type === "Polygon" ? [geometry.coordinates] : geometry.coordinates;
+        const bounds = new LngLatBounds();
+        for (const [outer] of polygons) {
+            for (const [lng, lat] of outer) bounds.extend([lng, lat]);
+        }
+        cancelPendingMapPick();
+        fitBounds(loadedMap, bounds, prepareAreaFit?.(), selectionFocusDuration);
+    }
+
     const zoomLevel =
         zoom < roleZoom
             ? `Dots · below ${roleZoom}`
@@ -1511,8 +1538,19 @@ export function MapPreview({
             </div>
             {(presentation === "specimen" ||
                 basemapStatus === "error" ||
-                (ready && cameraDebug)) && (
+                (ready && (cameraDebug || intendedArea))) && (
                 <div className="map-preview-map-meta">
+                    {ready && intendedArea && (
+                        <div className="map-intended-area" data-tone="violet">
+                            <output>
+                                Intended area: <strong>{intendedArea.properties.name}</strong>
+                                {" · Not reception coverage"}
+                            </output>
+                            <Button className="map-preview-button" onClick={fitArea}>
+                                Fit area
+                            </Button>
+                        </div>
+                    )}
                     {ready && cameraDebug && <code>{cameraDebug}</code>}
                     {(presentation === "specimen" || basemapStatus === "error") && (
                         <p role="status">
@@ -1521,7 +1559,7 @@ export function MapPreview({
                                 : basemapStatus === "loading"
                                   ? "Loading OpenFreeMap basemap…"
                                   : basemapStatus === "error"
-                                    ? "Basemap unavailable · Showing map evidence only"
+                                    ? "Basemap unavailable · Showing map overlays only"
                                     : null}
                         </p>
                     )}

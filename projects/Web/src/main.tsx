@@ -16,6 +16,7 @@ import { createRoot } from "react-dom/client";
 import { AppShell } from "./components/layout/app-shell";
 import { LoadingState, PageFailure } from "./components/ui/generic-states";
 import { NodeRegistrySync } from "./nodes/node-registry-sync";
+import { GeographySync } from "./geography";
 import {
     parseInvestigationUrl,
     parseUuid,
@@ -261,6 +262,7 @@ createRoot(root).render(
     <StrictMode>
         <QueryClientProvider client={queryClient}>
             <NodeRegistrySync />
+            {import.meta.env.PULSAS_GRAPHQL_SOCKET_URL && <GeographySync />}
             <RouterProvider router={router} />
         </QueryClientProvider>
     </StrictMode>,

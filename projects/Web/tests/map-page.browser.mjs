@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
 import { after, before, test } from "node:test";
 import { chromium } from "playwright";
 import {
@@ -86,6 +87,8 @@ async function withMap(options, verify, prepare, data = {}) {
     await context.route("**/*", async (route) => {
         const target = new URL(route.request().url());
         if (target.origin === "https://tiles.openfreemap.org") return route.abort();
+        if (target.origin === origin && target.pathname === "/geography/areas.geojson")
+            return route.fulfill(data.geography ? { json: data.geography } : { status: 404 });
         if (target.origin === origin && target.pathname === "/graphql") {
             const { operationName, variables, query } = route.request().postDataJSON();
             const grouped = data.readGroup?.(operationName, variables);
@@ -3209,6 +3212,126 @@ test("active panel fills the map height with spacing and follows packet dock res
     }
 });
 
+async function mapGeography() {
+    const file = new URL("../../../geography/lithuania.geojson", import.meta.url);
+    return {
+        ...JSON.parse(await readFile(file, "utf8")),
+        associations: {
+            scopes: { "#kun": "KUN", "#ka": "KA", "#km": "KM", "#vm": "VM" },
+            territories: { KUN: "KUN" },
+        },
+    };
+}
+
+test("Map draws only the selected packet's intended area, independent of where it was heard", async () => {
+    const rows = ["#kun", "#ka", "#km", "#unknown", null].map((scopeName, index) => {
+        const row = mapReceptions[index];
+        return {
+            ...row,
+            sharedPayloadId: null,
+            packet: { ...row.packet, routeType: "TRANSPORT_FLOOD", scopeName },
+        };
+    });
+    await withMap(
+        desktop,
+        async (page) => {
+            const select = (index) =>
+                page.locator(`tr[data-reception-id="${rows[index].id}"]`).press("Enter");
+            const fit = page.getByRole("button", { name: "Fit area", exact: true });
+            const checkOverlay = async (area) => {
+                await page.waitForFunction((name) => {
+                    const map = window.workspaceMap;
+                    if (map.isMoving() || !map.isSourceLoaded("intended-area")) return false;
+                    return ["intended-area-fill", "intended-area-outline"].every((layer) => {
+                        const actual = map.queryRenderedFeatures({ layers: [layer] });
+                        return name
+                            ? actual.length && actual.every((item) => item.properties.name === name)
+                            : !actual.length;
+                    });
+                }, area);
+                if (!area) return fit.waitFor({ state: "hidden" });
+                await page.getByText(`Intended area: ${area} · Not reception coverage`).waitFor();
+            };
+            await checkOverlay();
+            for (const [index, name] of ["Pietų Lietuva", "Kauno apskritis", "Kaunas"].entries()) {
+                await select(index);
+                await page.getByText(`Intended area: ${name} · Not reception coverage`).waitFor();
+                if (index === 0) {
+                    const result = await page.evaluate(async () => {
+                        const { agent } = await import("/tests/app-agent.mjs");
+                        return agent.act({ steps: [{ ref: "Fit area", action: "press" }] });
+                    });
+                    assert.equal(result.ok, true, result.error?.message);
+                } else await fit.press("Enter");
+                await checkOverlay(name);
+            }
+            await select(3);
+            await checkOverlay();
+            await select(2);
+            await checkOverlay("Kaunas");
+            await select(4);
+            await checkOverlay();
+            await select(2);
+            await checkOverlay("Kaunas");
+            await page.getByRole("button", { name: "Clear selection", exact: true }).click();
+            await checkOverlay();
+        },
+        async (page) => {
+            await exposeWorkspaceMap(page);
+            await enableMapAgent(page);
+        },
+        {
+            geography: await mapGeography(),
+            center: localCenter,
+            readPage: () => registryPage([localRelay]),
+            readHistory: () => receptionConnection(rows),
+            readOverview: (id) => rows.find((row) => row.id === id),
+        },
+    );
+});
+
+test("Fit area reveals the selected group's intended area on mobile", async () => {
+    const group = mapReceptions[2].sharedPayloadId;
+    await withMap(
+        {
+            viewport: { width: 360, height: 800 },
+            isMobile: true,
+            hasTouch: true,
+            colorScheme: "dark",
+        },
+        async (page) => {
+            await page.locator(`tr[data-reception-id="${group}"] td`).first().tap();
+            await page.getByText("Intended area: Vilnius · Not reception coverage").waitFor();
+            await page.getByRole("button", { name: "Fit area", exact: true }).tap();
+            await page.getByRole("button", { name: "Show nodes", exact: true }).waitFor();
+            await page.waitForFunction(() => {
+                const map = window.workspaceMap;
+                return (
+                    !map.isMoving() &&
+                    map
+                        .queryRenderedFeatures({ layers: ["intended-area-outline"] })
+                        .some(({ properties }) => properties.name === "Vilnius")
+                );
+            });
+            assert.equal(await page.evaluate(() => document.body.scrollWidth), 360);
+        },
+        exposeWorkspaceMap,
+        {
+            geography: await mapGeography(),
+            center: localCenter,
+            readPage: () => registryPage([localRelay]),
+            search: { packetMode: "groups" },
+            readGroup(operation, variables) {
+                if (!operation.includes("Group") || operation === "GroupMapAssessments") return;
+                const data = structuredClone(mapReceptionResponse(operation, variables));
+                const item = data.meshPacketGroupById ?? data.meshPacketGroups.edges[0].node;
+                item.scopeName = "#vm";
+                return { data };
+            },
+        },
+    );
+});
+
 test("incoming receptions activate packet overview in the side panel and clear stale node context", async () => {
     await withMap({ viewport: { width: 1440, height: 1000 } }, async (page) => {
         const table = page.getByRole("table", { name: "Packet receptions", exact: true });
@@ -3601,21 +3724,7 @@ test("SDK agents discover prefix evidence and parent group by their accessible n
                 example.reception.row.id,
             );
         },
-        async (page) => {
-            await page.route(
-                `${origin}/map?mapDiagnostics&packetMode=receptions`,
-                async (route) => {
-                    const response = await route.fetch();
-                    const html = await response.text();
-                    const body = html.replace(
-                        /src="\/src\/main\.tsx(?:\?[^\"]*)?"/,
-                        'src="/tests/app-agent.mjs"',
-                    );
-                    assert.notEqual(body, html);
-                    await route.fulfill({ response, body });
-                },
-            );
-        },
+        enableMapAgent,
     );
 });
 
@@ -4140,6 +4249,19 @@ test("mobile incoming packets support touch resizing and activate the shared ove
     );
 });
 
+async function enableMapAgent(page) {
+    await page.route(`${origin}/map?mapDiagnostics&packetMode=receptions`, async (route) => {
+        const response = await route.fetch();
+        const html = await response.text();
+        const body = html.replace(
+            /src="\/src\/main\.tsx(?:\?[^"]*)?"/,
+            'src="/tests/app-agent.mjs"',
+        );
+        assert.notEqual(body, html);
+        await route.fulfill({ response, body });
+    });
+}
+
 test("SDK agents can discover and operate the map workspace controls", async () => {
     await withMap(
         { viewport: { width: 1440, height: 1000 } },
@@ -4249,20 +4371,6 @@ test("SDK agents can discover and operate the map workspace controls", async () 
             assert.deepEqual(layerControls.unnamed, []);
             assert.equal(layerControls.meshMapper, "switch");
         },
-        async (page) => {
-            await page.route(
-                `${origin}/map?mapDiagnostics&packetMode=receptions`,
-                async (route) => {
-                    const response = await route.fetch();
-                    const html = await response.text();
-                    const body = html.replace(
-                        /src="\/src\/main\.tsx(?:\?[^"]*)?"/,
-                        'src="/tests/app-agent.mjs"',
-                    );
-                    assert.notEqual(body, html);
-                    await route.fulfill({ response, body });
-                },
-            );
-        },
+        enableMapAgent,
     );
 });

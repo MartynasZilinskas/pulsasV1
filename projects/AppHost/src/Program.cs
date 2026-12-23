@@ -1,13 +1,15 @@
 using Microsoft.Extensions.Hosting;
 
 var builder = DistributedApplication.CreateBuilder(args);
+var disposable =
+    builder.ExecutionContext.IsRunMode && builder.Configuration["DisposableData"] == "true";
 
 // Aspire generates the password once and retains it in local user secrets.
-var postgres = builder
-    .AddPostgres("postgres")
-    .WithImage("postgis/postgis")
-    .WithImageTag("18-3.6")
-    .WithDataVolume("pulsas-v1-postgres-data");
+var postgres = builder.AddPostgres("postgres").WithImage("postgis/postgis").WithImageTag("18-3.6");
+if (!disposable)
+{
+    postgres.WithDataVolume("pulsas-v1-postgres-data");
+}
 if (builder.ExecutionContext.IsRunMode)
 {
     postgres.WithDockerfile("containers/postgres", "Containerfile");
@@ -29,33 +31,37 @@ var gateway = builder
 if (builder.ExecutionContext.IsRunMode)
 {
     const string webHost = "127.0.0.1";
-    const int webPort = 5173;
-    var webOrigin = $"http://{webHost}:{webPort}";
+    int? webPort = disposable ? null : 5173;
     var cursorKey = builder.AddParameter(
         "gateway-cursor-key",
         new CursorKeyDefault(),
         secret: true,
-        persist: true
+        persist: !disposable
     );
     gateway
         .WithEndpoint("http", endpoint =>
         {
             endpoint.IsProxied = false;
             endpoint.TargetHost = "localhost";
+            if (disposable)
+            {
+                endpoint.Port = null;
+                endpoint.TargetPort = null;
+            }
         })
         .WithReference(database)
         .WaitForCompletion(databaseSetup)
         .WithEnvironment("Gateway__EnableReceptionReads", "true")
-        .WithEnvironment("Gateway__CursorSigningKey", cursorKey)
-        .WithEnvironment("Gateway__WebSocketFrontendOrigin", webOrigin);
+        .WithEnvironment("Gateway__CursorSigningKey", cursorKey);
 
-    builder
+    var web = builder
         .AddExecutable("web", "npm", "../Web", "run", "dev")
         .WithHttpEndpoint(port: webPort, targetPort: webPort, env: "PORT", isProxied: false)
         .WithEndpoint("http", endpoint => endpoint.TargetHost = webHost)
         .WithHttpHealthCheck("/health")
         .WithEnvironment("PULSAS_GATEWAY_URL", gateway.GetEndpoint("http"))
         .WaitFor(gateway);
+    gateway.WithEnvironment("Gateway__WebSocketFrontendOrigin", web.GetEndpoint("http"));
 
     var mqtt = builder
         .AddContainer("mqtt", "docker.io/library/eclipse-mosquitto", "2.0.22")
@@ -73,11 +79,13 @@ if (builder.ExecutionContext.IsRunMode)
         string[] regions = ["VNO", "KUN", "PLQ", "SQQ"];
         if (builder.Environment.IsDevelopment())
         {
-            databaseSetup.WithEnvironment("DOTNET_ENVIRONMENT", Environments.Development);
-            for (var i = 0; i < regions.Length; i++)
-            {
-                databaseSetup.WithEnvironment($"AspireFixture__LithuaniaRegions__{i}", regions[i]);
-            }
+            var catalogue = Path.GetFullPath(
+                "../../geography/catalogue.json",
+                builder.AppHostDirectory
+            );
+            databaseSetup.WithEnvironment("GeographyCatalogue", catalogue);
+            gateway.WithEnvironment("GeographyCatalogue", catalogue);
+            worker.WithEnvironment("GeographyCatalogue", catalogue);
         }
         var primary = builder.Configuration["DummyMqtt:Region"] ?? "VNO";
         if (!builder.Configuration.GetSection("DummyMqtt:AdditionalRegions").GetChildren().Any())
@@ -105,14 +113,17 @@ if (builder.ExecutionContext.IsRunMode)
         .WithHttpCommand("/traffic/start", "Start traffic", commandName: "start-traffic")
         .WithHttpCommand("/traffic/stop", "Stop traffic", commandName: "stop-traffic");
 
-    builder
+    var studio = builder
         .AddContainer("drizzle-studio", "ghcr.io/drizzle-team/gateway", "1.7.0")
-        .WithVolume("pulsas-v1-drizzle-data", "/app")
         .WithEnvironment("STORE_PATH", "/app")
         .WithEnvironment("DATABASE_URL_pulsas", database.Resource.UriExpression)
         .WithHttpEndpoint(port: 4983, targetPort: 4983)
         .WithHttpHealthCheck("/health")
         .WaitForCompletion(databaseSetup);
+    if (!disposable)
+    {
+        studio.WithVolume("pulsas-v1-drizzle-data", "/app");
+    }
 }
 
 await builder.Build().RunAsync();
