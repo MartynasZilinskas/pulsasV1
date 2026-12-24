@@ -22,7 +22,7 @@ import {
     PanelIconButton,
 } from "../../components/ui/panel";
 import { nodeRegistryStore } from "../../nodes/node-registry";
-import { useInvestigationSearch } from "../../receptions/investigation-search";
+import { showFullGroup, useInvestigationSearch } from "../../receptions/investigation-search";
 import { CopyButton, NodeOverview } from "../nodes/node-overview";
 import { mapCoordinates } from "../map/map-data";
 import { GroupOverview } from "./group-overview";
@@ -566,7 +566,10 @@ export function PacketInspector({
     const { search, updateSearch } = useInvestigationSearch();
     const groupId = row?.group?.id ?? search.group;
     const child = groupId && search.inspect === "reception" ? search.reception : undefined;
-    const membership = useSelectedReception(child && row?.group ? groupId : undefined, true);
+    const membership = useSelectedReception(
+        child && row?.group ? groupId : undefined,
+        showFullGroup(search),
+    );
     const member =
         child &&
         membership.isSuccess &&

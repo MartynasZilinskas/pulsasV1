@@ -73,7 +73,17 @@ public interface IReceptionBrowserManager
     )
     {
         public PacketSearch? Search { get; init; }
+        public ForwardingFilter? Forwarding { get; init; }
     }
+
+    public enum ForwardingKind
+    {
+        All,
+        NonAdvert,
+        Advert,
+    }
+
+    public record ForwardingFilter(Guid NodeId, ForwardingKind Kind, string? ScopeKey);
 
     public record PacketSearch(string Term);
 

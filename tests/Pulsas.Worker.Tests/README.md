@@ -43,6 +43,11 @@ and filter to `FullyQualifiedName~Flood_path_widths`. This checks the recorded
 one-byte path in Web via Gateway with Chromium and system Firefox (Playwright
 BiDi). It uses the same loopback port 5182; run the two smoke tests separately.
 
+For repeater traffic, set `PULSAS_REPEATER_WEB_SMOKE=1` and filter to
+`FullyQualifiedName~Repeater_traffic_uses` with the same prerequisites. This checks
+all three windows and follows the scoped share into the packet browser. The
+`Mesh_traffic_reads_stay` test measures all three windows on a synthetic month.
+
 ## Broker and executable
 
 Set `PULSAS_WORKER_MQTT_ENDPOINT` to the approved disposable WebSocket broker

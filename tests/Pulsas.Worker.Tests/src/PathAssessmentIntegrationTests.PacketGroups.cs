@@ -193,7 +193,7 @@ public partial class PathAssessmentIntegrationTests
             .SingleAsync(token);
         packet.DisplayAlias = issued[2..];
         await db.SaveChangesAsync(token);
-        var reads = new MeshPacketGroupReadManager(database);
+        var reads = new MeshPacketGroupReadManager(database, database.Policy);
         var filter = new ReceptionFilter([], [], [], null, null)
         {
             Search = new(issued[2..].ToLowerInvariant()),
@@ -216,7 +216,7 @@ public partial class PathAssessmentIntegrationTests
         await SeedRegionAsync(database, token);
         using var observer = AdvertSigningKey.Generate();
         var at = DateTimeOffset.UtcNow;
-        var reads = new MeshPacketGroupReadManager(database);
+        var reads = new MeshPacketGroupReadManager(database, database.Policy);
         var filter = new ReceptionFilter([], [], [], null, null);
         var raw = PacketCodec.Encode(
             PacketCodec.Create(RouteType.Flood, PacketType.RawCustom, [1], [10, 10])
@@ -357,7 +357,7 @@ public partial class PathAssessmentIntegrationTests
                 );
             }
         }
-        var reads = new MeshPacketGroupReadManager(database);
+        var reads = new MeshPacketGroupReadManager(database, database.Policy);
         var filter = new ReceptionFilter([], [], [], null, null);
         var row = Assert.Single((await reads.ReadHistoryAsync(new(filter, 2), token)).Rows);
         var id = row.Position.Id;

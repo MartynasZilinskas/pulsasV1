@@ -1,14 +1,15 @@
 import { useQuery } from "@tanstack/react-query";
 import { useMemo, useState } from "react";
+import { useStore } from "zustand";
 import type { PacketTypeCode } from "../../components/packets/packet-type-badge";
 import type { HistogramRange } from "../../components/ui/time-histogram";
+import { nodeRegistryStore } from "../../nodes/node-registry";
 import {
     useInvestigationSearch,
     validateInvestigationSearch,
 } from "../../receptions/investigation-search";
 import { packetTypes, readPacketFilterOptions } from "../../receptions/packet-data";
 import { parsePacketSearch } from "../../receptions/packet-search";
-import { receptionHistoryFilter } from "../../receptions/reception-history";
 import { useReceptionTraffic } from "../../receptions/use-reception-traffic";
 import { usePacketHistogram } from "./use-packet-histogram";
 
@@ -29,15 +30,11 @@ const typeOptions = [
 export function usePacketTraffic(groups = false) {
     const traffic = useReceptionTraffic(!groups);
     const { search, updateSearch } = useInvestigationSearch();
-    const { from, to, observerIds, regionCodes, packetTypes: types, packetSearch } = search;
+    const { packetSearch } = search;
     const [draft, setDraft] = useState({ committed: packetSearch, value: packetSearch ?? "" });
     if (draft.committed !== packetSearch)
         setDraft({ committed: packetSearch, value: packetSearch ?? "" });
-    const histogramFilter = useMemo(
-        () => receptionHistoryFilter({ from, to, observerIds, regionCodes, packetTypes: types }),
-        [from, to, observerIds, regionCodes, types],
-    );
-    const histogram = usePacketHistogram(histogramFilter, groups);
+    const histogram = usePacketHistogram(traffic.filter, groups);
     const filters = usePacketFilters(traffic.range, true);
     return {
         ...traffic,
@@ -63,7 +60,10 @@ export function usePacketTraffic(groups = false) {
 
 export function usePacketFilters(range: HistogramRange | null, loadOptions: boolean) {
     const { search, updateSearch } = useInvestigationSearch();
-    const { observerIds, regionCodes, packetTypes: types } = search;
+    const { forwarding, observerIds, regionCodes, packetTypes: types } = search;
+    const repeater = useStore(nodeRegistryStore, (state) =>
+        forwarding ? state.nodesById.get(forwarding.nodeId)?.name?.trim() : undefined,
+    );
     const filterValues: TrafficFilterValues = useMemo(
         () => ({
             packetType: Object.entries(packetTypes).flatMap(([code, [type]]) =>
@@ -111,12 +111,21 @@ export function usePacketFilters(range: HistogramRange | null, loadOptions: bool
 
     return {
         range,
+        forwarding: forwarding && {
+            name: repeater || forwarding.nodeId,
+            kind: { ALL: "All traffic", ADVERT: "Adverts only", NON_ADVERT: "Excluding adverts" }[
+                forwarding.kind
+            ],
+            scopeKey: forwarding.scopeKey,
+            clear: () => updateSearch((current) => ({ ...current, forwarding: undefined })),
+        },
         setRange(next: HistogramRange | null) {
             updateSearch((current) => ({ ...current, from: next?.from, to: next?.to }));
         },
         resetFilters() {
             updateSearch((current) => ({
                 ...current,
+                forwarding: undefined,
                 observerIds: undefined,
                 regionCodes: undefined,
                 packetTypes: undefined,
@@ -146,6 +155,7 @@ export function usePacketFilters(range: HistogramRange | null, loadOptions: bool
             updateSearch((current) => ({ ...current, ...edit }));
         },
         activeFilterCount:
+            Number(!!forwarding) +
             Number(range !== null) +
             Object.values(filterValues).filter((values) => values.length > 0).length,
     };

@@ -35,7 +35,7 @@ export function useReceptionTraffic(enabled = true) {
     const { search } = useInvestigationSearch();
     const submission = useLocation({ select: (location) => location.state.packetSearchSubmission });
     const referenceTime = useReceptionTime();
-    const { from, to, observerIds, regionCodes, packetTypes, packetSearch } = search;
+    const { from, to, forwarding, observerIds, regionCodes, packetTypes, packetSearch } = search;
     const term = useMemo(
         () => (packetSearch ? parsePacketSearch(packetSearch) : undefined),
         [packetSearch],
@@ -43,8 +43,9 @@ export function useReceptionTraffic(enabled = true) {
     const range = useMemo(() => (from && to ? { from, to } : null), [from, to]);
     const bounded = range !== null || term !== undefined;
     const filter = useMemo(
-        () => receptionHistoryFilter({ from, to, observerIds, regionCodes, packetTypes }),
-        [from, to, observerIds, regionCodes, packetTypes],
+        () =>
+            receptionHistoryFilter({ from, to, forwarding, observerIds, regionCodes, packetTypes }),
+        [from, to, forwarding, observerIds, regionCodes, packetTypes],
     );
     const history = useInfiniteQuery({
         ...receptionHistoryOptions(filter, term, submission),
@@ -74,11 +75,13 @@ export function useReceptionTraffic(enabled = true) {
 
     return {
         ...display,
+        filter,
         referenceTime,
         range,
         matchesReception: (row: PacketTableRow) =>
             historicalRows.some(({ id }) => id === row.id) ||
             (!term &&
+                !forwarding &&
                 matchesPacketFilters(row, filter) &&
                 (!range || matchesArrivalRange(row.arrivedAt, range.from, range.to))),
         paginationKey: history.data?.pages.length ?? 0,

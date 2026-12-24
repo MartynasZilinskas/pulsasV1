@@ -115,6 +115,38 @@ query NodeActivity($id: ID!, $includeObserver: Boolean!, $observerOnly: Boolean!
     }
 }
 
+fragment RepeaterTrafficSlice on MeshRepeaterTrafficSlice {
+    key
+    lastForwardedAt
+    payloadCount
+    wirePacketCount
+    receptionCount
+    advertPayloadCount
+    advertWirePacketCount
+    advertReceptionCount
+    observerCount
+    firstHopCount
+    intermediateHopCount
+    lastHopCount
+    attributedPayloadCount
+    totalPayloadCount
+    coveredPayloadCount
+}
+
+query RepeaterTraffic($nodeId: ID!, $from: Instant!, $to: Instant!) {
+    meshRepeaterTraffic(nodeId: $nodeId, from: $from, to: $to) {
+        network {
+            ...RepeaterTrafficSlice
+        }
+        regions {
+            ...RepeaterTrafficSlice
+        }
+        scopes {
+            ...RepeaterTrafficSlice
+        }
+    }
+}
+
 query NodeObserverReceptions($id: ID!, $after: Cursor) {
     meshPacketReceptions(first: 3, after: $after, filter: { observerIds: [$id] }) {
         edges {

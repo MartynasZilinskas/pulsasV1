@@ -11,6 +11,7 @@ import {
 import {
     clearGroup,
     packetMode,
+    showFullGroup,
     useInvestigationSearch,
 } from "../../receptions/investigation-search";
 import { nextPage, packetGraphQL, receptionRow } from "../../receptions/packet-data";
@@ -82,13 +83,14 @@ function useMapEvidence(
 ) {
     const minimum = useStore(nodeRegistryStore, (state) => state.minimumHopPrefixBytes);
     const { search, updateSearch } = useInvestigationSearch();
-    const selected = useSelectedReception(group?.id, true);
+    const full = showFullGroup(search);
+    const selected = useSelectedReception(group?.id, full);
     const path = selected.data?.pathKey ?? search.path;
     const id = group?.id;
     const variables: GroupMapPageQueryVariables = {
         id: id!,
         ...groupSelection(search),
-        scope: "FULL",
+        scope: full ? "FULL" : "MATCHING",
     };
     const page = usePages(
         ["map", variables],
@@ -155,7 +157,7 @@ function useMapEvidence(
                 { replace: true },
             ),
         loaded: routes.items.length,
-        total: group?.group?.fullReceptionCount ?? 0,
+        total: (full ? group?.group?.fullReceptionCount : group?.group?.receptionCount) ?? 0,
         more: page.more,
         refreshing: page.refreshing || (specific && extra.refreshing),
         loading: page.loading || (specific && extra.loading) || routes.loading,
@@ -191,7 +193,7 @@ export function useMapGroups(anchors: ReadonlyMap<string, LocatedMapAnchor>) {
     const receptions = useReceptionTraffic(!groups);
     const [filtersOpen, setFiltersOpen] = useState(false);
     const filters = usePacketFilters(receptions.range, filtersOpen);
-    const grouped = useGroupHistory({ ...search, evidence: "all" });
+    const grouped = useGroupHistory(search);
     const group = search.group ? grouped.selected : undefined;
     const evidence = useMapEvidence(group, anchors);
     const receptionId = search.group ? evidence.inspectedReceptionId : search.reception;
@@ -207,7 +209,7 @@ export function useMapGroups(anchors: ReadonlyMap<string, LocatedMapAnchor>) {
         group ??
         (search.group ? undefined : reception);
     const { previousView: previous } = usePacketPresentation(list, receptions.resetKey, selectedId);
-    const { setMode, modeCheck } = usePacketMode(row, grouped.detail, true);
+    const { setMode, modeCheck } = usePacketMode(row, grouped.detail);
     useEffect(() => {
         if (groups && !search.group && row?.sharedPayloadId)
             updateSearch((current) => ({ ...current, group: row.sharedPayloadId ?? undefined }), {

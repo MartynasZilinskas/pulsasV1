@@ -22,6 +22,7 @@ export function receptionHistoryFilter(
     return {
         arrivedFrom: search.from,
         arrivedTo: search.to,
+        forwarding: search.forwarding,
         observerIds: search.observerIds,
         regionCodes: search.regionCodes,
         packetTypes: search.packetTypes,

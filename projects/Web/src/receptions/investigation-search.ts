@@ -5,7 +5,7 @@ import {
     type AnyRouteMatch,
 } from "@tanstack/react-router";
 import { createContext, use, useCallback } from "react";
-import type { MeshPacketType } from "../generated/graphql.ts";
+import type { MeshForwardingKind, MeshPacketType } from "../generated/graphql.ts";
 import { packetTypes } from "./packet-data.ts";
 import { parsePacketSearch } from "./packet-search.ts";
 
@@ -26,6 +26,7 @@ export function parseInvestigationUrl(search: string) {
 }
 
 export type InvestigationSearch = {
+    forwarding?: { nodeId: string; kind: MeshForwardingKind; scopeKey?: string };
     observerIds?: string[];
     regionCodes?: string[];
     packetTypes?: MeshPacketType[];
@@ -43,6 +44,10 @@ export type InvestigationSearch = {
 
 export function packetMode(search: InvestigationSearch) {
     return search.packetMode ?? (search.reception && !search.group ? "receptions" : "groups");
+}
+
+export function showFullGroup(search: InvestigationSearch) {
+    return !search.forwarding || search.evidence === "all";
 }
 
 export const clearGroup = {
@@ -71,6 +76,7 @@ export function presentedInvestigation(matches: readonly AnyRouteMatch[]) {
 }
 
 export function investigationSearchParams({
+    forwarding,
     observerIds,
     regionCodes,
     packetTypes,
@@ -86,6 +92,7 @@ export function investigationSearchParams({
     inspect,
 }: InvestigationSearch) {
     return {
+        forwarding,
         observerIds,
         regionCodes,
         packetTypes,
@@ -132,6 +139,25 @@ function parseList<T extends string>(
     if (!Array.isArray(value) || value.length > 100) throw new Error(`Invalid ${key} filter.`);
     const items = [...new Set(value.map(parse))].sort();
     return items.length ? items : undefined;
+}
+
+function parseForwarding(value: unknown, from?: string): InvestigationSearch["forwarding"] {
+    if (value === undefined) return;
+    if (!from) throw new Error("Forwarding requires an arrival range.");
+    if (!value || typeof value !== "object" || !("nodeId" in value) || !("kind" in value))
+        throw new Error("Invalid forwarding filter.");
+    const nodeId = parseUuid(value.nodeId, "repeater");
+    const { kind } = value;
+    if (kind !== "ALL" && kind !== "NON_ADVERT" && kind !== "ADVERT")
+        throw new Error("Invalid forwarding kind.");
+    const scopeKey = "scopeKey" in value ? value.scopeKey : undefined;
+    if (
+        scopeKey !== undefined &&
+        (typeof scopeKey !== "string" ||
+            !/^(?:unscoped|code:[0-9A-F]{4}|#[^\0\r\n]+)$/.test(scopeKey))
+    )
+        throw new Error("Invalid forwarding scope.");
+    return { nodeId, kind, scopeKey };
 }
 
 export function validateInvestigationSearch(input: Record<string, unknown>): InvestigationSearch {
@@ -184,6 +210,7 @@ export function validateInvestigationSearch(input: Record<string, unknown>): Inv
     }
 
     return {
+        forwarding: parseForwarding(input.forwarding, from),
         observerIds: parseList(input.observerIds, "observer", (item) =>
             parseUuid(item, "observer"),
         ),

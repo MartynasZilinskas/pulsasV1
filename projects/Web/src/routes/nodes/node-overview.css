@@ -397,7 +397,7 @@
         padding-inline-start: 1.25rem;
         border-inline-start: 1px solid var(--ks-rule);
     }
-    .node-full .node-receptions {
+    .node-full .node-evidence > section:first-child {
         border-block-start: 0;
     }
 }

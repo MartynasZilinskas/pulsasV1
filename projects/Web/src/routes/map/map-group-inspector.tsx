@@ -18,7 +18,7 @@ import type { Coordinates } from "../../components/packets/path-investigation";
 import { LoadingState, SectionError } from "../../components/ui/generic-states";
 import { LucideGlyph } from "../../components/ui/lucide-glyph";
 import { createTimestampFormatter } from "../../components/ui/timestamp-format";
-import { useInvestigationSearch } from "../../receptions/investigation-search";
+import { showFullGroup, useInvestigationSearch } from "../../receptions/investigation-search";
 import { PacketInspector, resultBrowse } from "../packets/packet-inspector";
 import { useSelectedReception } from "../packets/use-group-evidence";
 import { ReceptionDetailStatus, useReceptionDetail } from "../packets/packet-overview";
@@ -267,7 +267,7 @@ export function MapGeographyControls({
 }) {
     const { search, updateSearch } = useInvestigationSearch();
     const { evidence, group } = packets;
-    const selected = useSelectedReception(group?.id, true).data;
+    const selected = useSelectedReception(group?.id, showFullGroup(search)).data;
     const path = selected?.pathKey ?? search.path;
     const [segments, setSegments] = useState(false);
     const [viewControl] = useState(() => createSegmentedControlController());

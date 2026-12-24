@@ -755,7 +755,7 @@ public partial class PathAssessmentIntegrationTests
             Search = new("good morning, kaunas!"),
         };
         var senderSearch = textSearch with { Search = new("živilė") };
-        var packetReads = new ReceptionReadManager(database);
+        var packetReads = new ReceptionReadManager(database, database.Policy);
         Assert.NotEmpty(
             (await packetReads.ReadReceptionsAsync(textSearch, 2, null, false, null, token)).Rows
         );
@@ -904,10 +904,10 @@ public partial class PathAssessmentIntegrationTests
 
         async Task AssertReceptionLinkAsync(Guid? expected)
         {
-            var receptions = await new ReceptionReadManager(database).ReadReceptionsByIdAsync(
-                [missed, nowMatched],
-                token
-            );
+            var receptions = await new ReceptionReadManager(
+                database,
+                database.Policy
+            ).ReadReceptionsByIdAsync([missed, nowMatched], token);
             Assert.Equal(2, receptions.Length);
             Assert.All(receptions, row =>
                 Assert.Equal(expected, row.Details?.Packet?.PublicChatMessageId)

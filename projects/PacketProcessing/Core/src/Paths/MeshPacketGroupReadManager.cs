@@ -12,15 +12,19 @@ using static Pulsas.PacketProcessing.Contracts.Paths.IReceptionBrowserManager;
 
 namespace Pulsas.PacketProcessing.Core.Paths;
 
-public partial class MeshPacketGroupReadManager(IDbContextFactory<TrackingDbContext> dbFactory)
-    : IMeshPacketGroupReadManager
+public partial class MeshPacketGroupReadManager(
+    IDbContextFactory<TrackingDbContext> dbFactory,
+    HopPrefixPolicy policy
+) : IMeshPacketGroupReadManager
 {
-    private static IQueryable<MeshPacketReception> Matching(
-        TrackingDbContext db,
-        ReceptionFilter filter
-    )
+    private IQueryable<MeshPacketReception> Matching(TrackingDbContext db, ReceptionFilter filter)
     {
-        var rows = ReceptionReadManager.ApplyFilter(db.MeshPacketReceptions.AsNoTracking(), filter);
+        var rows = ReceptionReadManager.ApplyFilter(
+            db,
+            policy,
+            db.MeshPacketReceptions.AsNoTracking(),
+            filter
+        );
         // Exact search precedence is global to the filtered feed, even for one selected group.
         return filter.Search is { } term ? ReceptionReadManager.ApplySearch(db, rows, term) : rows;
     }
@@ -77,6 +81,8 @@ public partial class MeshPacketGroupReadManager(IDbContextFactory<TrackingDbCont
     {
         await using var db = await dbFactory.CreateDbContextAsync(cancellationToken);
         var rows = ReceptionReadManager.ApplyFilter(
+            db,
+            policy,
             db.MeshPacketReceptions,
             filter with
             {
@@ -198,6 +204,7 @@ public partial class MeshPacketGroupReadManager(IDbContextFactory<TrackingDbCont
         var f = request.Filter;
         var full =
             f.Search == null
+            && f.Forwarding == null
             && f.ArrivedFrom == null
             && f.ArrivedTo == null
             && f.ObserverIds.IsEmpty

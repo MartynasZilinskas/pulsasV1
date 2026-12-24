@@ -1,5 +1,6 @@
 import { useInfiniteQuery } from "@tanstack/react-query";
 import { useCallback, useEffect, useId, useMemo, useState } from "react";
+import type { PacketTableRow } from "../../components/packets/packet-table";
 import { isInvalidHistoryCursor, receptionHistoryFilter } from "../../receptions/reception-history";
 import { readReceptionPage } from "../../receptions/packet-data";
 import { parsePacketSearch } from "../../receptions/packet-search";
@@ -155,6 +156,8 @@ export function useAnchoredReceptions(
     return {
         ...traffic,
         rows,
+        matchesReception: (row: PacketTableRow) =>
+            rows.some(({ id }) => id === row.id) || traffic.matchesReception(row),
         loadedReceptions: rows.length,
         anchorState: "ready" as const,
         onJumpToStart: () => setChain({ ...chain, id: undefined }),

@@ -15,7 +15,7 @@ import {
     type GroupReceptionsQueryVariables,
     type PathPageFragment,
 } from "../../generated/graphql";
-import { useInvestigationSearch } from "../../receptions/investigation-search";
+import { showFullGroup, useInvestigationSearch } from "../../receptions/investigation-search";
 import {
     advertSignatureWarnings,
     messageBody,
@@ -253,7 +253,7 @@ export const MappedPaths = createContext<
 
 export function useGroupEvidence(row: PacketTableRow, completeGroup = false) {
     const { search, updateSearch } = useInvestigationSearch();
-    const full = completeGroup || search.evidence === "all";
+    const full = completeGroup ? showFullGroup(search) : search.evidence === "all";
     const { id } = row;
     const variables: GroupPathsQueryVariables = {
         id,
@@ -343,6 +343,7 @@ export function useGroupEvidence(row: PacketTableRow, completeGroup = false) {
     return {
         ...packetSummary,
         full,
+        canChangeScope: !completeGroup || !!search.forwarding,
         summary: full ? { ...group, ...group.full } : group,
         paths: {
             ...paths,

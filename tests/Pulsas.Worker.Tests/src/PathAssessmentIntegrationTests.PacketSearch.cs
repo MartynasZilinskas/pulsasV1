@@ -90,7 +90,7 @@ public partial class PathAssessmentIntegrationTests
         var newer = Hearing(first, 2, 2);
         var other = Hearing(second, 1, 3);
         await seed.SaveChangesAsync(token);
-        var reads = new ReceptionReadManager(database);
+        var reads = new ReceptionReadManager(database, database.Policy);
         Assert.Equal([newer.Id, older.Id], await Find("0000000000"));
         Assert.Equal([newer.Id, older.Id, other.Id], await Find("000000000"));
         Assert.Equal([newer.Id, older.Id], await Find(first.ShortHash));

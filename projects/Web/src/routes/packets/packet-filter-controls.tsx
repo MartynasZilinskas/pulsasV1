@@ -58,6 +58,7 @@ import {
 import type { TrafficFilterGroup } from "./use-packet-traffic";
 
 export type PacketFilterData = {
+    forwarding?: { name: string; kind: string; scopeKey?: string; clear: () => void };
     range: HistogramRange | null;
     setRange: (range: HistogramRange | null) => void;
     filterGroups: readonly TrafficFilterGroup[];
@@ -379,8 +380,15 @@ export function usePacketFilterControls(
 ) {
     const inline = layout === "inline";
     const onMap = layout === "map";
-    const { range, setRange, filterGroups, filterValues, setFilterValues, activeFilterCount } =
-        filters;
+    const {
+        range,
+        setRange,
+        forwarding,
+        filterGroups,
+        filterValues,
+        setFilterValues,
+        activeFilterCount,
+    } = filters;
     const rangeStatus = useId();
     const activeFilterStatus = useId();
     const editTrigger = useRef<HTMLButtonElement>(null);
@@ -577,8 +585,38 @@ export function usePacketFilterControls(
             </p>
         </>
     );
+    const forwardingSummary = forwarding && (
+        <span>
+            Forwarded by{" "}
+            <strong>
+                <bdi>{forwarding.name}</bdi>
+            </strong>{" "}
+            · {forwarding.kind}
+            {forwarding.scopeKey && (
+                <>
+                    {" "}
+                    · Scope: <bdi>{forwarding.scopeKey}</bdi>
+                </>
+            )}
+        </span>
+    );
     const filterFields = (!onMap || filtersVisible) && (
         <>
+            {forwarding && (
+                <div className="packets-forwarding-filter">
+                    {forwardingSummary}
+                    <span>Forwarding requires an arrival range.</span>
+                    <Button
+                        className="ks-traffic-clear"
+                        onClick={() => {
+                            forwarding.clear();
+                            editTrigger.current?.focus();
+                        }}
+                    >
+                        Clear forwarding filter
+                    </Button>
+                </div>
+            )}
             <div className="ks-arrival-filter">
                 <div className="ks-arrival-field packets-arrival-field">
                     <Popover
@@ -695,7 +733,7 @@ export function usePacketFilterControls(
                     <Button
                         className="ks-arrival-clear"
                         aria-label="Clear arrival time"
-                        disabled={!range}
+                        disabled={!range || !!forwarding}
                         onClick={() => {
                             commitRange(null);
                             editTrigger.current?.focus();
@@ -765,6 +803,7 @@ export function usePacketFilterControls(
     );
     return {
         toolbar,
+        forwardingSummary: !filtersVisible && forwardingSummary,
         railFields: (inline || onMap) && filtersVisible ? filterFields : null,
         reset,
         drawer: pageFilterDrawer,

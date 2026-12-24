@@ -25,6 +25,7 @@ import {
 import { NodeHint } from "./node-hint";
 import { hasPrefixWarning, nodeName, nodePrefix, nodeRole } from "./node-list";
 import { observerName } from "./observer-values";
+import { RepeaterTraffic } from "./repeater-traffic";
 import "./node-overview.css";
 
 export function Prefix({
@@ -542,6 +543,7 @@ function NodePresentation({
                     )}
                 </div>
                 <div className="node-evidence">
+                    {full && role === "REPEATER" && <RepeaterTraffic nodeId={node.id} />}
                     <NodeReceptions
                         node={node}
                         observerOnly={observerOnly}

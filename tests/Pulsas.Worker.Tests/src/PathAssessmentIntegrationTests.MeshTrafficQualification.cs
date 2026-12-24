@@ -94,6 +94,80 @@ public partial class PathAssessmentIntegrationTests(ITestOutputHelper output)
             $"observerActivitySummary 30d: {observerReceptions} rows, {commandTimes.Count} SQL reads, max SQL {commandTimes.Max().TotalMilliseconds:F1} ms, HTTP {observerElapsed.TotalMilliseconds:F1} ms"
         );
 
+        using var relay = AdvertSigningKey.Generate();
+        using var receiver = GenerateWithPrefix((byte)(relay.PublicKey[0] ^ 1));
+        var at = end.AddHours(-1);
+        // A direct hearing supplies the A -> B neighbour evidence for both A appearances.
+        await ReceiveAndProcessAsync(database, receiver, SignedAdvert(relay, at), at, token);
+        await ReceiveAndProcessAsync(database, relay, SignedAdvert(receiver, at), at, token);
+        await using var db = database.CreateDbContext();
+        var key = relay.PublicKey.ToArray();
+        var nodeId = await db
+            .MeshNodes.Where(n => n.PublicKey == key)
+            .Select(n => n.Id)
+            .SingleAsync(token);
+        var path = key[..2];
+        var next = receiver.PublicKey.AsSpan(..2).ToArray();
+        var forwarded = PacketCodec.Encode(
+            PacketCodec.Create(
+                RouteType.Flood,
+                PacketType.RawCustom,
+                [0, 1, 2, 3],
+                [.. path, .. next, .. path, .. next],
+                2
+            )
+        );
+        for (var i = 1; i <= 2; i++)
+        {
+            await ReceiveAndProcessAsync(
+                database,
+                receiver,
+                forwarded,
+                at.AddMinutes(i),
+                token,
+                observerOverride: true
+            );
+        }
+        foreach (var days in new[] { 1, 7, 30 })
+        {
+            commandTimes.Clear();
+            var watch = Stopwatch.StartNew();
+            var response = await PostGraphqlQueryAsync(
+                client,
+                """
+                query ($nodeId: ID!, $from: Instant!, $to: Instant!) {
+                  meshRepeaterTraffic(nodeId: $nodeId, from: $from, to: $to) {
+                    network { attributedPayloadCount totalPayloadCount observerCount receptionCount intermediateHopCount }
+                    regions { key attributedPayloadCount totalPayloadCount }
+                    scopes { key attributedPayloadCount totalPayloadCount }
+                  }
+                }
+                """,
+                new
+                {
+                    nodeId,
+                    from = end.AddDays(-days).UtcDateTime,
+                    to = end.UtcDateTime,
+                },
+                token
+            );
+            var elapsed = watch.Elapsed;
+            Assert.False(response.TryGetProperty("errors", out _), response.ToString());
+            var network = response
+                .GetProperty("data")
+                .GetProperty("meshRepeaterTraffic")
+                .GetProperty("network");
+            Assert.Equal(1, network.GetProperty("attributedPayloadCount").GetInt64());
+            Assert.Equal(32, network.GetProperty("totalPayloadCount").GetInt64());
+            Assert.Equal(2, network.GetProperty("observerCount").GetInt64());
+            Assert.Equal(2, network.GetProperty("receptionCount").GetInt64());
+            Assert.Equal(2, network.GetProperty("intermediateHopCount").GetInt64());
+            Assert.Equal(4, commandTimes.Count);
+            output.WriteLine(
+                $"meshRepeaterTraffic {days}d: {days * ReceptionsPerDay + 4} rows, {commandTimes.Count} SQL reads, max SQL {commandTimes.Max().TotalMilliseconds:F1} ms, HTTP {elapsed.TotalMilliseconds:F1} ms"
+            );
+        }
+
         async Task MeasureAsync(
             string root,
             string query,

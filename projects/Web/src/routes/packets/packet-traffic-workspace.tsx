@@ -973,6 +973,9 @@ export function PacketTrafficWorkspace({
     const receptionList = (
         <div className="ks-traffic-list" onKeyDownCapture={onReceptionSpace} onKeyDown={onListKeys}>
             <div className="ks-traffic-overview">
+                {filters.forwardingSummary && (
+                    <div className="packets-forwarding-filter">{filters.forwardingSummary}</div>
+                )}
                 <HistogramControls
                     visible={histogramVisible}
                     onVisibilityChange={setHistogramVisible}

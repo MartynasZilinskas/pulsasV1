@@ -18,10 +18,10 @@ using static Pulsas.PacketProcessing.Contracts.Paths.IReceptionReadManager;
 
 namespace Pulsas.PacketProcessing.Core.Paths;
 
-public class ReceptionReadManager(IDbContextFactory<TrackingDbContext> dbFactory)
-    : IReceptionReadManager,
-        IReceptionBrowserManager,
-        IReceptionLiveReadManager
+public class ReceptionReadManager(
+    IDbContextFactory<TrackingDbContext> dbFactory,
+    HopPrefixPolicy policy
+) : IReceptionReadManager, IReceptionBrowserManager, IReceptionLiveReadManager
 {
     private const int MaximumAssessmentBytes = 4 * 1024 * 1024;
 
@@ -125,7 +125,7 @@ public class ReceptionReadManager(IDbContextFactory<TrackingDbContext> dbFactory
     {
         await using var db = await dbFactory.CreateDbContextAsync(cancellationToken);
         var receptions = db.MeshPacketReceptions.AsNoTracking();
-        var query = ApplyFilter(receptions, filter);
+        var query = ApplyFilter(db, policy, receptions, filter);
         if (filter.Search is { } search)
         {
             query = ApplySearch(db, query, search);
@@ -229,6 +229,8 @@ public class ReceptionReadManager(IDbContextFactory<TrackingDbContext> dbFactory
     {
         await using var db = await dbFactory.CreateDbContextAsync(cancellationToken);
         return await ApplyFilter(
+                db,
+                policy,
                 db.MeshPacketReceptions.AsNoTracking().Where(row => row.Id == id),
                 filter
             )
@@ -264,11 +266,15 @@ public class ReceptionReadManager(IDbContextFactory<TrackingDbContext> dbFactory
     }
 
     internal static IQueryable<MeshPacketReception> ApplyFilter(
+        TrackingDbContext db,
+        HopPrefixPolicy policy,
         IQueryable<MeshPacketReception> rows,
         ReceptionFilter filter
     ) =>
         ReceptionPredicates.Apply(
-            rows,
+            filter.Forwarding is { } forwarding
+                ? RepeaterTrafficManager.Forwarded(db, policy, rows, forwarding)
+                : rows,
             filter.ObserverIds,
             filter.RegionCodes,
             filter.PacketTypes,
@@ -574,13 +580,15 @@ public class ReceptionReadManager(IDbContextFactory<TrackingDbContext> dbFactory
     {
         await using var db = await dbFactory.CreateDbContextAsync(cancellationToken);
         var width = Duration.FromSeconds(intervalSeconds);
-        var query = ReceptionPredicates.Apply(
+        var query = ApplyFilter(
+            db,
+            policy,
             db.MeshPacketReceptions,
-            filter.ObserverIds,
-            filter.RegionCodes,
-            filter.PacketTypes,
-            from,
-            to
+            filter with
+            {
+                ArrivedFrom = from,
+                ArrivedTo = to,
+            }
         );
         return
         [

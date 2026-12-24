@@ -109,10 +109,7 @@ public partial class MeshPacketGroupReadManager
         );
     }
 
-    private static IQueryable<MeshPacketReception> Evidence(
-        TrackingDbContext db,
-        EvidencePage page
-    ) =>
+    private IQueryable<MeshPacketReception> Evidence(TrackingDbContext db, EvidencePage page) =>
         (page.Full ? db.MeshPacketReceptions.AsNoTracking() : Matching(db, page.Filter)).Where(r =>
             r.Packet!.ContentId == page.GroupId
         );

@@ -129,6 +129,32 @@ test(
             if (url.pathname !== "/graphql") return route.continue();
             const { operationName, query, variables } = route.request().postDataJSON();
             const empty = { edges: [], pageInfo: { hasNextPage: false, endCursor: null } };
+            if (operationName === "RepeaterTraffic") {
+                assert.equal(variables.nodeId, relay.id);
+                const network = {
+                    key: "network",
+                    lastForwardedAt: received,
+                    payloadCount: 6,
+                    wirePacketCount: 8,
+                    receptionCount: 9,
+                    advertPayloadCount: 1,
+                    advertWirePacketCount: 2,
+                    advertReceptionCount: 3,
+                    observerCount: 2,
+                    firstHopCount: 3,
+                    intermediateHopCount: 2,
+                    lastHopCount: 5,
+                    attributedPayloadCount: 5,
+                    totalPayloadCount: 20,
+                    coveredPayloadCount: 12,
+                };
+                const meshRepeaterTraffic = {
+                    network,
+                    regions: [{ ...network, key: "KUN" }],
+                    scopes: [{ ...network, key: "#test" }],
+                };
+                return route.fulfill({ json: { data: { meshRepeaterTraffic } } });
+            }
             if (operationName === "NodeObservers") {
                 const { after } = variables;
                 observerLoads.push(after);
@@ -939,6 +965,20 @@ test(
         await page.waitForURL(`${origin}/nodes/${relay.id}`);
         await page.reload();
         const full = main.getByRole("region", { name: "Node details" });
+        const forwarding = full.getByRole("region", { name: "Repeater traffic" });
+        await forwarding.getByRole("radio", { name: "24h", checked: true }).press("ArrowRight");
+        await forwarding.getByRole("radio", { name: "7d", checked: true }).waitFor();
+        const scopeLink = forwarding.getByRole("link", {
+            name: /Scope #test · Non-advert payloads: 5/,
+        });
+        await scopeLink.waitFor();
+        const params = new URL(await scopeLink.getAttribute("href"), origin).searchParams;
+        assert.deepEqual(JSON.parse(params.get("forwarding")), {
+            nodeId: relay.id,
+            kind: "NON_ADVERT",
+            scopeKey: "#test",
+        });
+        assert.equal(Date.parse(params.get("to")) - Date.parse(params.get("from")), 7 * 86400000);
         await full.locator(".node-identity-line").getByText("ef", { exact: true }).waitFor();
         await full.getByText(relay.publicKey).waitFor();
         await full.getByText("Observed advert", { exact: true }).waitFor();

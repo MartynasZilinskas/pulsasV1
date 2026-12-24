@@ -159,6 +159,9 @@ type Query {
     to: Instant!
     filter: MeshObserverActivityFilterInput
   ): MeshObserverFloodOverlapResult @cost(weight: "12001")
+  "Observed flood participation in the [from, to) server-arrival window, at most 30 days. Null for an unknown node. Counts are not transmission or delivery estimates."
+  meshRepeaterTraffic(nodeId: ID!, from: Instant!, to: Instant!): MeshRepeaterTraffic
+    @cost(weight: "12001")
   "The configured initial map center, or null when none is configured."
   initialMapCenter: MapCenter
   "Community minimum advert prefix length in bytes, or null when unset."
@@ -804,6 +807,35 @@ type MeshPacketReceptionTypeCount {
   count: Long!
 }
 
+type MeshRepeaterTraffic {
+  network: MeshRepeaterTrafficSlice!
+  regions: [MeshRepeaterTrafficSlice!]!
+    @listSize(assumedSize: 100, requireOneSlicingArgument: false)
+  scopes: [MeshRepeaterTrafficSlice!]!
+    @listSize(assumedSize: 256, requireOneSlicingArgument: false)
+}
+
+type MeshRepeaterTrafficSlice {
+  key: String!
+  lastForwardedAt: Instant
+  payloadCount: Long!
+  wirePacketCount: Long!
+  receptionCount: Long!
+  advertPayloadCount: Long!
+  advertWirePacketCount: Long!
+  advertReceptionCount: Long!
+  observerCount: Long!
+  firstHopCount: Long!
+  intermediateHopCount: Long!
+  lastHopCount: Long!
+  "Distinct non-advert flood payloads credited to this node."
+  attributedPayloadCount: Long!
+  "All distinct non-advert flood payloads, including paths without attribution."
+  totalPayloadCount: Long!
+  "Distinct non-advert flood payloads credited to at least one repeater."
+  coveredPayloadCount: Long!
+}
+
 type MeshTrafficDistribution {
   sampleCount: Long!
   buckets: [MeshTrafficDistributionBucket!]!
@@ -1045,6 +1077,12 @@ union MeshPacketReceptionByIdResult =
 
 union MeshPacketResult = MeshPacket | MeshPacketDecodeError
 
+input MeshForwardingInput {
+  nodeId: ID!
+  kind: MeshForwardingKind!
+  scopeKey: String
+}
+
 input MeshObserverActivityFilterInput {
   regionCodes: [String!]
   packetTypes: [MeshPacketType!]
@@ -1061,6 +1099,7 @@ input MeshPacketReceptionFilterInput {
   packetTypes: [MeshPacketType!]
   arrivedFrom: Instant
   arrivedTo: Instant
+  forwarding: MeshForwardingInput
 }
 
 input MeshPacketSearchInput {
@@ -1091,6 +1130,12 @@ enum MeshChannelKind {
   STANDARD_PUBLIC
   HASHTAG
   EXPLICIT_KEY
+}
+
+enum MeshForwardingKind {
+  ALL
+  NON_ADVERT
+  ADVERT
 }
 
 enum MeshNodeRole {

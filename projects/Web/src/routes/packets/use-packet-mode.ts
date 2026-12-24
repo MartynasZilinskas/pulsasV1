@@ -5,6 +5,7 @@ import {
     clearGroup,
     investigationSearchParams,
     packetMode,
+    showFullGroup,
     useInvestigationSearch,
 } from "../../receptions/investigation-search";
 import { useSelectedReception } from "./use-group-evidence";
@@ -92,7 +93,6 @@ export function usePacketPresentation(
 export function usePacketMode(
     row: PacketTableRow | undefined,
     detail: ReturnType<typeof useGroupHistory>["detail"],
-    completeGroup = false,
 ) {
     const { search, updateSearch } = useInvestigationSearch();
     const mode = packetMode(search);
@@ -112,11 +112,7 @@ export function usePacketMode(
     ]);
     const [requested, setRequested] = useState<{ key: string; path?: string }>();
     const waiting = requested?.key === key && (!search.path || requested.path === search.path);
-    const remembered = useSelectedReception(
-        search.group,
-        completeGroup || search.evidence === "all",
-        inspected,
-    );
+    const remembered = useSelectedReception(search.group, showFullGroup(search), inspected);
     const absent = detail.isSuccess && !detail.isFetching && detail.data === null;
     const verify = !absent && inspected;
     const checkingMembership = verify && (!remembered.isSuccess || remembered.isFetching);

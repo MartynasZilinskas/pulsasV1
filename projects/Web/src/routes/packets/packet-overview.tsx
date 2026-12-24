@@ -45,7 +45,7 @@ import {
     receptionRow,
 } from "../../receptions/packet-data";
 import { useInvestigationSearch } from "../../receptions/investigation-search";
-import { readGroup } from "../../receptions/packet-groups";
+import { groupSelection, readGroup } from "../../receptions/packet-groups";
 import { ParentGroup } from "./group-overview";
 import { excludedByHopPolicy, pathPrefixBytes } from "../../receptions/path-prefix";
 import { mapCoordinates } from "../map/map-data";
@@ -246,10 +246,11 @@ function ReceptionParent({
     id: string;
     inInspector: boolean;
 }) {
-    const { updateSearch } = useInvestigationSearch();
+    const { search, updateSearch } = useInvestigationSearch();
+    const selection = search.forwarding ? groupSelection(search) : undefined;
     const query = useQuery({
-        queryKey: ["packet-groups", group, "parent"],
-        queryFn: ({ signal }) => readGroup(group, { filter: {} }, signal),
+        queryKey: ["packet-groups", group, "parent", selection],
+        queryFn: ({ signal }) => readGroup(group, selection ?? { filter: {} }, signal),
         retry: false,
     });
     if (query.isPending) return <LoadingState label="Loading packet group" />;
@@ -264,6 +265,7 @@ function ReceptionParent({
     return (
         <ParentGroup
             group={query.data.group}
+            matching={!!selection}
             inInspector={inInspector}
             refreshing={query.isFetching}
             retryRefresh={query.isError ? () => void query.refetch() : undefined}

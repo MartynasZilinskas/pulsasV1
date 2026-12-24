@@ -92,7 +92,12 @@ public partial class ReceptionQuery
         }
 
         Instant? tail = cursor is null ? null : Parse(cursor.Time);
-        var isSnapshot = tail is null || tail < from || tail >= to || cursor?.Interval != interval;
+        var isSnapshot =
+            normalized.Forwarding != null
+            || tail is null
+            || tail < from
+            || tail >= to
+            || cursor?.Interval != interval;
         var queryFrom = isSnapshot ? from : tail!.Value;
         var countRows = await reads.ReadHistogramAsync(
             normalized,
@@ -106,7 +111,7 @@ public partial class ReceptionQuery
         var next =
             nextTail < from
                 ? null
-                : cursors.Encode(
+                : cursors.TryEncode(
                     new(
                         collection,
                         cursor?.Scope ?? Fingerprint(effective.EncodeScope()),
@@ -217,7 +222,7 @@ public partial class ReceptionQuery
         if (refreshCursor is not null && cursors is not null)
         {
             var previousOpen = Parse(cursors.Decode(refreshCursor, collection, scope).Time) + width;
-            if (previousOpen >= from && previousOpen <= open)
+            if (normalized.Forwarding == null && previousOpen >= from && previousOpen <= open)
             {
                 queryFrom = previousOpen;
                 isSnapshot = false;

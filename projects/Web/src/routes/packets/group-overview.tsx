@@ -64,11 +64,18 @@ export function GroupRefresh({
 
 export function ParentGroup({
     group,
+    matching = false,
     onView,
     inInspector = false,
     refreshing,
     retryRefresh,
-}: { group: PacketGroup; onView: () => void; inInspector?: boolean } & RefreshState) {
+}: {
+    group: PacketGroup;
+    matching?: boolean;
+    onView: () => void;
+    inInspector?: boolean;
+} & RefreshState) {
+    const { receptionCount, pathCount } = matching ? group : group.full;
     const viewGroup = (
         <Button
             className="ks-reception-step packets-view-overview group-parent-link"
@@ -87,9 +94,9 @@ export function ParentGroup({
             )}
             <code className="packet-group-alias">{group.displayAlias}</code>
             <p className="reception-packet-note">
-                {group.fullReceptionCount}{" "}
-                {group.fullReceptionCount === 1 ? "reception" : "receptions"} ·{" "}
-                {group.fullPathCount} {group.fullPathCount === 1 ? "path" : "paths"}
+                {matching && "Matching: "}
+                {receptionCount} {receptionCount === 1 ? "reception" : "receptions"} · {pathCount}{" "}
+                {pathCount === 1 ? "path" : "paths"}
                 {retryRefresh ? (
                     <GroupRefresh
                         refreshing={refreshing}
@@ -603,6 +610,7 @@ export function GroupOverview({
 } & RefreshState) {
     const {
         full,
+        canChangeScope,
         setFull,
         summary,
         message,
@@ -618,7 +626,7 @@ export function GroupOverview({
     } = useGroupEvidence(row, completeGroup);
     const matching = row.group!;
     const showScope =
-        !completeGroup && (full || matching.receptionCount !== matching.fullReceptionCount);
+        canChangeScope && (full || matching.receptionCount !== matching.fullReceptionCount);
     const Section = completeGroup ? PanelSection : WorkspaceGroupSection;
     return (
         <section

@@ -1,7 +1,11 @@
 import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { PacketTableRow } from "../../components/packets/packet-table";
-import { packetMode, type InvestigationSearch } from "../../receptions/investigation-search";
+import {
+    packetMode,
+    showFullGroup,
+    type InvestigationSearch,
+} from "../../receptions/investigation-search";
 import { groupDisplayRows } from "../../receptions/live-packet-receptions";
 import {
     groupRow,
@@ -23,13 +27,21 @@ const selectGroup = (group: Parameters<typeof groupRow>[0] | null) =>
 export function useGroupHistory(search: InvestigationSearch) {
     const enabled = packetMode(search) === "groups";
     const liveHistory = enabled && !search.from && !search.packetSearch;
-    const { from, to, observerIds, packetTypes, regionCodes, packetSearch } = search;
+    const { from, to, forwarding, observerIds, packetTypes, regionCodes, packetSearch } = search;
     const selection = useMemo(
         () => ({
-            ...groupSelection({ from, to, observerIds, packetTypes, regionCodes, packetSearch }),
+            ...groupSelection({
+                from,
+                to,
+                forwarding,
+                observerIds,
+                packetTypes,
+                regionCodes,
+                packetSearch,
+            }),
             includeSummary: true,
         }),
-        [from, to, observerIds, packetTypes, regionCodes, packetSearch],
+        [from, to, forwarding, observerIds, packetTypes, regionCodes, packetSearch],
     );
     const submission = useSubmission();
     const scope = JSON.stringify([enabled, selection, submission]);
@@ -55,7 +67,7 @@ export function useGroupHistory(search: InvestigationSearch) {
         gcTime: 0,
     });
     const overview = overviewOptions(
-        { id: search.group!, ...selection, scope: search.evidence === "all" ? "FULL" : "MATCHING" },
+        { id: search.group!, ...selection, scope: showFullGroup(search) ? "FULL" : "MATCHING" },
         submission,
     );
     const detail = useQuery({

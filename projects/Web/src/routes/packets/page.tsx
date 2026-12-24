@@ -37,7 +37,7 @@ export default function PacketsPage() {
     const groups = mode === "groups";
     const base = usePacketTraffic(groups);
     const traffic = useAnchoredReceptions(base, search, historyNavigation);
-    const grouped = useGroupHistory({ ...search, evidence: "all" });
+    const grouped = useGroupHistory(search);
     const reopenGroup = useReopenGroup(search.group);
     const list = { ...traffic, ...(groups ? grouped.traffic : {}), mode };
     const rows: TrafficList["rows"] = list.rows;
@@ -72,7 +72,7 @@ export default function PacketsPage() {
         if (row && !row.group) lastKnownFacts.current = row;
         else if (lastKnownFacts.current?.id !== search.reception) lastKnownFacts.current = null;
     }, [row, search.reception]);
-    const { setMode, modeCheck, remembered } = usePacketMode(row, grouped.detail, true);
+    const { setMode, modeCheck, remembered } = usePacketMode(row, grouped.detail);
     const pathBrowse = usePathBrowse(
         search.inspect && row?.group ? remembered.data?.pathKey : undefined,
     );
@@ -172,7 +172,9 @@ export default function PacketsPage() {
                                 void navigate({
                                     to: "/map",
                                     state: true,
-                                    search: { ...search, evidence: "all" },
+                                    search: search.forwarding
+                                        ? search
+                                        : { ...search, evidence: "all" },
                                     resetScroll: false,
                                 })
                             }

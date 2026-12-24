@@ -229,7 +229,7 @@ public class BoundaryCatalogueTests : IDisposable
             await db.SaveChangesAsync(ct);
             var factory = new Factory(fixture);
             var registry = new NodeRegistryReadManager(factory);
-            var reads = new ReceptionReadManager(factory);
+            var reads = new ReceptionReadManager(factory, new());
             async Task<int> Import()
             {
                 await using var writer = fixture.CreateDbContext();

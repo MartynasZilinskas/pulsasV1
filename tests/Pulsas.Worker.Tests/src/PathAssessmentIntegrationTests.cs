@@ -1191,7 +1191,7 @@ public partial class PathAssessmentIntegrationTests
         Assert.Equal(firstDetail.GetRawText(), after.GetRawText());
 
         // The two conflicting snapshots remain attached to their own receptions on one path.
-        var groups = new MeshPacketGroupReadManager(database);
+        var groups = new MeshPacketGroupReadManager(database, database.Policy);
         var selection = new IReceptionBrowserManager.ReceptionFilter([], [], [], null, null);
         var grouped = Assert.Single(
             (
@@ -2056,42 +2056,52 @@ public partial class PathAssessmentIntegrationTests
         {
             await using var gateway = BuildTrafficGateway(database, new TrafficReadInterceptor());
             await StartLiveGatewayAsync(gateway, token);
-            var root = new DirectoryInfo(AppContext.BaseDirectory);
-            while (root is not null && !File.Exists(Path.Combine(root.FullName, "Pulsas.slnx")))
-            {
-                root = root.Parent;
-            }
-            Assert.NotNull(root);
-            using var browser = Process.Start(
-                new ProcessStartInfo("node")
-                {
-                    WorkingDirectory = Path.Combine(root.FullName, "projects/Web"),
-                    ArgumentList =
-                    {
-                        "tests/path-live-smoke.mjs",
-                        gateway.Urls.Single().TrimEnd('/'),
-                        receptionId.ToString(),
-                    },
-                    RedirectStandardError = true,
-                    UseShellExecute = false,
-                }
-            )!;
-            var errors = browser.StandardError.ReadToEndAsync(token);
-            try
-            {
-                await browser.WaitForExitAsync(token);
-            }
-            finally
-            {
-                if (!browser.HasExited)
-                {
-                    browser.Kill(entireProcessTree: true);
-                    await browser.WaitForExitAsync(CancellationToken.None);
-                }
-            }
-            Assert.True(browser.ExitCode == 0, await errors);
+            await RunWebSmokeAsync(
+                gateway.Urls.Single(),
+                "path-live-smoke.mjs",
+                receptionId,
+                token
+            );
             await gateway.StopAsync(token);
         }
+    }
+
+    private static async Task RunWebSmokeAsync(
+        string gatewayUrl,
+        string script,
+        Guid id,
+        CancellationToken cancellationToken
+    )
+    {
+        var root = new DirectoryInfo(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, "Pulsas.slnx")))
+        {
+            root = root.Parent;
+        }
+        Assert.NotNull(root);
+        using var browser = Process.Start(
+            new ProcessStartInfo("node")
+            {
+                WorkingDirectory = Path.Combine(root.FullName, "projects/Web"),
+                ArgumentList = { $"tests/{script}", gatewayUrl.TrimEnd('/'), id.ToString() },
+                RedirectStandardError = true,
+                UseShellExecute = false,
+            }
+        )!;
+        var errors = browser.StandardError.ReadToEndAsync(cancellationToken);
+        try
+        {
+            await browser.WaitForExitAsync(cancellationToken);
+        }
+        finally
+        {
+            if (!browser.HasExited)
+            {
+                browser.Kill(entireProcessTree: true);
+                await browser.WaitForExitAsync(CancellationToken.None);
+            }
+        }
+        Assert.True(browser.ExitCode == 0, await errors);
     }
 
     [PathPgmqTheory]
@@ -2828,6 +2838,20 @@ public partial class PathAssessmentIntegrationTests
         Assert.Equal(8, await db.MeshPacketReceptions.CountAsync(token));
         Assert.Equal(7, await db.MeshPackets.CountAsync(token));
         Assert.Equal(5, await db.MeshPackets.Select(p => p.ContentId).Distinct().CountAsync(token));
+        foreach (
+            var id in await db.ResolvedHops.Select(h => h.NodeId).Distinct().ToArrayAsync(token)
+        )
+        {
+            var traffic = (
+                await new RepeaterTrafficManager(database, database.Policy).ReadAsync(
+                    new(id, start, start + Duration.FromHours(1)),
+                    token
+                )
+            ).GetOrElse(() => throw new InvalidOperationException());
+            Assert.Equal(minimum == 3 ? 1 : 2, traffic.Network.AdvertPayloadCount);
+            Assert.Equal(traffic.Network.AdvertPayloadCount, traffic.Network.AdvertReceptionCount);
+            Assert.Equal(0, traffic.Network.TotalPayloadCount);
+        }
     }
 
     [PathPgmqTheory]
@@ -2982,6 +3006,21 @@ public partial class PathAssessmentIntegrationTests
             $"Branching minimum {minimum}: {1 + rest.Length} hops, two indexed pages in {watch.Elapsed.TotalMilliseconds:F2} ms."
         );
         Assert.Equal(credits.OrderBy(h => h.ReceptionId), page.Concat(rest));
+        var start = Instant.FromUtc(2026, 11, 18, 10, 0);
+        var traffic = (
+            await new RepeaterTrafficManager(database, database.Policy).ReadAsync(
+                new(nodeId, start, start + Duration.FromHours(1)),
+                token
+            )
+        ).GetOrElse(() => throw new InvalidOperationException());
+        Assert.Equal(credits.Count, traffic.Network.AdvertReceptionCount);
+        Assert.Equal(credits.Count, traffic.Network.LastHopCount);
+        Assert.Equal(0, traffic.Network.FirstHopCount);
+        Assert.Equal(credits.Count, traffic.Network.AdvertWirePacketCount);
+        Assert.Equal(
+            credits.Select(h => h.ContentId).Distinct().Count(),
+            traffic.Network.AdvertPayloadCount
+        );
         if (minimum == 1)
         {
             await verified
