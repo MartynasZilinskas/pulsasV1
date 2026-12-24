@@ -59,6 +59,8 @@ For observer activity, exact packet and shared payload comparisons, use
 
 For signed and status readings, direct signal, source switching, interval statistics
 and empty history, use `PULSAS_TELEMETRY_WEB_SMOKE=1` with `FullyQualifiedName~Node_telemetry`.
+For scheduled deletion warnings under a controlled Gateway clock, use
+`PULSAS_LIFECYCLE_WEB_SMOKE=1` with `FullyQualifiedName~Node_lifecycle_uses`.
 
 ## Broker and executable
 

@@ -47,6 +47,9 @@ public static class GatewayApplication
             builder.Services.AddSingleton(MapConfiguration.Read(builder.Configuration));
             builder.Services.AddSingleton(AdvertPrefixPolicy.Read(builder.Configuration));
             builder.Services.AddSingleton(
+                NodeLifecycleConfiguration.Read(key => builder.Configuration[key])
+            );
+            builder.Services.AddSingleton(
                 HopPrefixPolicy.Read(builder.Configuration[HopPrefixPolicy.ConfigurationKey])
             );
             builder.WebHost.ConfigureKestrel(options =>

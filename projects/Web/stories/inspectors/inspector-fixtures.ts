@@ -12,6 +12,7 @@ export const now = "2026-11-20T14:35:00Z";
 const arrivals = ["2026-11-20T14:32:05Z", "2026-11-20T14:32:07Z", "2026-11-20T14:32:12Z"];
 const registryDefaults = {
     hasAcceptedAdvert: true,
+    lifecycle: null,
     advertPathPrefixWidth: "ONE_BYTE",
     sourceType: "MqttBroker",
     regionCode: "KUN",
@@ -67,11 +68,32 @@ export const groupRow = toGroupRow({
     },
 });
 
+const schedules: Partial<Record<string, MeshNodeRecord["lifecycle"]>> = {
+    north: {
+        state: "STALE",
+        asOf: now,
+        advertAt: "2026-11-13T14:32:03Z",
+        staleAt: "2026-11-15T16:32:03Z",
+        pendingAt: "2026-12-13T14:32:03Z",
+        deleteAt: "2026-12-27T14:32:03Z",
+    },
+    river: {
+        state: "PENDING_DELETION",
+        asOf: now,
+        advertAt: "2026-10-19T14:32:03Z",
+        staleAt: "2026-10-21T16:32:03Z",
+        pendingAt: "2026-11-18T14:32:03Z",
+        deleteAt: "2026-12-02T14:32:03Z",
+    },
+};
+
 export function nodeFor(candidate: PacketPathCandidate): MeshNodeRecord {
     const { assessment, name, publicKey, coordinates, observer, role } = candidate;
+    const id = assessment?.nodeId ?? publicKey;
     return {
         ...registryDefaults,
-        id: assessment?.nodeId ?? publicKey,
+        id,
+        lifecycle: schedules[id] ?? null,
         name,
         publicKey,
         role: role ?? null,

@@ -33,6 +33,16 @@ if (builder.Configuration["Paths:MinimumHopPrefixBytes"] is { } minimum)
     worker.WithEnvironment("Paths__MinimumHopPrefixBytes", minimum);
     gateway.WithEnvironment("Paths__MinimumHopPrefixBytes", minimum);
 }
+foreach (var role in new[] { "Repeater", "RoomServer", "Sensor", "Companion" })
+{
+    foreach (var field in new[] { "StaleAfter", "PendingAfter", "GracePeriod" })
+    {
+        if (builder.Configuration[$"NodeLifecycle:{role}:{field}"] is { } duration)
+        {
+            gateway.WithEnvironment($"NodeLifecycle__{role}__{field}", duration);
+        }
+    }
+}
 if (builder.ExecutionContext.IsRunMode)
 {
     const string webHost = "127.0.0.1";

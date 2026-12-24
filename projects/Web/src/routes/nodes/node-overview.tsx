@@ -23,6 +23,7 @@ import {
     type EvidenceLayout,
 } from "./node-evidence";
 import { NodeHint } from "./node-hint";
+import { NodeLifecycle } from "./node-lifecycle";
 import { hasPrefixWarning, nodeName, nodePrefix, nodeRole } from "./node-list";
 import { observerName } from "./observer-values";
 import { RepeaterTraffic } from "./repeater-traffic";
@@ -495,6 +496,9 @@ function NodePresentation({
                                 )}
                             </div>
                         )}
+                        <div aria-live="polite" aria-atomic="true">
+                            <NodeLifecycle node={node} />
+                        </div>
                         <dl className="node-facts">
                             <dt>Public key</dt>
                             <dd className="node-key">

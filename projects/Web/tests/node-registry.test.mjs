@@ -3,7 +3,14 @@ import { afterEach, mock, test } from "node:test";
 import { setImmediate } from "node:timers/promises";
 import { getGraphQLSocket } from "../src/graphql/socket.ts";
 import { liveActivityStore } from "../src/live-activity.ts";
-import { getMeshNode, nodeRegistryStore, searchMeshNodes } from "../src/nodes/node-registry.ts";
+import {
+    applyRegistryPage,
+    getMeshNode,
+    lifecycleState,
+    nodeRegistryStore,
+    searchMeshNodes,
+    upsertMeshNode,
+} from "../src/nodes/node-registry.ts";
 import { reconnectNodeRegistry, startNodeRegistrySync } from "../src/nodes/node-registry-sync.ts";
 import { useLastReceivedByKey } from "../src/nodes/use-last-received.ts";
 import { liveReceptions, retainLiveReception } from "../src/receptions/live-receptions.ts";
@@ -118,6 +125,43 @@ afterEach(async () => {
     liveReceptions.setState(liveReceptions.getInitialState(), true);
     liveActivityStore.setState(liveActivityStore.getInitialState(), true);
     sockets.length = requests.length = 0;
+});
+
+test("lifecycle uses elapsed server time and reanchors on a live advert", () => {
+    const instant = (ms) => new Date(ms).toISOString();
+    const lifecycle = {
+        state: "ACTIVE",
+        asOf: instant(0),
+        advertAt: instant(0),
+        staleAt: instant(1000),
+        pendingAt: instant(2000),
+        deleteAt: instant(3000),
+    };
+    mock.method(performance, "now", () => 50);
+    const relay = { ...node("relay"), lifecycle };
+    applyRegistryPage([relay], null, 2);
+    for (const [elapsed, state] of [
+        [999, "ACTIVE"],
+        [1000, "STALE"],
+        [2000, "PENDING_DELETION"],
+        [3000, "DELETION_DUE"],
+    ]) {
+        assert.equal(lifecycleState(getMeshNode("relay").lifecycle, 50 + elapsed), state);
+    }
+    mock.method(performance, "now", () => 4050);
+    upsertMeshNode({
+        ...relay,
+        lifecycle: {
+            ...lifecycle,
+            advertAt: instant(4000),
+            asOf: instant(4000),
+            staleAt: instant(5000),
+            pendingAt: instant(6000),
+            deleteAt: instant(7000),
+        },
+    });
+    assert.equal(lifecycleState(getMeshNode("relay").lifecycle), "ACTIVE");
+    assert.equal(lifecycleState(getMeshNode("relay").lifecycle, 5050), "STALE");
 });
 
 test("Nodes folds accents and tolerates a single name typo, but not near-miss keys or IDs", () => {

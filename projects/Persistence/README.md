@@ -43,6 +43,24 @@ stored value, while explicit `(0,0)` clears it; `(0,0)` is otherwise a valid
 geographic coordinate. GroupText sender names and `SentAt` are unverified claims,
 not authenticated nodes or radio-hearing timestamps.
 
+## Advert age and expiry dates
+
+`meshNodes`, `meshNodeById` and `meshNodeChanged` expose `lifecycle` from the
+last accepted signed advert timestamp. A newer accepted timestamp advances the
+schedule even if the name, location and path width are unchanged. Receptions,
+telemetry and forwarding do not refresh it. Stale describes advert age, not
+confirmed downtime. An observer identity (even with another role), unknown role
+or missing timestamp has no automatic schedule.
+
+Configure the Gateway or AppHost with `NodeLifecycle:<role>:<field>` using
+invariant `[days.]hh:mm:ss` durations, e.g. `NodeLifecycle__Sensor__StaleAfter=3.00:00:00`.
+`Repeater`, `RoomServer` and `Sensor` independently default to `StaleAfter`
+50 hours and `PendingAfter` 30 days. `Companion` (client) defaults to 30 and
+90 days. Both are measured from the advert. `GracePeriod` defaults to 14 days
+from pending. Each threshold is inclusive. Durations must be positive, stale
+must precede pending and the deletion date must be representable. A due date
+alone neither removes a node nor excludes it from path evidence.
+
 ## Passive device measurements
 
 `device_measurements` stores a row per reported metric, not per reception.

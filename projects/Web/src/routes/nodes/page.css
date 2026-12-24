@@ -249,6 +249,19 @@
     font: inherit;
     vertical-align: middle;
 }
+.nodes-role .node-lifecycle {
+    display: block;
+    margin-block-start: 0.125rem;
+    color: var(--lifecycle-ink);
+    white-space: normal;
+}
+.nodes-role:has(.node-lifecycle) {
+    padding-block: 0.1875rem;
+}
+.nodes-role .node-lifecycle time {
+    display: block;
+    font-weight: 500;
+}
 .nodes-table .ks-public-key,
 .nodes-table:not(.observers-table) .ks-data-row td:last-child,
 .observers-table .observer-uptime {

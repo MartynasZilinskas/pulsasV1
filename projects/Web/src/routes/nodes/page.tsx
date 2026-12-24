@@ -23,6 +23,7 @@ import { PacketSplitLayout } from "../packets/packet-split-layout";
 import "../packets/packet-traffic-workspace.css";
 import { ListFilter, RegionSelect, type RegionFilter } from "./list-filter";
 import { ListColumns, ListMessage } from "./list-parts";
+import { NodeLifecycle } from "./node-lifecycle";
 import { listNodes, nodeName, nodePrefix, nodeRole, type NodeSort } from "./node-list";
 import { NodeLocation, NodeOverview, Prefix } from "./node-overview";
 import { searchNodes } from "./node-search";
@@ -377,6 +378,7 @@ export default function NodesPage({
                                                 role={role}
                                                 observer={node.actsAsObserver}
                                             />
+                                            <NodeLifecycle node={node} list />
                                         </td>
                                         <td className="nodes-name" title={name}>
                                             {name}

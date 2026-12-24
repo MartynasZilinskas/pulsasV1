@@ -25,7 +25,7 @@ public class NodeRegistryReadManager(IDbContextFactory<TrackingDbContext> databa
                 node.LocationRegion == null ? null : node.LocationRegion.Code,
                 node.LatestAdvertPacket == null ? null : node.LatestAdvertPacket.PathPrefixWidth,
                 db.Observers.Any(observer => observer.PublicKey == node.PublicKey),
-                node.AdvertMetadataTimestamp != null
+                node.AdvertMetadataTimestamp
             );
 
     public async Task<ImmutableArray<RegistryNode>> ReadPageAsync(

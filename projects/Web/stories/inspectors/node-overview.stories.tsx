@@ -11,10 +11,14 @@ export const Repeater: StoryObj = {
     render: () => <InspectorExample initial="node" />,
     play: async ({ canvas, userEvent }) => {
         await expect(await canvas.findByRole("heading", { name: "North relay" })).toBeVisible();
+        await expect(canvas.getByText("Stale advert")).toBeVisible();
+        await expect(canvas.getByText(/node may still be online/)).toBeVisible();
         await userEvent.click(canvas.getByRole("link", { name: "Full details" }));
         await expect(canvas.getByText("Simulated: Full details")).toBeVisible();
         await userEvent.click(canvas.getByRole("button", { name: /^Riverside relay/ }));
         await expect(canvas.getByRole("heading", { name: "Riverside relay" })).toBeVisible();
+        await expect(canvas.getByText("Pending deletion")).toBeVisible();
+        await expect(canvas.getByText(/Scheduled deletion:/)).toHaveTextContent("2026");
         await expect(canvas.queryByRole("button", { name: /^Back/ })).not.toBeInTheDocument();
         await userEvent.click(canvas.getByRole("button", { name: "Hide" }));
         await userEvent.keyboard("{Enter}");
@@ -33,6 +37,7 @@ export const Observer: StoryObj = {
         ).toBeVisible();
         const heading = canvas.getByRole("heading", { name: "Observer info" });
         await expect(heading).toBeVisible();
+        await expect(canvas.queryByText(/Scheduled deletion:/)).not.toBeInTheDocument();
         const section = heading.closest("section")!;
         const right = section.getBoundingClientRect().right;
         for (const value of within(section).getAllByRole("definition")) {

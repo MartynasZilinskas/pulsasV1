@@ -6,6 +6,14 @@ fragment RegistryNode on MeshNode {
     role
     actsAsObserver
     hasAcceptedAdvert
+    lifecycle {
+        state
+        asOf
+        advertAt
+        staleAt
+        pendingAt
+        deleteAt
+    }
     sourceType
     regionCode
     location {

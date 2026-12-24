@@ -60,6 +60,7 @@ test(
             role: null,
             actsAsObserver: false,
             hasAcceptedAdvert: true,
+            lifecycle: null,
             sourceType: "ObservedAdvert",
             regionCode: null,
             location: null,
@@ -76,8 +77,17 @@ test(
             actsAsObserver: true,
             location: { latitude: 55.71, longitude: 21.14 },
         };
+        const staleAdvert = {
+            state: "STALE",
+            asOf: "2026-03-15T12:15:00Z",
+            advertAt: "2026-03-01T22:30:00Z",
+            staleAt: "2026-03-04T00:30:00Z",
+            pendingAt: "2026-03-31T22:30:00Z",
+            deleteAt: "2026-04-14T22:30:00Z",
+        };
         const sensor = {
             ...node,
+            lifecycle: staleAdvert,
             id: "22773009-2e47-4e15-95bb-f57d79725dff",
             name: "Relay 2",
             publicKey: "9876abcd".repeat(8),
@@ -119,6 +129,16 @@ test(
         await page.route("**/*", async (route) => {
             const url = new URL(route.request().url());
             if (url.origin !== origin) return route.abort();
+            if (url.pathname === "/packets" && route.request().isNavigationRequest()) {
+                const response = await route.fetch();
+                const html = await response.text();
+                const body = html.replace(
+                    /src="\/src\/main\.tsx(?:\?[^"]*)?"/,
+                    'src="/tests/app-agent.mjs"',
+                );
+                assert.notEqual(body, html);
+                return route.fulfill({ response, body });
+            }
             if (url.pathname === "/geography/areas.geojson")
                 return route.fulfill({
                     headers: { ETag: `"${revision}"` },
@@ -361,6 +381,7 @@ test(
             assert.match(query, /meshNodes/);
             assert.match(query, /actsAsObserver/);
             assert.match(query, /hasAcceptedAdvert/);
+            assert.match(query, /lifecycle\s*\{[^}]*deleteAt/);
             assert.doesNotMatch(query, /firmwareVersion|hardwareModel|clientVersion|packetStats/);
             assert.match(query, /advertPathPrefixWidth/);
             assert.match(query, /minimumAdvertPrefixBytes/);
@@ -390,8 +411,10 @@ test(
                 if (
                     message.type === "subscribe" &&
                     message.payload.query.includes("meshNodeChanged")
-                )
+                ) {
+                    assert.match(message.payload.query, /lifecycle\s*\{[^}]*deleteAt/);
                     operation.id = message.id;
+                }
                 if (message.type === "complete" && message.id === operation.id)
                     operation.completed = true;
                 if (
@@ -436,6 +459,11 @@ test(
         assert.equal(active.length, 1, "StrictMode must leave only one subscribed socket");
         assert.equal(pages, 1, "StrictMode must not start a throwaway HTTP load");
         const pagesBeforeNavigation = pages;
+        const [{ socket, id }] = active;
+        const sendNode = (meshNodeChanged) =>
+            socket.send(
+                JSON.stringify({ type: "next", id, payload: { data: { meshNodeChanged } } }),
+            );
 
         await page.getByRole("link", { name: "Nodes", exact: true }).click();
         await page.waitForURL(`${origin}/nodes`);
@@ -519,8 +547,23 @@ test(
         await prefix.getByRole("button").click();
         assert.match(await rows.first().innerText(), /Relay 10/);
         assert.match(await rows.last().innerText(), /Snapshot/);
-        await search.fill("relay");
+        const agentSearch = await page.evaluate(async () => {
+            const { agent } = await import("/tests/app-agent.mjs");
+            const controls = agent
+                .snapshot()
+                .filter((entry) => !entry.offPage && entry.component !== "more");
+            const result = await agent.act({
+                steps: [{ ref: "Search nodes", action: "setValue", args: ["relay"] }],
+            });
+            return { labels: controls.map((entry) => entry.label), result };
+        });
+        assert.ok(agentSearch.labels.every(Boolean));
+        assert.ok(agentSearch.labels.includes("Search nodes"));
+        assert.ok(agentSearch.result.ok, agentSearch.result.error?.message);
+        assert.equal(await search.inputValue(), "relay");
         const sensorRow = rows.filter({ hasText: "Relay 2" });
+        await sensorRow.getByText("Stale advert").waitFor();
+        assert.equal(await table.locator("[data-lifecycle]").count(), 1);
         await relayRow.press("ArrowDown");
         await sensorRow.and(page.locator(":focus")).waitFor();
         await page.keyboard.press("ArrowDown");
@@ -534,10 +577,25 @@ test(
         await page.waitForURL(`${origin}/nodes?node=${sensor.id}`);
         await sensorRow.and(page.locator(":focus[aria-current]")).waitFor();
         await main.getByRole("heading", { name: sensor.name }).waitFor();
-        await main
-            .getByRole("region", { name: "Node overview" })
-            .getByText("MeshCore Map", { exact: true })
-            .waitFor();
+        const overview = main.getByRole("region", { name: "Node overview" });
+        await overview.getByText("MeshCore Map", { exact: true }).waitFor();
+        const notice = overview.locator("[data-lifecycle]");
+        await notice.getByText("Stale advert").waitFor();
+        assert.match(await notice.innerText(), /node may still be online/);
+        sensor.lifecycle = {
+            ...staleAdvert,
+            state: "PENDING_DELETION",
+            asOf: staleAdvert.pendingAt,
+        };
+        sendNode(sensor);
+        await sensorRow.getByText(/Pending deletion/).waitFor();
+        await sensorRow.getByText("15 Apr 2026").waitFor();
+        await notice.getByText("Pending deletion").waitFor();
+        assert.match(await notice.innerText(), /Scheduled deletion: .*01:30:00/);
+        assert.equal(
+            await notice.locator("time").last().getAttribute("datetime"),
+            staleAdvert.deleteAt,
+        );
         await page.keyboard.press("ArrowRight");
         await main
             .getByRole("region", { name: "Node overview" })
@@ -553,8 +611,8 @@ test(
         assert.match(await rows.innerText(), /Relay 10/);
         assert.match(await rows.innerText(), /55\.71.*21\.14/);
         await role.click();
-        const overview = main.getByRole("region", { name: "Node overview" });
         await overview.waitFor();
+        assert.equal(await notice.count(), 0);
         await overview.getByText("Observed advert", { exact: true }).waitFor();
         await overview.locator(".node-identity").getByText("VNO", { exact: true }).waitFor();
         const identity = overview.locator(".node-identity > .node-identity-line");
@@ -722,11 +780,6 @@ test(
             loadStatus: "complete",
             loadGeneration: 1,
         });
-        const [{ socket, id }] = active;
-        const sendNode = (meshNodeChanged) =>
-            socket.send(
-                JSON.stringify({ type: "next", id, payload: { data: { meshNodeChanged } } }),
-            );
         const liveNode = {
             ...node,
             name: "🧑‍🚀 Live relay Šiauliai",
@@ -761,8 +814,16 @@ test(
         await page.getByRole("option", { name: /^All/i }).click();
         await main.getByText("Relay 10", { exact: true }).waitFor();
         assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
-        await relayRow.getByText("Relay 10", { exact: true }).click();
         const drawer = page.getByRole("dialog", { name: "Node overview" });
+        const deadline = sensorRow.getByText("15 Apr 2026");
+        const dateBox = await deadline.boundingBox();
+        assert.ok(dateBox.x >= 0 && dateBox.x + dateBox.width <= 320);
+        await deadline.tap();
+        await drawer.getByText("Pending deletion").waitFor();
+        assert.ok(await drawer.evaluate((el) => el.scrollWidth <= el.clientWidth));
+        await page.keyboard.press("Escape");
+        await drawer.waitFor({ state: "hidden" });
+        await relayRow.getByText("Relay 10", { exact: true }).click();
         await drawer.getByText("RAK4631").waitFor();
         await drawer.getByText("meshcore-dev/meshcore-ha:3.0.7").waitFor();
         await drawer.getByRole("button", { name: "Load more" }).waitFor();
@@ -822,6 +883,7 @@ test(
             extraNodes.push({
                 node: {
                     ...sensor,
+                    lifecycle: null,
                     id: `c76b4548-10b8-4dc5-8e24-${String(index).padStart(12, "0")}`,
                     name: `Station ${index}`,
                 },
@@ -1016,11 +1078,18 @@ test(
         await overview.getByRole("button", { name: /Relay 2.*12/ }).click();
         await page.waitForURL(`${origin}/nodes?node=${sensor.id}`);
         await overview.getByText("No activity recorded.").waitFor();
+        await notice.getByText("Pending deletion").waitFor();
+        await overview.getByRole("link", { name: "Full details" }).click();
+        await page.waitForURL(`${origin}/nodes/${sensor.id}`);
+        const full = main.getByRole("region", { name: "Node details" });
+        await full.getByText("Pending deletion").waitFor();
+        await full.getByText(/Scheduled deletion:/).waitFor();
+        await page.goBack();
+        await notice.getByText("Pending deletion").waitFor();
         await page.goBack();
         await overview.getByRole("link", { name: "Full details" }).click();
         await page.waitForURL(`${origin}/nodes/${relay.id}`);
         await page.reload();
-        const full = main.getByRole("region", { name: "Node details" });
         await full
             .getByRole("region", { name: "Telemetry" })
             .getByText("No telemetry recorded.")
@@ -1472,6 +1541,7 @@ test(
         // A reloaded border moved the advertised position, not the MQTT status.
         const beforeReload = pages;
         relay.regionCode = "KUN";
+        sensor.lifecycle = { ...sensor.lifecycle, asOf: "2026-04-14T22:29:00Z" };
         revision++;
         await page.clock.fastForward(61_000);
         await page.waitForFunction(async (id) => {
@@ -1486,6 +1556,14 @@ test(
         await all.tap();
         await chooseRegion("KUN");
         await relayRow.waitFor();
+        await sensorRow.getByText(/Pending deletion/).waitFor();
+        await sensorRow.getByText("15 Apr 2026").tap();
+        await drawer.getByText("Pending deletion").waitFor();
+        await page.clock.fastForward(61_000);
+        await drawer.getByText("Deletion due").waitFor();
+        await drawer.getByRole("button", { name: "Close node overview" }).tap();
+        await drawer.waitFor({ state: "hidden" });
+        await sensorRow.getByText(/Deletion due/).waitFor();
         assert.deepEqual(errors, []);
     },
 );

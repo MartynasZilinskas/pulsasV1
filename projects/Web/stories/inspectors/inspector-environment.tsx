@@ -123,13 +123,14 @@ function seedGroup(client: QueryClient) {
 }
 
 function seedNodes(client: QueryClient) {
-    for (const { id, actsAsObserver } of nodes.values()) {
-        const received = "2026-11-20T14:32:05Z";
+    for (const { id, actsAsObserver, lifecycle } of nodes.values()) {
+        const lastAdvertAt = lifecycle?.advertAt ?? "2026-11-20T14:32:03Z";
+        const received = new Date(Date.parse(lastAdvertAt) + 2000).toISOString();
         const activity: NodeActivityQuery = {
             meshNodeActivity: {
                 firstSeenAt: "2026-10-13T10:14:00Z",
                 lastReceivedAt: received,
-                lastAdvertAt: "2026-11-20T14:32:03Z",
+                lastAdvertAt,
                 heardIn: [{ regionCode: "KUN", lastReceivedAt: received }],
                 neighbors: [
                     {
@@ -160,7 +161,7 @@ function seedNodes(client: QueryClient) {
                 packetType: undefined,
                 regionCode: "KUN",
                 arrivedAt: received,
-                heardAt: "2026-11-20T14:32:04Z",
+                heardAt: new Date(Date.parse(lastAdvertAt) + 1000).toISOString(),
                 hops: 2,
                 snr: 8.5,
                 rssi: -87,

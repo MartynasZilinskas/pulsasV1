@@ -81,7 +81,7 @@ public class AdvertNodeManager(TrackingDbContext database, IClock clock) : IAdve
                     : row.Observer.PublicKey,
                 row.Packet!.ContentId,
                 row.Packet!.Content.PayloadFacts,
-                Packet = new AdvertPacket(row.Packet.Id, row.Packet.PathPrefixWidth),
+                row.Packet.Id,
             })
             .SingleOrDefaultAsync(cancellationToken);
         if (stored?.PayloadFacts is not { PublicKey: { } key, Advert: { } advert })
@@ -106,7 +106,7 @@ public class AdvertNodeManager(TrackingDbContext database, IClock clock) : IAdve
                 advert.Timestamp,
                 stored.ArrivedAt.ToDateTimeOffset()
             )
-            .Select(value => value with { Packet = stored.Packet });
+            .Select(value => value with { PacketId = stored.Id });
         var target = Convert.FromHexString(key);
         if (
             advert is not { RoleCode: (int)NodeRole.Sensor, Sensor: { } reading }
@@ -192,25 +192,14 @@ public class AdvertNodeManager(TrackingDbContext database, IClock clock) : IAdve
         var now = clock.GetCurrentInstant();
         var existing = await database
             .MeshNodes.Where(node => node.PublicKey == key)
-            .Select(node => new
-            {
-                node.Id,
-                HasAcceptedAdvert = node.AdvertMetadataTimestamp != null,
-            })
+            .Select(node => (Guid?)node.Id)
             .SingleOrDefaultAsync(cancellationToken);
         if (existing is not null)
         {
             return await metadata.Match(
                 none: () => Task.FromResult(Option<Guid>.None),
                 some: value =>
-                    UpdateMetadataAsync(
-                        existing.Id,
-                        existing.HasAcceptedAdvert,
-                        value,
-                        timestamp,
-                        now,
-                        cancellationToken
-                    )
+                    UpdateMetadataAsync(existing.Value, value, timestamp, now, cancellationToken)
             );
         }
 
@@ -241,7 +230,7 @@ public class AdvertNodeManager(TrackingDbContext database, IClock clock) : IAdve
                 node.Location = value.Location;
                 node.ModifiedAt = now;
                 node.AdvertMetadataTimestamp = timestamp;
-                node.LatestAdvertPacketId = value.Packet?.Id;
+                node.LatestAdvertPacketId = value.PacketId;
             }
         );
         database.MeshNodes.Add(node);
@@ -305,20 +294,15 @@ public class AdvertNodeManager(TrackingDbContext database, IClock clock) : IAdve
 
     private async Task<Option<Guid>> UpdateMetadataAsync(
         Guid id,
-        bool hadAcceptedAdvert,
         Metadata metadata,
         long timestamp,
         Instant now,
         CancellationToken cancellationToken
     )
     {
-        await using var transaction = database.Database.CurrentTransaction is null
-            ? await database.Database.BeginTransactionAsync(cancellationToken)
-            : null;
-        var identity = database.MeshNodes.Where(node => node.Id == id);
-        // Even identical metadata advances the watermark. The update holds the row lock
-        // until commit, so visible-change detection cannot race another advert.
-        var accepted = await identity
+        // Advancing the signed watermark changes the schedule even for an identical advert.
+        var accepted = await database
+            .MeshNodes.Where(node => node.Id == id)
             .Where(node =>
                 node.AdvertMetadataTimestamp == null || node.AdvertMetadataTimestamp < timestamp
             )
@@ -326,33 +310,7 @@ public class AdvertNodeManager(TrackingDbContext database, IClock clock) : IAdve
                 setters =>
                     setters
                         .SetProperty(node => node.ModifiedAt, now)
-                        .SetProperty(node => node.AdvertMetadataTimestamp, timestamp),
-                cancellationToken
-            );
-        var changed = Option<Guid>.None;
-        if (accepted != 0)
-        {
-            var location = metadata.Location;
-            var packetId = metadata.Packet?.Id;
-            var width = metadata.Packet?.Width;
-            // A new packet with the same width changes provenance, not the registry display.
-            var visibleChange =
-                !hadAcceptedAdvert
-                || await identity
-                    .Select(node =>
-                        (metadata.Name != null && node.Name != metadata.Name)
-                        || node.Role != metadata.Role
-                        || (metadata.UpdatesLocation && node.Location != location)
-                        || (
-                            node.LatestAdvertPacket == null
-                                ? (short?)null
-                                : node.LatestAdvertPacket.PathPrefixWidth
-                        ) != width
-                    )
-                    .SingleAsync(cancellationToken);
-            await identity.ExecuteUpdateAsync(
-                setters =>
-                    setters
+                        .SetProperty(node => node.AdvertMetadataTimestamp, timestamp)
                         .SetProperty(
                             node => node.SourceType,
                             node =>
@@ -360,7 +318,7 @@ public class AdvertNodeManager(TrackingDbContext database, IClock clock) : IAdve
                                     ? MeshNodeSourceType.ObservedAdvert
                                     : node.SourceType
                         )
-                        .SetProperty(node => node.LatestAdvertPacketId, packetId)
+                        .SetProperty(node => node.LatestAdvertPacketId, metadata.PacketId)
                         .SetProperty(node => node.Name, node => metadata.Name ?? node.Name)
                         .SetProperty(node => node.Role, metadata.Role)
                         .SetProperty(
@@ -370,22 +328,11 @@ public class AdvertNodeManager(TrackingDbContext database, IClock clock) : IAdve
                 cancellationToken
             );
 
-            if (visibleChange)
-            {
-                changed = Option.Some(id);
-            }
-        }
-        if (transaction is not null)
-        {
-            await transaction.CommitAsync(cancellationToken);
-        }
-        return changed;
+        return accepted == 0 ? default : Option.Some(id);
     }
-
-    private record AdvertPacket(Guid Id, short Width);
 
     private record Metadata(string? Name, NodeRole Role, bool UpdatesLocation, Point? Location)
     {
-        public AdvertPacket? Packet { get; init; }
+        public Guid? PacketId { get; init; }
     }
 }

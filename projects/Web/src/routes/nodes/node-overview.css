@@ -204,6 +204,27 @@
 .node-identity-line {
     min-block-size: 1.625rem;
 }
+.node-lifecycle {
+    --lifecycle-ink: var(--ks-error);
+}
+.node-lifecycle[data-lifecycle="STALE"] {
+    --lifecycle-ink: var(--ks-warning);
+}
+.node-identity .node-lifecycle {
+    margin-block: 0.5rem;
+    padding-inline-start: 0.5rem;
+    border-inline-start: 2px solid var(--lifecycle-ink);
+}
+.node-lifecycle strong {
+    display: flex;
+    align-items: center;
+    gap: 0.25rem;
+    color: var(--lifecycle-ink);
+}
+.node-identity .node-lifecycle time {
+    color: inherit;
+    font-weight: 600;
+}
 .node-identity .node-facts :is(dd, dt) {
     min-block-size: 1.25rem;
 }

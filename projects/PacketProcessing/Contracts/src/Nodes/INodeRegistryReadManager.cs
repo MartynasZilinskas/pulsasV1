@@ -15,8 +15,11 @@ public interface INodeRegistryReadManager
         string? RegionCode,
         short? AdvertPathPrefixWidth,
         bool ActsAsObserver,
-        bool HasAcceptedAdvert
-    );
+        long? AdvertMetadataTimestamp
+    )
+    {
+        public bool HasAcceptedAdvert => AdvertMetadataTimestamp.HasValue;
+    }
 
     record NodeLocation(double Latitude, double Longitude);
 

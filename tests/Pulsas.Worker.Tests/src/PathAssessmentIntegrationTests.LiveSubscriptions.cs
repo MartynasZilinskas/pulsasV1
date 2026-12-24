@@ -252,7 +252,7 @@ public partial class PathAssessmentIntegrationTests
             socket,
             "nodes",
             """
-            subscription { meshNodeChanged { id name publicKey role sourceType hasAcceptedAdvert actsAsObserver advertPathPrefixWidth regionCode lastReceivedAt location { latitude longitude } } }
+            subscription { meshNodeChanged { id name publicKey role sourceType hasAcceptedAdvert actsAsObserver advertPathPrefixWidth regionCode lastReceivedAt location { latitude longitude } lifecycle { advertAt state } } }
             """,
             null,
             token
@@ -282,6 +282,7 @@ public partial class PathAssessmentIntegrationTests
         Assert.Equal("observed_advert", promoted.GetProperty("sourceType").GetString());
         Assert.True(promoted.GetProperty("hasAcceptedAdvert").GetBoolean());
         Assert.True(promoted.GetProperty("actsAsObserver").GetBoolean());
+        Assert.Equal(JsonValueKind.Null, promoted.GetProperty("lifecycle").ValueKind);
         Assert.Equal(at, promoted.GetProperty("lastReceivedAt").GetDateTimeOffset());
         await AdvertiseAsync(advertiser, at, "first", 54000000, 25000000);
         var added = await ReadNodeAsync();
@@ -291,6 +292,12 @@ public partial class PathAssessmentIntegrationTests
         Assert.Equal(25, added.GetProperty("location").GetProperty("longitude").GetDouble());
         var id = added.GetProperty("id").GetGuid();
         await AdvertiseAsync(advertiser, at.AddSeconds(2), "first", 54000000, 25000000);
+        var refreshed = await ReadNodeAsync();
+        Assert.Equal(id, refreshed.GetProperty("id").GetGuid());
+        Assert.Equal(
+            at.AddSeconds(2),
+            refreshed.GetProperty("lifecycle").GetProperty("advertAt").GetDateTimeOffset()
+        );
         await AdvertiseAsync(advertiser, at.AddSeconds(1), "stale", null, null, 2);
         await AdvertiseAsync(advertiser, at.AddSeconds(2), "first", 54000000, 25000000, 2);
         await AdvertiseAsync(advertiser, at.AddSeconds(3), "first", 54000000, 25000000, 3);
@@ -543,7 +550,8 @@ public partial class PathAssessmentIntegrationTests
 
     private static WebApplication BuildLiveGateway(
         TestDatabase database,
-        StalledSocketSend? stalledSend = null
+        StalledSocketSend? stalledSend = null,
+        IClock? clock = null
     ) =>
         GatewayApplication.Build(
             new WebApplicationOptions { EnvironmentName = "Development" },
@@ -559,6 +567,10 @@ public partial class PathAssessmentIntegrationTests
                         ["Paths:MinimumHopPrefixBytes"] = database.Policy.MinimumBytes.ToString(),
                     }
                 );
+                if (clock is not null)
+                {
+                    builder.Services.AddSingleton(clock);
+                }
                 builder.Services.AddSingleton<ObservedLiveSource>();
                 builder.Services.AddSingleton<ILiveSubscriptionSource>(services =>
                     services.GetRequiredService<ObservedLiveSource>()
