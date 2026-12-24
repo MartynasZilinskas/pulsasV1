@@ -1,6 +1,7 @@
 using Microsoft.EntityFrameworkCore;
 using Pulsas.PacketProcessing.Contracts.Paths;
 using Pulsas.Persistence;
+using Pulsas.Persistence.Analytics;
 using Pulsas.Persistence.Paths;
 using static Pulsas.PacketProcessing.Contracts.Paths.IReceptionReadManager;
 
@@ -70,6 +71,10 @@ public static class ResolvedHopProjection
                 .ResolvedHops.Where(h => ids.Contains(h.ReceptionId))
                 .ExecuteDeleteAsync(cancellationToken);
             db.ResolvedHops.AddRange(projected.Where(h => retained.Contains(h.NodeId)));
+            await TrafficCoverage.InvalidateAsync(
+                db.MeshPacketReceptions.Where(r => ids.Contains(r.Id)),
+                cancellationToken
+            );
             await db.SaveChangesAsync(cancellationToken);
             await transaction.CommitAsync(cancellationToken);
             db.ChangeTracker.Clear();

@@ -103,11 +103,14 @@ export default {
 export const Participation: StoryObj = {
     play: async ({ canvas, userEvent }) => {
         const day = await canvas.findByRole("radio", { name: "24h", checked: true });
+        await expect(canvas.getByText(/History coverage is unknown/)).toBeVisible();
         await expect(canvas.getAllByText("Unavailable")).toHaveLength(2);
         await expect(canvas.queryByRole("link")).not.toBeInTheDocument();
         day.focus();
         await userEvent.keyboard("{ArrowRight}");
         await expect(canvas.getByRole("radio", { name: "7d" })).toBeChecked();
+        await expect(canvas.getByText(/Retained observations.*may have gaps/)).toBeVisible();
+        await expect(canvas.getAllByText("Attribution coverage")).toHaveLength(3);
         await expect(canvas.getAllByText("20%")).toHaveLength(3);
         await expect(canvas.getAllByText(/75% · 45 of 60/)).toHaveLength(3);
         const entries = agent

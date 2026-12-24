@@ -107,6 +107,48 @@ namespace Pulsas.Persistence.Migrations
             NpgsqlModelBuilderExtensions.HasPostgresExtension(modelBuilder, "postgis");
             NpgsqlModelBuilderExtensions.UseIdentityByDefaultColumns(modelBuilder);
 
+            modelBuilder.Entity("Pulsas.Persistence.Analytics.ObserverTrafficHour", b =>
+            {
+                b.Property<Instant>("Start").HasColumnType("timestamp with time zone");
+
+                b.Property<Guid>("ObserverId").HasColumnType("uuid");
+
+                b.Property<string>("Totals").IsRequired().HasColumnType("jsonb");
+
+                b.HasKey("Start", "ObserverId");
+
+                b.HasIndex("ObserverId");
+
+                b.ToTable("observer_traffic_hours", (string)null);
+            });
+
+            modelBuilder.Entity("Pulsas.Persistence.Analytics.RelayTrafficHour", b =>
+            {
+                b.Property<Instant>("Start").HasColumnType("timestamp with time zone");
+
+                b.Property<Guid>("NodeId").HasColumnType("uuid");
+
+                b.Property<long>("HopPositions").HasColumnType("bigint");
+
+                b.Property<long>("NetworkNonAdvertPayloads").HasColumnType("bigint");
+
+                b.Property<long>("NonAdvertPayloads").HasColumnType("bigint");
+
+                b.Property<long>("Observers").HasColumnType("bigint");
+
+                b.Property<long>("Payloads").HasColumnType("bigint");
+
+                b.Property<long>("Receptions").HasColumnType("bigint");
+
+                b.Property<long>("WirePackets").HasColumnType("bigint");
+
+                b.HasKey("Start", "NodeId");
+
+                b.HasIndex("NodeId");
+
+                b.ToTable("relay_traffic_hours", (string)null);
+            });
+
             modelBuilder.Entity("Pulsas.Persistence.Analytics.StoredDailyReceptionTypeCount", b =>
             {
                 b.Property<Guid>("Id").HasColumnType("uuid");
@@ -187,6 +229,21 @@ namespace Pulsas.Persistence.Migrations
                         "\"PacketType\" BETWEEN 0 AND 15"
                     );
                 });
+            });
+
+            modelBuilder.Entity("Pulsas.Persistence.Analytics.TrafficHour", b =>
+            {
+                b.Property<Instant>("Start").HasColumnType("timestamp with time zone");
+
+                b.Property<Instant>("CompletedAt").HasColumnType("timestamp with time zone");
+
+                b.Property<int>("MinimumHopPrefixBytes").HasColumnType("integer");
+
+                b.Property<string>("Totals").IsRequired().HasColumnType("jsonb");
+
+                b.HasKey("Start");
+
+                b.ToTable("traffic_hours", (string)null);
             });
 
             modelBuilder.Entity("Pulsas.Persistence.Brokers.StoredBroker", b =>
@@ -811,6 +868,8 @@ namespace Pulsas.Persistence.Migrations
             {
                 b.Property<Guid>("Id").HasColumnType("uuid");
 
+                b.Property<bool>("AdvertRejectionProcessed").HasColumnType("boolean");
+
                 b.Property<Instant>("ArrivedAt").HasColumnType("timestamp with time zone");
 
                 b.Property<PacketAssociation>("Association").HasColumnType("packet_association");
@@ -830,6 +889,8 @@ namespace Pulsas.Persistence.Migrations
                 b.Property<byte[]>("ReceptionIdentity").HasColumnType("bytea");
 
                 b.Property<string>("RegionCode").IsRequired().HasColumnType("text");
+
+                b.Property<bool>("TrafficCompacted").HasColumnType("boolean");
 
                 b.ComplexProperty(
                     typeof(Dictionary<string, object>),
@@ -877,6 +938,8 @@ namespace Pulsas.Persistence.Migrations
                 b.HasIndex("RegionCode");
 
                 b.HasIndex("ArrivedAt", "Id");
+
+                b.HasIndex("TrafficCompacted", "ArrivedAt");
 
                 b.HasIndex("ObserverId", "ArrivedAt", "Id");
 
@@ -993,6 +1056,36 @@ namespace Pulsas.Persistence.Migrations
                 );
 
                 b.ToTable("device_measurements", (string)null);
+            });
+
+            modelBuilder.Entity("Pulsas.Persistence.Analytics.ObserverTrafficHour", b =>
+            {
+                b.HasOne("Pulsas.Persistence.Observers.StoredObserver", null)
+                    .WithMany()
+                    .HasForeignKey("ObserverId")
+                    .OnDelete(DeleteBehavior.Cascade)
+                    .IsRequired();
+
+                b.HasOne("Pulsas.Persistence.Analytics.TrafficHour", null)
+                    .WithMany()
+                    .HasForeignKey("Start")
+                    .OnDelete(DeleteBehavior.Cascade)
+                    .IsRequired();
+            });
+
+            modelBuilder.Entity("Pulsas.Persistence.Analytics.RelayTrafficHour", b =>
+            {
+                b.HasOne("Pulsas.Persistence.Nodes.MeshNode", null)
+                    .WithMany()
+                    .HasForeignKey("NodeId")
+                    .OnDelete(DeleteBehavior.Cascade)
+                    .IsRequired();
+
+                b.HasOne("Pulsas.Persistence.Analytics.TrafficHour", null)
+                    .WithMany()
+                    .HasForeignKey("Start")
+                    .OnDelete(DeleteBehavior.Cascade)
+                    .IsRequired();
             });
 
             modelBuilder.Entity("Pulsas.Persistence.Analytics.StoredDailyReceptionTypeCount", b =>

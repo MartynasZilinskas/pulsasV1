@@ -19,6 +19,8 @@ public class MeshPacketReception
     public StoredRegion Region { get; set; } = null!;
     public Instant? HeardAt { get; set; }
     public Instant ArrivedAt { get; set; }
+    public bool AdvertRejectionProcessed { get; set; }
+    public bool TrafficCompacted { get; set; }
     public ReceptionSignal Signal { get; set; } = new();
     public ReceptionReportTimestamp ReportTimestamp { get; set; } = new();
     public byte[]? ReceptionIdentity { get; set; }

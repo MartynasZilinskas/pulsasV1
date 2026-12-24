@@ -163,6 +163,7 @@ export const FloodHopQuality: StoryObj = {
     ),
     play: async ({ canvas, userEvent }) => {
         await canvas.findByText("No flood hops observed for this selection.");
+        await expect(canvas.getByText(/History coverage is unknown/)).toBeVisible();
         const possible = within(
             canvas.getByRole("region", { name: "Possible catalogue collisions" }),
         );
@@ -176,6 +177,7 @@ export const FloodHopQuality: StoryObj = {
         });
         await expect(change.ok, change.error?.message).toBe(true);
         const table = within(await canvas.findByRole("table", { name: "Hops by prefix width" }));
+        await expect(canvas.getByText(/Retained observations.*may have gaps/)).toBeVisible();
         await expect(table.getByRole("row", { name: /Policy excluded/ })).toHaveTextContent("13");
         await expect(canvas.getByText("Ambiguous hops: 8")).toBeVisible();
         await userEvent.click(canvas.getByRole("combobox", { name: /Observer/ }));

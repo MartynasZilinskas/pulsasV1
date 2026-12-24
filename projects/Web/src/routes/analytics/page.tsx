@@ -115,6 +115,10 @@ function PathQuality({ active }: { active: boolean }) {
                 />
             ) : (
                 <>
+                    <p>
+                        History coverage is unknown. Retained observations for this period may have
+                        gaps.
+                    </p>
                     <OutcomeTable
                         widths={query.data.widths}
                         minimum={query.data.minimumHopPrefixBytes}

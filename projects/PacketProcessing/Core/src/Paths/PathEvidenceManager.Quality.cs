@@ -2,7 +2,9 @@ using System.Data;
 using Microsoft.EntityFrameworkCore;
 using Pulsas.MeshCore.Packets;
 using Pulsas.PacketProcessing.Contracts.Paths;
+using Pulsas.Persistence;
 using Pulsas.Persistence.Paths;
+using Pulsas.Persistence.Receptions;
 using static Pulsas.PacketProcessing.Contracts.Paths.IMeshTrafficReadManager;
 using static Pulsas.PacketProcessing.Contracts.Paths.IPathEvidenceManager;
 
@@ -20,16 +22,9 @@ public partial class PathEvidenceManager
             IsolationLevel.RepeatableRead,
             cancellationToken
         );
-        var floods = ReceptionPredicates
-            .Apply(db.MeshPacketReceptions, [], [], [], window.From, window.To)
-            .Where(r =>
-                r.Packet != null
-                && r.Packet.Type != PacketType.Trace
-                && (
-                    r.Packet.RouteType == RouteType.Flood
-                    || r.Packet.RouteType == RouteType.TransportFlood
-                )
-            );
+        var floods = ReceptionPredicates.FloodHistory(
+            ReceptionPredicates.Apply(db.MeshPacketReceptions, [], [], [], window.From, window.To)
+        );
         var options = await floods
             .Select(r => new { r.RegionCode, r.ObserverId })
             .Distinct()
@@ -43,6 +38,65 @@ public partial class PathEvidenceManager
             null
         );
         var minimum = policy.MinimumBytes;
+        var catalogue = await CatalogueAsync(db, cancellationToken);
+        var collisions = catalogue
+            .Where(g => g.Count() > 1)
+            .ToDictionary(g => g.Key, _ => new Ambiguity());
+        var widths = new SortedDictionary<int, Counts>();
+        await CountQualityAsync(
+            db,
+            selected,
+            minimum,
+            (_, width) =>
+            {
+                if (!widths.TryGetValue(width, out var counts))
+                {
+                    widths[width] = counts = new();
+                }
+                return counts;
+            },
+            hop =>
+            {
+                var prefix = hop.Prefix.ToLowerInvariant();
+                if (!collisions.TryGetValue(prefix, out var affected))
+                {
+                    collisions[prefix] = affected = new();
+                }
+                affected.Count++;
+                affected.Candidates.UnionWith(hop.Candidates.Select(c => c.NodeId));
+            },
+            cancellationToken
+        );
+        await snapshot.CommitAsync(cancellationToken);
+        return new(
+            [.. widths.Select(p => p.Value.Build(p.Key))],
+            [.. options.Select(r => r.RegionCode).Distinct().Order(StringComparer.Ordinal)],
+            [.. options.Select(r => r.ObserverId).Distinct().Order()],
+            [
+                .. collisions
+                    .OrderBy(p => p.Key.Length)
+                    .ThenBy(p => p.Key, StringComparer.Ordinal)
+                    .Select(p => new Collision(
+                        p.Key.Length / 2,
+                        p.Key,
+                        p.Value.Count,
+                        [.. p.Value.Candidates.Order()],
+                        [.. catalogue[p.Key].Order()]
+                    )),
+            ],
+            minimum
+        );
+    }
+
+    internal static async Task CountQualityAsync(
+        TrackingDbContext db,
+        IQueryable<MeshPacketReception> selected,
+        int minimum,
+        Func<Guid, int, Counts> group,
+        Action<IReceptionReadManager.HopSummary>? ambiguous,
+        CancellationToken cancellationToken
+    )
+    {
         var rows =
             from r in selected
             join p in db.MeshPackets on r.PacketId equals p.Id
@@ -54,6 +108,7 @@ public partial class PathEvidenceManager
             where (header & 63) > 0
             select new
             {
+                r.ObserverId,
                 Width = (int)p.PathPrefixWidth,
                 Count = header & 63,
                 Rejected = p.Content.AdvertRejection != null,
@@ -68,17 +123,9 @@ public partial class PathEvidenceManager
                     ? AssessmentSnapshotText.FromJsonb(a.Result)
                     : null,
             };
-        var catalogue = await CatalogueAsync(db, cancellationToken);
-        var collisions = catalogue
-            .Where(g => g.Count() > 1)
-            .ToDictionary(g => g.Key, _ => new Ambiguity());
-        var widths = new SortedDictionary<int, Counts>();
         await foreach (var row in rows.AsAsyncEnumerable().WithCancellation(cancellationToken))
         {
-            if (!widths.TryGetValue(row.Width, out var counts))
-            {
-                widths[row.Width] = counts = new();
-            }
+            var counts = group(row.ObserverId, row.Width);
 
             if (row.Rejected)
             {
@@ -117,35 +164,10 @@ public partial class PathEvidenceManager
                     {
                         continue;
                     }
-                    var prefix = hop.Prefix.ToLowerInvariant();
-                    if (!collisions.TryGetValue(prefix, out var affected))
-                    {
-                        collisions[prefix] = affected = new();
-                    }
-                    affected.Count++;
-                    affected.Candidates.UnionWith(hop.Candidates.Select(c => c.NodeId));
+                    ambiguous?.Invoke(hop);
                 }
             }
         }
-        await snapshot.CommitAsync(cancellationToken);
-        return new(
-            [.. widths.Select(p => p.Value.Build(p.Key))],
-            [.. options.Select(r => r.RegionCode).Distinct().Order(StringComparer.Ordinal)],
-            [.. options.Select(r => r.ObserverId).Distinct().Order()],
-            [
-                .. collisions
-                    .OrderBy(p => p.Key.Length)
-                    .ThenBy(p => p.Key, StringComparer.Ordinal)
-                    .Select(p => new Collision(
-                        p.Key.Length / 2,
-                        p.Key,
-                        p.Value.Count,
-                        [.. p.Value.Candidates.Order()],
-                        [.. catalogue[p.Key].Order()]
-                    )),
-            ],
-            minimum
-        );
     }
 
     private class Ambiguity
@@ -154,7 +176,7 @@ public partial class PathEvidenceManager
         public HashSet<Guid> Candidates { get; } = [];
     }
 
-    private class Counts
+    internal class Counts
     {
         private readonly Dictionary<PathHopOutcome, long> outcomes =
             Enum.GetValues<PathHopOutcome>().ToDictionary(o => o, _ => 0L);
@@ -164,6 +186,18 @@ public partial class PathEvidenceManager
         public long Rejected { get; set; }
 
         public void Record(PathHopOutcome outcome) => outcomes[outcome]++;
+
+        public void Merge(Counts other)
+        {
+            foreach (var (outcome, count) in other.outcomes)
+            {
+                outcomes[outcome] += count;
+            }
+            Pending += other.Pending;
+            Excluded += other.Excluded;
+            Unsupported += other.Unsupported;
+            Rejected += other.Rejected;
+        }
 
         public WidthQuality Build(int width) =>
             new(

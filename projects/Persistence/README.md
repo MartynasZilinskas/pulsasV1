@@ -43,6 +43,34 @@ stored value, while explicit `(0,0)` clears it; `(0,0)` is otherwise a valid
 geographic coordinate. GroupText sender names and `SentAt` are unverified claims,
 not authenticated nodes or radio-hearing timestamps.
 
+## Hourly traffic history
+
+Migrate `HourlyTraffic` before starting the updated Worker. Configure `Retention:Detail`
+(default `30.00:00:00`) and `Retention:Total` (default `730.00:00:00`) on the
+Worker or AppHost. Use invariant positive `[days.]hh:mm:ss` durations. Total age
+includes the detail period, not two more years after it. The Worker checks for
+unfinished UTC hours at startup and on the hour. A whole hour expires once its
+end is at or before the total-age cutoff. This job does not delete receptions.
+
+`traffic_hours` contains network counts, signal ranges and path quality by
+width, with no identity, region, scope, prefix or packet keys. Identifiable
+observer and relay results live separately and cascade on identity removal.
+Relay shares use distinct credited non-advert flood payloads divided by all
+distinct non-advert flood payloads in the hour, including unattributed traffic.
+Do not sum distinct counts or average shares across hours. Current views use
+retained evidence for exact selected-window counts. Missing hours do not prove
+silence; even completed hours cannot establish coverage outside Pulsas.
+
+Only `TrafficCoverage.Complete` checks both the saved hour and the absence of
+uncompacted arrivals. A late reception starts unmarked. Linked receptions need
+a projected assessment or a per-reception terminal advert rejection. Historical
+missing assessments and legacy rejections without terminal evidence keep their
+hours ineligible for cleanup. Investigate pending work rather than setting flags
+by hand. Correct retained reports and call `TrafficCoverage.InvalidateAsync` in
+one transaction; the next run replaces the hour from detail. Hop rebuilds also
+invalidate their affected receptions. Failed replacements roll back together
+with the markers. Hourly summaries are not a substitute for source evidence.
+
 ## Advert age and expiry dates
 
 `meshNodes`, `meshNodeById` and `meshNodeChanged` expose `lifecycle` from the

@@ -8,6 +8,18 @@ namespace Pulsas.PacketProcessing.Core.Paths;
 
 internal static class ReceptionPredicates
 {
+    internal static IQueryable<MeshPacketReception> FloodHistory(
+        IQueryable<MeshPacketReception> rows
+    ) =>
+        rows.Where(r =>
+            r.Packet != null
+            && r.Packet.Type != PacketType.Trace
+            && (
+                r.Packet.RouteType == RouteType.Flood
+                || r.Packet.RouteType == RouteType.TransportFlood
+            )
+        );
+
     internal record DirectHearing
     {
         public required Guid AdvertiserNodeId { get; init; }

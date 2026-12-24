@@ -468,6 +468,7 @@ public class ReportQueueProcessor(
         payloads.Interpret(content, cancellationToken);
         if (content.AdvertRejection is { } reason)
         {
+            reception.AdvertRejectionProcessed = true;
             return new WorkIssue(new WorkIssue.CompletedAdvertRejection(work.ReceptionId, reason));
         }
         if (wasPending)

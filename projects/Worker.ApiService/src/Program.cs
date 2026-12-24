@@ -2,10 +2,12 @@ using Microsoft.AspNetCore.Diagnostics.HealthChecks;
 using Microsoft.EntityFrameworkCore;
 using NodaTime;
 using Pulsas.Configuration;
+using Pulsas.PacketProcessing.Contracts.Analytics;
 using Pulsas.PacketProcessing.Contracts.Chat;
 using Pulsas.PacketProcessing.Contracts.Ingestion;
 using Pulsas.PacketProcessing.Contracts.Nodes;
 using Pulsas.PacketProcessing.Contracts.Paths;
+using Pulsas.PacketProcessing.Core.Analytics;
 using Pulsas.PacketProcessing.Core.Chat;
 using Pulsas.PacketProcessing.Core.Ingestion;
 using Pulsas.PacketProcessing.Core.Interpretation;
@@ -41,6 +43,13 @@ if (deliveryEnabled)
         TrackingDatabase.Configure(options, connectionString)
     );
     builder.Services.AddSingleton<IClock>(SystemClock.Instance);
+    builder.Services.AddSingleton(
+        new HistoryRetention(
+            builder.Configuration[HistoryRetention.DetailKey],
+            builder.Configuration[HistoryRetention.TotalKey]
+        )
+    );
+    builder.Services.AddSingleton<ITrafficCompactionManager, TrafficCompactionManager>();
     builder.Services.AddScoped<IAdvertNodeManager, AdvertNodeManager>();
     builder.Services.AddSingleton(
         HopPrefixPolicy.Read(builder.Configuration[HopPrefixPolicy.ConfigurationKey])
@@ -102,6 +111,7 @@ if (deliveryEnabled)
         .ValidateOnStart();
     builder.Services.AddHostedService<ChannelCatalogueInitializer>();
     builder.Services.AddHostedService<ReportQueueConsumer>();
+    builder.Services.AddHostedService<HourlyCompaction>();
     builder
         .Services.AddOptions<DummyMqttOptions>()
         .BindConfiguration("DummyMqtt")

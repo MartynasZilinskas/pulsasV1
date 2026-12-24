@@ -28,6 +28,13 @@ var worker = builder
 var gateway = builder
     .AddDotnetProject("gateway", "../Gateway.ApiService/Pulsas.Gateway.ApiService.csproj")
     .WithHttpHealthCheck("/health");
+foreach (var field in new[] { "Detail", "Total" })
+{
+    if (builder.Configuration[$"Retention:{field}"] is { } duration)
+    {
+        worker.WithEnvironment($"Retention__{field}", duration);
+    }
+}
 if (builder.Configuration["Paths:MinimumHopPrefixBytes"] is { } minimum)
 {
     worker.WithEnvironment("Paths__MinimumHopPrefixBytes", minimum);

@@ -120,6 +120,7 @@ function TrafficSummary({ traffic, range }: { traffic: Traffic; range: Window })
                 )}
                 {" · "}Observers: {packetCount(Number(network.observerCount))}
             </p>
+            <p>History coverage is unknown. Retained observations for this period may have gaps.</p>
             <table aria-label="Forwarded traffic">
                 <thead>
                     <tr>
@@ -193,9 +194,9 @@ function TrafficSummary({ traffic, range }: { traffic: Traffic; range: Window })
             </p>
             <h4>Share of flood traffic</h4>
             <p>
-                Of all distinct non-advert flood payloads observed in each row, share counts those
-                credited to this repeater and coverage counts those credited to any repeater. Both
-                include unattributed payloads in the denominator.
+                Both percentages use each row’s distinct non-advert flood payloads over the whole
+                period, including unattributed payloads. Share counts those credited to this
+                repeater. Attribution coverage counts those credited to any repeater.
             </p>
             <p>
                 These counts show observed participation, not transmissions, airtime or delivery.
@@ -281,7 +282,7 @@ function ShareRow({
                 </dd>
             </div>
             <div>
-                <dt>Coverage</dt>
+                <dt>Attribution coverage</dt>
                 <dd>
                     {total
                         ? `${percent.format(covered / total)} · ${packetCount(covered)} of ${packetCount(total)}`

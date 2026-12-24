@@ -40,6 +40,9 @@ public class TrackingDbContext(DbContextOptions<TrackingDbContext> options) : Db
         Set<StoredCandidateNeighbourSupport>();
     public DbSet<StoredObserver> Observers => Set<StoredObserver>();
     public DbSet<DeviceMeasurement> DeviceMeasurements => Set<DeviceMeasurement>();
+    public DbSet<TrafficHour> TrafficHours => Set<TrafficHour>();
+    public DbSet<ObserverTrafficHour> ObserverTrafficHours => Set<ObserverTrafficHour>();
+    public DbSet<RelayTrafficHour> RelayTrafficHours => Set<RelayTrafficHour>();
     public DbSet<StoredBroker> Brokers => Set<StoredBroker>();
     public DbSet<StoredRegion> Regions => Set<StoredRegion>();
     public DbSet<StoredReceptionTypeCount> ReceptionTypeCounts => Set<StoredReceptionTypeCount>();
@@ -375,6 +378,39 @@ public class TrackingDbContext(DbContextOptions<TrackingDbContext> options) : Db
             x.Id,
         });
         reception.HasIndex(x => new { x.ArrivedAt, x.Id });
+        reception.HasIndex(x => new { x.TrafficCompacted, x.ArrivedAt });
+
+        var hour = model.Entity<TrafficHour>();
+        hour.ToTable("traffic_hours");
+        hour.HasKey(x => x.Start);
+        hour.Property(x => x.Totals).HasColumnType("jsonb");
+        var observerHour = model.Entity<ObserverTrafficHour>();
+        observerHour.ToTable("observer_traffic_hours");
+        observerHour.HasKey(x => new { x.Start, x.ObserverId });
+        observerHour.Property(x => x.Totals).HasColumnType("jsonb");
+        observerHour
+            .HasOne<TrafficHour>()
+            .WithMany()
+            .HasForeignKey(x => x.Start)
+            .OnDelete(DeleteBehavior.Cascade);
+        observerHour
+            .HasOne<StoredObserver>()
+            .WithMany()
+            .HasForeignKey(x => x.ObserverId)
+            .OnDelete(DeleteBehavior.Cascade);
+        var relayHour = model.Entity<RelayTrafficHour>();
+        relayHour.ToTable("relay_traffic_hours");
+        relayHour.HasKey(x => new { x.Start, x.NodeId });
+        relayHour
+            .HasOne<TrafficHour>()
+            .WithMany()
+            .HasForeignKey(x => x.Start)
+            .OnDelete(DeleteBehavior.Cascade);
+        relayHour
+            .HasOne<MeshNode>()
+            .WithMany()
+            .HasForeignKey(x => x.NodeId)
+            .OnDelete(DeleteBehavior.Cascade);
 
         var node = model.Entity<MeshNode>();
         node.ToTable("node_information", table =>
