@@ -38,6 +38,11 @@ browser, Vite, Gateway and database together; this requires locked Web dependenc
 Chromium, and a free loopback port 5182. The tests own their listeners. The
 intercepted browser checks do not qualify that integration.
 
+For hop policy, set `PULSAS_PATH_WEB_SMOKE=1` with the disposable database port
+and filter to `FullyQualifiedName~Flood_path_widths`. This checks the recorded
+one-byte path in Web via Gateway with Chromium and system Firefox (Playwright
+BiDi). It uses the same loopback port 5182; run the two smoke tests separately.
+
 ## Broker and executable
 
 Set `PULSAS_WORKER_MQTT_ENDPOINT` to the approved disposable WebSocket broker

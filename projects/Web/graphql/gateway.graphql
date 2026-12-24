@@ -163,6 +163,8 @@ type Query {
   initialMapCenter: MapCenter
   "Community minimum advert prefix length in bytes, or null when unset."
   minimumAdvertPrefixBytes: Int
+  "Minimum prefix length for hop identity matching, in bytes. Independent of advert validation."
+  minimumHopPrefixBytes: Int!
 }
 
 type Subscription {
@@ -1174,6 +1176,7 @@ enum PathAssessmentStatus {
   UNSUPPORTED_TRACE_ASSESSMENT
   UNSUPPORTED_WIDTH
   UNSUPPORTED_DIRECT_ASSESSMENT
+  POLICY_EXCLUDED
 }
 
 enum PathCandidateConfidence {
@@ -1192,6 +1195,7 @@ enum PathHopOutcome {
   RESOLVED
   UNRESOLVED
   AMBIGUOUS
+  POLICY_EXCLUDED
 }
 
 enum RouteType {

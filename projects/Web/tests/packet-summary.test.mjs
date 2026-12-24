@@ -468,6 +468,7 @@ test("groups and individual receptions carry the same packet summary destination
             document: PacketReceptionOverviewDocument,
             variableValues: { id: "rx" },
             rootValue: {
+                minimumHopPrefixBytes: 2,
                 meshPacketReceptionById: {
                     ...reception("rx", {
                         ...packet(payload),
@@ -565,6 +566,7 @@ test("reception detail keeps the reporting observer separate from its advertised
             document: PacketReceptionOverviewDocument,
             variableValues: { id: "rx" },
             rootValue: {
+                minimumHopPrefixBytes: 2,
                 meshPacketReceptionById: {
                     ...reception("rx", { __typename: "MeshPacketDecodeError", message: "Failed" }),
                     __typename: "MeshPacketReception",

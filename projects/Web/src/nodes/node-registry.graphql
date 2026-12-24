@@ -16,6 +16,7 @@ fragment RegistryNode on MeshNode {
 
 query NodeRegistry($after: Cursor) {
     minimumAdvertPrefixBytes
+    minimumHopPrefixBytes
     meshNodes(first: 100, after: $after) {
         edges {
             node {

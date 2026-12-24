@@ -132,7 +132,7 @@ public class ReceptionGraphQLTests
         var executor = await GetExecutorAsync(app, CancellationToken.None);
         using var result = await ExecuteAsync(
             executor,
-            "{ minimumAdvertPrefixBytes }",
+            "{ minimumAdvertPrefixBytes minimumHopPrefixBytes }",
             null,
             CancellationToken.None
         );
@@ -147,6 +147,23 @@ public class ReceptionGraphQLTests
                 .GetProperty("minimumAdvertPrefixBytes")
                 .Deserialize<int?>()
         );
+        Assert.Equal(
+            2,
+            result.RootElement.GetProperty("data").GetProperty("minimumHopPrefixBytes").GetInt32()
+        );
+    }
+
+    [Theory]
+    [InlineData("0")]
+    [InlineData("4")]
+    [InlineData("invalid")]
+    [InlineData("")]
+    public void Invalid_hop_prefix_fails_gateway_configuration(string value)
+    {
+        var error = Assert.Throws<InvalidOperationException>(() =>
+            BuildMapGateway(null, null, hopMinimum: value)
+        );
+        Assert.Contains("Paths:MinimumHopPrefixBytes", error.Message);
     }
 
     [Theory]
@@ -164,7 +181,8 @@ public class ReceptionGraphQLTests
     private static WebApplication BuildMapGateway(
         string? latitude,
         string? longitude,
-        string? minimum = null
+        string? minimum = null,
+        string? hopMinimum = null
     ) => GatewayApplication.Build(new() { EnvironmentName = Environments.Development }, builder =>
         {
             builder.Configuration.Sources.Clear();
@@ -185,6 +203,10 @@ public class ReceptionGraphQLTests
             if (minimum is not null)
             {
                 settings.Add("Gateway:MinimumAdvertPrefixBytes", minimum);
+            }
+            if (hopMinimum is not null)
+            {
+                settings.Add("Paths:MinimumHopPrefixBytes", hopMinimum);
             }
             builder.Configuration.AddInMemoryCollection(settings);
         });

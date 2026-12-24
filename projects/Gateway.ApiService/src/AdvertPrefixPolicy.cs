@@ -1,3 +1,5 @@
+using Pulsas.PacketProcessing.Core.Paths;
+
 namespace Pulsas.Gateway.ApiService;
 
 internal record AdvertPrefixPolicy(int? MinimumBytes)
@@ -24,4 +26,9 @@ internal class AdvertPrefixPolicyQuery
     [GraphQLDescription("Community minimum advert prefix length in bytes, or null when unset.")]
     public int? GetMinimumAdvertPrefixBytes([Service] AdvertPrefixPolicy policy) =>
         policy.MinimumBytes;
+
+    [GraphQLDescription(
+        "Minimum prefix length for hop identity matching, in bytes. Independent of advert validation."
+    )]
+    public int GetMinimumHopPrefixBytes([Service] HopPrefixPolicy policy) => policy.MinimumBytes;
 }

@@ -1,5 +1,7 @@
 import { useQueries } from "@tanstack/react-query";
 import { useEffect, useMemo, useState } from "react";
+import { useStore } from "zustand";
+import { nodeRegistryStore } from "../../nodes/node-registry";
 import type { PacketTableRow } from "../../components/packets/packet-table";
 import {
     GroupMapAssessmentsDocument,
@@ -78,6 +80,7 @@ function useMapEvidence(
     group: PacketTableRow | undefined,
     anchors: ReadonlyMap<string, LocatedMapAnchor>,
 ) {
+    const minimum = useStore(nodeRegistryStore, (state) => state.minimumHopPrefixBytes);
     const { search, updateSearch } = useInvestigationSearch();
     const selected = useSelectedReception(group?.id, true);
     const path = selected.data?.pathKey ?? search.path;
@@ -129,8 +132,8 @@ function useMapEvidence(
         const byId = new Map<string, StoredRoute>(
             routes.items.map((item) => [item.id, item.pathAssessment]),
         );
-        return groupGeography(rows, byId, anchors, path, branches);
-    }, [rows, routes.items, anchors, path, branches]);
+        return groupGeography(rows, byId, anchors, minimum, path, branches);
+    }, [rows, routes.items, anchors, minimum, path, branches]);
     return {
         ...geography,
         inspectedReceptionId:

@@ -109,7 +109,10 @@ async function withMap(options, verify, prepare, data = {}) {
                 assert.match(query, /selectedCandidate\s*\{\s*nodeId\s*\}/);
                 return route.fulfill({
                     json: {
-                        data: { meshPacketReceptionById: await data.readOverview(variables.id) },
+                        data: {
+                            minimumHopPrefixBytes: 1,
+                            meshPacketReceptionById: await data.readOverview(variables.id),
+                        },
                     },
                 });
             }
@@ -130,7 +133,9 @@ async function withMap(options, verify, prepare, data = {}) {
                       ? registryPage(registryNodes.slice(100))
                       : registryPage(registryNodes.slice(0, 100), "next");
                 return route.fulfill({
-                    json: { data: { meshNodes, minimumAdvertPrefixBytes: 2 } },
+                    json: {
+                        data: { meshNodes, minimumAdvertPrefixBytes: 2, minimumHopPrefixBytes: 1 },
+                    },
                 });
             }
         }
@@ -845,8 +850,12 @@ test("Live draws only new packet routes, clears on pause and reports socket loss
             send({ ...mapReceptions[0], id: nodeId(206) });
             send({ ...mapReceptions[1], id: nodeId(207) });
             send({ ...incoming(208), region: { code: "VNO" } });
+            const excluded = incoming(209);
+            excluded.pathAssessment.status = "POLICY_EXCLUDED";
+            send(excluded);
             send(incoming(201));
             const head = await waitForHead(nodeId(201));
+            assert.ok(!(await routes()).includes(`${nodeId(209)}:0`));
             await page.waitForFunction(
                 ({ route, cx }) =>
                     window.flow.some((f) => f.route === route && f.kind === "head" && f.cx !== cx),

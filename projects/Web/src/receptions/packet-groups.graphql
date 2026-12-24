@@ -267,6 +267,7 @@ query GroupMapPage(
                             packet {
                                 ... on MeshPacket {
                                     routeType
+                                    pathPrefixWidth
                                     pathHops {
                                         prefix
                                     }

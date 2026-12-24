@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Data.Common;
+using System.Diagnostics;
 using System.Net;
 using System.Text;
 using System.Text.Json;
@@ -95,7 +96,7 @@ public partial class PathAssessmentIntegrationTests
                 new GroupTextManager(db, [], SystemClock.Instance),
                 Options.Create(settings),
                 NullLogger<ReportQueueProcessor>.Instance,
-                new PathAssessmentManager(db, SystemClock.Instance),
+                new PathAssessmentManager(db, SystemClock.Instance, new()),
                 new PacketPayloadManager(SystemClock.Instance),
                 new ObserverStatusManager(db, SystemClock.Instance)
             );
@@ -130,7 +131,8 @@ public partial class PathAssessmentIntegrationTests
             var resultBefore = assessment.Result;
             var replayResult = await new PathAssessmentManager(
                 replay,
-                SystemClock.Instance
+                SystemClock.Instance,
+                new(1)
             ).AssessReceptionAsync(new(receptionId), cancellationToken);
             Assert.True(replayResult.Match(left: _ => false, right: _ => true));
             Assert.Empty(database.KnowledgeReads.Commands);
@@ -197,7 +199,7 @@ public partial class PathAssessmentIntegrationTests
         var token = timeout.Token;
         await using var database = await TestDatabase.CreateAsync(token);
         await using var db = database.CreateDbContext();
-        var manager = new PathAssessmentManager(db, SystemClock.Instance);
+        var manager = new PathAssessmentManager(db, SystemClock.Instance, new());
 
         await Assert.ThrowsAsync<InvalidOperationException>(() =>
             manager.AssessReceptionAsync(new(Guid.NewGuid()), token)
@@ -244,10 +246,11 @@ public partial class PathAssessmentIntegrationTests
         await db.SaveChangesAsync(token);
         var knowledgeReadsBefore = database.KnowledgeReads.Count;
 
-        var result = await new PathAssessmentManager(db, SystemClock.Instance).AssessReceptionAsync(
-            new(receptionId),
-            token
-        );
+        var result = await new PathAssessmentManager(
+            db,
+            SystemClock.Instance,
+            new()
+        ).AssessReceptionAsync(new(receptionId), token);
 
         Assert.True(
             result.Match(
@@ -272,10 +275,11 @@ public partial class PathAssessmentIntegrationTests
         await using var db = database.CreateDbContext(new FailAssessmentSave(cause));
         await using var transaction = await db.Database.BeginTransactionAsync(token);
 
-        var result = await new PathAssessmentManager(db, SystemClock.Instance).AssessReceptionAsync(
-            new(receptionId),
-            token
-        );
+        var result = await new PathAssessmentManager(
+            db,
+            SystemClock.Instance,
+            new()
+        ).AssessReceptionAsync(new(receptionId), token);
 
         var failure = result.Match(
             left: error =>
@@ -307,7 +311,7 @@ public partial class PathAssessmentIntegrationTests
         await using var transaction = await db.Database.BeginTransactionAsync(token);
 
         var thrown = await Record.ExceptionAsync(() =>
-            new PathAssessmentManager(db, SystemClock.Instance).AssessReceptionAsync(
+            new PathAssessmentManager(db, SystemClock.Instance, new()).AssessReceptionAsync(
                 new(receptionId),
                 token
             )
@@ -353,7 +357,7 @@ public partial class PathAssessmentIntegrationTests
         await cancellation.CancelAsync();
 
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
-            new PathAssessmentManager(db, SystemClock.Instance).AssessReceptionAsync(
+            new PathAssessmentManager(db, SystemClock.Instance, new()).AssessReceptionAsync(
                 new(Guid.NewGuid()),
                 cancellation.Token
             )
@@ -383,7 +387,7 @@ public partial class PathAssessmentIntegrationTests
 
         await using (var transaction = await db.Database.BeginTransactionAsync(token))
         {
-            var result = await new PathAssessmentManager(db, clock).AssessReceptionAsync(
+            var result = await new PathAssessmentManager(db, clock, new()).AssessReceptionAsync(
                 new(receptionId),
                 token
             );
@@ -406,7 +410,10 @@ public partial class PathAssessmentIntegrationTests
             var knowledgeReadsBefore = database.KnowledgeReads.Count;
 
             var exception = await Assert.ThrowsAsync<InvalidOperationException>(() =>
-                new PathAssessmentManager(db, clock).AssessReceptionAsync(new(receptionId), token)
+                new PathAssessmentManager(db, clock, new()).AssessReceptionAsync(
+                    new(receptionId),
+                    token
+                )
             );
 
             Assert.Contains("InvalidPacketLength", exception.Message);
@@ -436,6 +443,7 @@ public partial class PathAssessmentIntegrationTests
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
         var token = timeout.Token;
         await using var database = await TestDatabase.CreateAsync(token);
+        database.Policy = new(1);
         await SeedRegionAsync(database, token);
         using var observer = AdvertSigningKey.Generate();
         using var candidate = AdvertSigningKey.Generate();
@@ -663,6 +671,7 @@ public partial class PathAssessmentIntegrationTests
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
         var token = timeout.Token;
         await using var database = await TestDatabase.CreateAsync(token);
+        database.Policy = new(1);
         await SeedRegionAsync(database, token);
         using var candidate = AdvertSigningKey.Generate();
         using var advertiser = GenerateExcludingPrefix(candidate.PublicKey[0]);
@@ -804,6 +813,7 @@ public partial class PathAssessmentIntegrationTests
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
         var token = timeout.Token;
         await using var database = await TestDatabase.CreateAsync(token);
+        database.Policy = new(1);
         await SeedRegionAsync(database, token);
         using var repeater = AdvertSigningKey.Generate();
         using var observer = AdvertSigningKey.Generate();
@@ -869,7 +879,10 @@ public partial class PathAssessmentIntegrationTests
 
         var snapshots = await verified.ReceptionPathAssessments.CountAsync(token);
         var observations = await verified.NeighbourObservations.CountAsync(token);
-        var modifiedAt = await verified.MeshNodes.Select(n => n.ModifiedAt).SingleAsync(token);
+        var timestamps = verified
+            .MeshNodes.OrderBy(n => n.Id)
+            .Select(n => new { n.Id, n.ModifiedAt });
+        var modifiedAt = await timestamps.ToArrayAsync(token);
         var queue = new NpgmqClient(source);
         var archives = await CountAsync(source, $"pgmq.a_{database.Options.ContentQueue}", token);
         // Re-deliver completed ADVERT work. The throwing decorator proves the assessment/effects path
@@ -897,10 +910,7 @@ public partial class PathAssessmentIntegrationTests
         );
         Assert.Equal(snapshots, await verified.ReceptionPathAssessments.CountAsync(token));
         Assert.Equal(observations, await verified.NeighbourObservations.CountAsync(token));
-        Assert.Equal(
-            modifiedAt,
-            await verified.MeshNodes.Select(n => n.ModifiedAt).SingleAsync(token)
-        );
+        Assert.Equal(modifiedAt, await timestamps.ToArrayAsync(token));
         Assert.Equal(originalJson, await ReadSnapshotTextAsync(database, originalId, token));
     }
 
@@ -910,6 +920,7 @@ public partial class PathAssessmentIntegrationTests
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
         var token = timeout.Token;
         await using var database = await TestDatabase.CreateAsync(token);
+        database.Policy = new(1);
         await SeedRegionAsync(database, token);
         using var observer = AdvertSigningKey.Generate();
         using var finalObserver = AdvertSigningKey.Generate();
@@ -981,6 +992,56 @@ public partial class PathAssessmentIntegrationTests
         );
         var earlierJson = await ReadSnapshotTextAsync(database, earlierId, token);
 
+        // A wider probe must not borrow a first-hop observation disabled since ingestion.
+        var wide = PacketCodec.Encode(
+            PacketCodec.Create(
+                RouteType.Flood,
+                PacketType.GroupText,
+                [1, 2],
+                firstForwarder.PublicKey.AsSpan(..2),
+                2
+            )
+        );
+        await using (var db = database.CreateDbContext())
+        {
+            var fromKey = firstForwarder.PublicKey.ToArray();
+            var toKey = finalObserver.PublicKey.ToArray();
+            var from = await db
+                .MeshNodes.Where(n => n.PublicKey == fromKey)
+                .Select(n => n.Id)
+                .SingleAsync(token);
+            var to = await db
+                .MeshNodes.Where(n => n.PublicKey == toKey)
+                .Select(n => n.Id)
+                .SingleAsync(token);
+            foreach (var minimum in new[] { 2, 1 })
+            {
+                database.Policy = new(minimum);
+                var activity = Assert.Single(
+                    await new NodeActivityManager(database, database.Policy).ReadActivityAsync(
+                        [from],
+                        token
+                    )
+                );
+                Assert.Equal(
+                    minimum == 1,
+                    activity.Neighbors.Any(n => n.Id == to && n.Outgoing > 0)
+                );
+                var probe = await ReceiveAndProcessAsync(
+                    database,
+                    finalObserver,
+                    wide,
+                    at.AddMilliseconds(1500 + minimum),
+                    token
+                );
+                using var result = await ReadAssessmentAsync(database, probe, token);
+                Assert.Equal(
+                    minimum == 1 ? "Resolved" : "Unresolved",
+                    result.RootElement.GetProperty("Status").GetString()
+                );
+            }
+        }
+
         var assessmentCommands = new ConcurrentQueue<string>();
         var gatewayReads = new TrafficReadInterceptor(command =>
         {
@@ -1028,7 +1089,7 @@ public partial class PathAssessmentIntegrationTests
         Assert.Equal(JsonValueKind.Null, firstDetail.GetProperty("heardAt").ValueKind);
         var firstAssessment = firstDetail.GetProperty("pathAssessment");
         Assert.Equal(
-            "neighbours-reception-v1",
+            "neighbours-reception-v2-min1",
             firstAssessment.GetProperty("policyVersion").GetString()
         );
         Assert.Equal("RESOLVED", firstAssessment.GetProperty("status").GetString());
@@ -1820,7 +1881,7 @@ public partial class PathAssessmentIntegrationTests
                 checkedReception.GetProperty("pathAssessment").ValueKind
             );
             Assert.Equal(
-                "neighbours-reception-v1",
+                "neighbours-reception-v2-min1",
                 data.GetProperty("valid")
                     .GetProperty("pathAssessment")
                     .GetProperty("policyVersion")
@@ -1898,11 +1959,59 @@ public partial class PathAssessmentIntegrationTests
         );
         using var result = await ReadAssessmentAsync(database, receptionId, token);
         Assert.Equal("FloodHistory", result.RootElement.GetProperty("PathKind").GetString());
-        Assert.Equal("Unresolved", result.RootElement.GetProperty("Status").GetString());
+        Assert.Equal(
+            width == 1 ? "PolicyExcluded" : "Unresolved",
+            result.RootElement.GetProperty("Status").GetString()
+        );
         var hop = Assert.Single(result.RootElement.GetProperty("Hops").EnumerateArray().ToArray());
         Assert.Equal(width, hop.GetProperty("Width").GetInt32());
         Assert.Equal(new string('0', width * 2), hop.GetProperty("Prefix").GetString());
-        Assert.Equal("Unknown", hop.GetProperty("Outcome").GetString());
+        Assert.Equal(
+            width == 1 ? "PolicyExcluded" : "Unknown",
+            hop.GetProperty("Outcome").GetString()
+        );
+        Assert.Empty(hop.GetProperty("Candidates").EnumerateArray());
+        Assert.Equal(width == 1 ? 0 : 1, database.KnowledgeReads.Count);
+        if (width == 1 && Environment.GetEnvironmentVariable("PULSAS_PATH_WEB_SMOKE") == "1")
+        {
+            await using var gateway = BuildTrafficGateway(database, new TrafficReadInterceptor());
+            await StartLiveGatewayAsync(gateway, token);
+            var root = new DirectoryInfo(AppContext.BaseDirectory);
+            while (root is not null && !File.Exists(Path.Combine(root.FullName, "Pulsas.slnx")))
+            {
+                root = root.Parent;
+            }
+            Assert.NotNull(root);
+            using var browser = Process.Start(
+                new ProcessStartInfo("node")
+                {
+                    WorkingDirectory = Path.Combine(root.FullName, "projects/Web"),
+                    ArgumentList =
+                    {
+                        "tests/path-live-smoke.mjs",
+                        gateway.Urls.Single().TrimEnd('/'),
+                        receptionId.ToString(),
+                    },
+                    RedirectStandardError = true,
+                    UseShellExecute = false,
+                }
+            )!;
+            var errors = browser.StandardError.ReadToEndAsync(token);
+            try
+            {
+                await browser.WaitForExitAsync(token);
+            }
+            finally
+            {
+                if (!browser.HasExited)
+                {
+                    browser.Kill(entireProcessTree: true);
+                    await browser.WaitForExitAsync(CancellationToken.None);
+                }
+            }
+            Assert.True(browser.ExitCode == 0, await errors);
+            await gateway.StopAsync(token);
+        }
     }
 
     [PathPgmqTheory]
@@ -2082,6 +2191,7 @@ public partial class PathAssessmentIntegrationTests
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
         var token = timeout.Token;
         await using var database = await TestDatabase.CreateAsync(token);
+        database.Policy = new(1);
         await SeedRegionAsync(database, token);
         using var observer = AdvertSigningKey.Generate();
         using var candidate = AdvertSigningKey.Generate();
@@ -2554,12 +2664,96 @@ public partial class PathAssessmentIntegrationTests
         Assert.Empty(await verified.NeighbourObservations.ToArrayAsync(token));
     }
 
-    [PgmqFact]
-    public async Task Generated_branching_reports_share_path_steps_without_leaking_observer_support()
+    [PathPgmqTheory]
+    [InlineData(1)]
+    [InlineData(2)]
+    [InlineData(3)]
+    public async Task Collision_keeps_packet_totals_and_full_advert_identity_under_each_policy(
+        int minimum
+    )
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(90));
         var token = timeout.Token;
         await using var database = await TestDatabase.CreateAsync(token);
+        database.Policy = new(minimum);
+        await SeedObserverRegionsAsync(database, token, ["VNO"]);
+        var fixture = Path.Combine(
+            AppContext.BaseDirectory,
+            "fixtures",
+            "network",
+            "collision.json"
+        );
+        using var generator = NetworkPacketGenerator.Load(NetworkInventory.Load(fixture));
+        var adapter = new NetworkReportAdapter(generator.Observers);
+        var start = Instant.FromUtc(2026, 11, 18, 10, 0);
+        foreach (var id in new[] { "repeater-a", "repeater-b" })
+        {
+            await SubmitHearingAsync(
+                database,
+                adapter,
+                Assert.Single(generator.Execute(id, start)),
+                token
+            );
+        }
+        await using var db = database.CreateDbContext();
+        for (var width = 1; width <= 3; width++)
+        {
+            var hearings = generator.Execute(
+                "client",
+                start.Plus(Duration.FromMinutes(width)),
+                width
+            );
+            Assert.Equal(2, hearings.Length);
+            foreach (var hearing in hearings)
+            {
+                var id = await SubmitHearingAsync(database, adapter, hearing, token);
+                using var result = await ReadAssessmentAsync(database, id, token);
+                var hop = Assert.Single(result.RootElement.GetProperty("Hops").EnumerateArray());
+                var excluded = width < minimum;
+                Assert.Equal(
+                    excluded ? "PolicyExcluded"
+                        : width == 1 ? "Ambiguous"
+                        : "Resolved",
+                    hop.GetProperty("Outcome").GetString()
+                );
+                Assert.Equal(
+                    excluded ? 0
+                        : width == 1 ? 2
+                        : 1,
+                    hop.GetProperty("Candidates").GetArrayLength()
+                );
+                Assert.Equal(
+                    !excluded,
+                    await db
+                        .ReceptionPathAssessments.Where(r => r.ReceptionId == id)
+                        .Select(r => r.AdmitsNeighbourEvidence)
+                        .SingleAsync(token)
+                );
+            }
+            Assert.True(
+                await db.MeshNodes.AnyAsync(
+                    n => n.Name == "Client" && n.AdvertMetadataTimestamp != null,
+                    token
+                )
+            );
+        }
+        Assert.Equal(8, await db.MeshPacketReceptions.CountAsync(token));
+        Assert.Equal(7, await db.MeshPackets.CountAsync(token));
+        Assert.Equal(5, await db.MeshPackets.Select(p => p.ContentId).Distinct().CountAsync(token));
+    }
+
+    [PathPgmqTheory]
+    [InlineData(1)]
+    [InlineData(2)]
+    [InlineData(3)]
+    public async Task Generated_branching_reports_share_path_steps_without_leaking_observer_support(
+        int minimum
+    )
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(90));
+        var token = timeout.Token;
+        await using var database = await TestDatabase.CreateAsync(token);
+        database.Policy = new(minimum);
         var fixture = Path.Combine(
             AppContext.BaseDirectory,
             "fixtures",
@@ -2638,6 +2832,15 @@ public partial class PathAssessmentIntegrationTests
             using var assessment = await ReadAssessmentAsync(database, receptionId, token);
             var hops = assessment.RootElement.GetProperty("Hops").EnumerateArray().ToArray();
             Assert.Equal(probePathCounts[receptionId], hops.Length);
+            if (hops[0].GetProperty("Width").GetInt32() < minimum)
+            {
+                Assert.All(hops, hop =>
+                {
+                    Assert.Equal("PolicyExcluded", hop.GetProperty("Outcome").GetString());
+                    Assert.Empty(hop.GetProperty("Candidates").EnumerateArray());
+                });
+                continue;
+            }
             Assert.Empty(hops[0].GetProperty("Candidates").EnumerateArray()); // A1 is not catalogued.
             for (var position = 1; position < hops.Length; position++)
             {
@@ -2894,15 +3097,15 @@ public partial class PathAssessmentIntegrationTests
             NullLogger<ReportQueueProcessor>.Instance,
             cancelAfterAssessment is not null
                     ? new CancelAfterAssessment(
-                        new PathAssessmentManager(db, SystemClock.Instance),
+                        new PathAssessmentManager(db, SystemClock.Instance, database.Policy),
                         cancelAfterAssessment,
                         cancelOnlyForReception
                     )
                 : failAfterAssessment
                     ? new FailingAfterAssessment(
-                        new PathAssessmentManager(db, SystemClock.Instance)
+                        new PathAssessmentManager(db, SystemClock.Instance, database.Policy)
                     )
-                : new PathAssessmentManager(db, SystemClock.Instance),
+                : new PathAssessmentManager(db, SystemClock.Instance, database.Policy),
             payloads ?? new PacketPayloadManager(SystemClock.Instance),
             new ObserverStatusManager(db, SystemClock.Instance)
         );
@@ -3043,6 +3246,7 @@ public partial class PathAssessmentIntegrationTests
     {
         public string ConnectionString { get; } = connectionString;
         public KnowledgeReadInterceptor KnowledgeReads { get; } = new();
+        public HopPrefixPolicy Policy { get; set; } = new();
         public ReportDeliveryOptions Options { get; } =
             new()
             {

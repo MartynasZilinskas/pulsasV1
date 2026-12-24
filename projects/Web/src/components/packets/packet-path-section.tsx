@@ -371,6 +371,7 @@ export function PacketPathSection({
                 {steps.map(({ hop, active, manual, legKm }, index) => {
                     const { total, empty, tone, state, evidence } = hopModel(hop);
                     const alternatives = total > 1 ? `+${total - 1}` : "";
+                    const excluded = state === "Excluded by policy";
                     const name =
                         active?.name ??
                         hop.candidateNote ??
@@ -399,7 +400,11 @@ export function PacketPathSection({
                         <li key={hop.id}>
                             <TooltipTrigger
                                 controller={tooltip}
-                                payload={`${hop.prefix} · ${state} · ${name}${choice}`}
+                                payload={
+                                    excluded
+                                        ? `${hop.prefix} · ${state}`
+                                        : `${hop.prefix} · ${state} · ${name}${choice}`
+                                }
                                 render={
                                     <PopoverTrigger
                                         controller={picker}
@@ -410,9 +415,11 @@ export function PacketPathSection({
                                 {...(vertical ? { className: "ks-path-row" } : chip)}
                                 data-hop-id={hop.id}
                                 aria-label={
-                                    vertical
-                                        ? undefined
-                                        : `Inspect hop ${index + 1}: ${hop.prefix}${alternatives ? ` ${alternatives}` : ""}, ${state}, ${evidence}, ${name}${choice}`
+                                    excluded
+                                        ? `Inspect hop ${index + 1}: ${hop.prefix}, ${state}, ${evidence}`
+                                        : vertical
+                                          ? undefined
+                                          : `Inspect hop ${index + 1}: ${hop.prefix}${alternatives ? ` ${alternatives}` : ""}, ${state}, ${evidence}, ${name}${choice}`
                                 }
                             >
                                 {vertical ? (
@@ -420,7 +427,9 @@ export function PacketPathSection({
                                         <span className="ks-visually-hidden">Inspect hop </span>
                                         <span className="ks-path-number">{index + 1}.</span>
                                         <span {...chip}>{prefix}</span>
-                                        <span className="ks-path-name">{name}</span>
+                                        <span className="ks-path-name">
+                                            {excluded ? state : name}
+                                        </span>
                                         <span className="ks-path-leg">{legDistance(legKm)}</span>
                                         <span className="ks-visually-hidden">
                                             {legKm === undefined && " Distance unavailable"}

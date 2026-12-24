@@ -47,7 +47,7 @@ import {
 import { useInvestigationSearch } from "../../receptions/investigation-search";
 import { readGroup } from "../../receptions/packet-groups";
 import { ParentGroup } from "./group-overview";
-import { pathPrefixBytes } from "../../receptions/path-prefix";
+import { excludedByHopPolicy, pathPrefixBytes } from "../../receptions/path-prefix";
 import { mapCoordinates } from "../map/map-data";
 import { routeSource } from "../map/group-geography";
 import { usePacketSummary } from "./use-group-evidence";
@@ -63,14 +63,14 @@ type Candidate = {
 };
 type Path = {
     kind: "flood" | "direct" | "trace" | "unavailable";
-    status: "Resolved" | "Partial" | "Unresolved" | "Empty" | "Unavailable" | "Unsupported";
+    status: (typeof pathStatus)[Assessment["status"]] | "Unavailable";
     prefixWidth: number | null;
     empty?: boolean;
     hops: readonly {
         id: string;
         prefix: string;
         preferredPublicKey?: string;
-        outcome: "Resolved" | "Ambiguous" | "Unresolved" | "Unknown";
+        outcome: (typeof outcomes)[Assessment["hops"][number]["outcome"]];
         candidates?: readonly Candidate[];
     }[];
 };
@@ -123,12 +123,14 @@ const reasons = {
     NEIGHBOUR_SUPPORT: "Neighbour support",
 } satisfies Record<PathCandidateReason, string>;
 const outcomes = {
+    POLICY_EXCLUDED: "Excluded by policy",
     RESOLVED: "Resolved",
     AMBIGUOUS: "Ambiguous",
     UNRESOLVED: "Unresolved",
     UNKNOWN: "Unknown",
 } as const;
 const pathStatus = {
+    POLICY_EXCLUDED: "Excluded by policy",
     RESOLVED: "Resolved",
     PARTIAL: "Partial",
     UNRESOLVED: "Unresolved",
@@ -178,13 +180,16 @@ function payloadFacts(payload: Packet["payload"], inInspector: boolean) {
 }
 
 async function readOverview(id: string, signal: AbortSignal) {
-    let result: PacketReceptionOverviewQuery["meshPacketReceptionById"];
     try {
-        ({ meshPacketReceptionById: result } = await packetGraphQL().request({
-            document: PacketReceptionOverviewDocument,
-            variables: { id },
-            signal,
-        }));
+        const { meshPacketReceptionById: result, minimumHopPrefixBytes } =
+            await packetGraphQL().request({
+                document: PacketReceptionOverviewDocument,
+                variables: { id },
+                signal,
+            });
+        return result?.__typename === "MeshPacketReception"
+            ? { ...result, minimumHopPrefixBytes, assessmentFailed: false }
+            : null;
     } catch (error) {
         if (
             !(error instanceof ClientError) ||
@@ -197,12 +202,15 @@ async function readOverview(id: string, signal: AbortSignal) {
         )
             throw error;
 
-        const partial = (error.response.data as PacketReceptionOverviewQuery | null | undefined)
-            ?.meshPacketReceptionById;
-        if (partial?.__typename !== "MeshPacketReception") throw error;
-        return { ...partial, pathAssessment: null, assessmentFailed: true };
+        const data = error.response.data as PacketReceptionOverviewQuery | null | undefined;
+        if (data?.meshPacketReceptionById?.__typename !== "MeshPacketReception") throw error;
+        return {
+            ...data.meshPacketReceptionById,
+            pathAssessment: null,
+            minimumHopPrefixBytes: data.minimumHopPrefixBytes,
+            assessmentFailed: true,
+        };
     }
-    return result?.__typename === "MeshPacketReception" ? result : null;
 }
 
 async function readCandidates(id: string, signal: AbortSignal) {
@@ -295,6 +303,8 @@ function packetPath(
     const hops: Path["hops"] = Array.from({ length }, (_, index) => {
         const hop = assessed.get(index);
         const prefix = packet.pathHops?.[index]?.prefix ?? hop?.prefix ?? "—";
+        if (assessment?.status === "POLICY_EXCLUDED")
+            return { id: String(index), prefix, outcome: outcomes.POLICY_EXCLUDED, candidates: [] };
         if (!hop || hop.prefix.toLowerCase() !== prefix.toLowerCase())
             return {
                 id: String(index),
@@ -312,7 +322,7 @@ function packetPath(
                 publicKey: candidate.publicKey,
                 name: nodeName(candidate.nodeId) || candidate.publicKey,
                 confidence: candidate.confidence === "STRONG" ? "Strong" : "Weak",
-                selected: candidate.selected,
+                selected: hop.outcome === "RESOLVED" && candidate.selected,
                 reasons: candidate.reasons.map((reason) => reasons[reason]),
                 supportCount: candidate.supportCount,
             })),
@@ -449,10 +459,22 @@ function InspectorPath({
 }
 
 export function useReceptionDetail(id?: string, enabled = true) {
+    const minimum = useStore(nodeRegistryStore, (state) => state.minimumHopPrefixBytes);
     return useQuery({
         queryKey: ["packet-reception-overview", id],
         queryFn: id ? ({ signal }) => readOverview(id, signal) : skipToken,
         enabled: Boolean(id) && enabled,
+        select: (detail) => {
+            const assessment = detail?.pathAssessment;
+            if (!assessment || detail.packet.__typename !== "MeshPacket") return detail;
+            const threshold = Math.max(minimum ?? 0, detail.minimumHopPrefixBytes);
+            if (!excludedByHopPolicy(detail.packet.pathPrefixWidth, assessment, threshold))
+                return detail;
+            return {
+                ...detail,
+                pathAssessment: { ...assessment, status: "POLICY_EXCLUDED" as const },
+            };
+        },
         staleTime: Infinity,
         retry: false,
     });
@@ -523,7 +545,10 @@ export function PacketOverview({
     const packet = reception?.packet.__typename === "MeshPacket" ? reception.packet : null;
     const inInspector = Boolean(onInspectNode);
     const summary = usePacketSummary(packet?.payload ?? null, inInspector);
-    const hasAssessmentHops = Boolean(reception?.pathAssessment?.hops.length);
+    const hasAssessmentHops = Boolean(
+        reception?.pathAssessment?.hops.length &&
+        reception.pathAssessment.status !== "POLICY_EXCLUDED",
+    );
     const candidates = useQuery({
         queryKey: ["packet-path-candidates", id],
         queryFn: ({ signal }) => readCandidates(id, signal),
@@ -574,7 +599,7 @@ export function PacketOverview({
         );
     }
     const pathStatus = {
-        assessmentFailed: "assessmentFailed" in reception,
+        assessmentFailed: reception.assessmentFailed,
         retryAssessment: query.refetch,
         candidateStatus:
             hasAssessmentHops && !candidates.data

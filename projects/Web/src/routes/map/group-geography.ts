@@ -2,6 +2,7 @@ import type { MapPreviewScene } from "../../components/map/map-preview";
 import type { GroupMapPageQuery, MapAssessmentFragment } from "../../generated/graphql.ts";
 import { observerLabel } from "../../receptions/packet-data.ts";
 import { branchColor, pathBranches } from "../../receptions/path-branches.ts";
+import { excludedByHopPolicy } from "../../receptions/path-prefix.ts";
 import type { LocatedMapAnchor } from "./map-active-panel";
 
 export type MapEdge = Extract<
@@ -36,6 +37,7 @@ export function groupGeography(
     rows: readonly MapEdge[],
     assessments: ReadonlyMap<string, StoredRoute>,
     anchors: ReadonlyMap<string, LocatedMapAnchor>,
+    minimumHopPrefixBytes: number | null,
     selected?: string,
     branches = pathBranches(rows.map((row) => row.pathKey)),
 ) {
@@ -108,6 +110,14 @@ export function groupGeography(
                       ? "No recorded relay edges"
                       : "No usable flood assessment",
             );
+            continue;
+        }
+        if (minimumHopPrefixBytes === null) {
+            note("Hop matching policy unavailable");
+            continue;
+        }
+        if (excludedByHopPolicy(packet.pathPrefixWidth, assessment, minimumHopPrefixBytes)) {
+            note("Excluded by policy: these prefixes cannot identify relays.");
             continue;
         }
         const seen = new Set<string>();

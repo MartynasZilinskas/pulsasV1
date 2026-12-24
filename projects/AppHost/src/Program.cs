@@ -28,6 +28,11 @@ var worker = builder
 var gateway = builder
     .AddDotnetProject("gateway", "../Gateway.ApiService/Pulsas.Gateway.ApiService.csproj")
     .WithHttpHealthCheck("/health");
+if (builder.Configuration["Paths:MinimumHopPrefixBytes"] is { } minimum)
+{
+    worker.WithEnvironment("Paths__MinimumHopPrefixBytes", minimum);
+    gateway.WithEnvironment("Paths__MinimumHopPrefixBytes", minimum);
+}
 if (builder.ExecutionContext.IsRunMode)
 {
     const string webHost = "127.0.0.1";

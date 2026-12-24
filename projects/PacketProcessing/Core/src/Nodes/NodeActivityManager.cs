@@ -14,8 +14,10 @@ using static Pulsas.PacketProcessing.Contracts.Paths.IReceptionReadManager;
 
 namespace Pulsas.PacketProcessing.Core.Nodes;
 
-public class NodeActivityManager(IDbContextFactory<TrackingDbContext> database)
-    : INodeActivityManager
+public class NodeActivityManager(
+    IDbContextFactory<TrackingDbContext> database,
+    HopPrefixPolicy policy
+) : INodeActivityManager
 {
     private static IQueryable<MeshPacketReception> Adverts(TrackingDbContext db) =>
         db.MeshPacketReceptions.Where(row =>
@@ -148,9 +150,15 @@ public class NodeActivityManager(IDbContextFactory<TrackingDbContext> database)
 
     private record Link(Guid From, Guid To, int Count);
 
-    private static IEnumerable<byte[]> Prefixes(byte[] key) => [key[..1], key[..2], key[..3]];
+    private IEnumerable<byte[]> Prefixes(byte[] key)
+    {
+        for (var width = policy.MinimumBytes; width <= 3; width++)
+        {
+            yield return key[..width];
+        }
+    }
 
-    private static async Task<List<Link>> ReadLinksAsync(
+    private async Task<List<Link>> ReadLinksAsync(
         TrackingDbContext db,
         Guid[] ids,
         byte[][] incomingPrefixes,
@@ -185,6 +193,7 @@ public class NodeActivityManager(IDbContextFactory<TrackingDbContext> database)
         var forwarded = await admitted
             .Where(o =>
                 o.FirstHopPrefix != null
+                && o.FirstHopPrefix.Length >= policy.MinimumBytes
                 && (ids.Contains(o.AdvertiserNodeId) || incomingPrefixes.Contains(o.FirstHopPrefix))
             )
             .GroupBy(o => new { o.AdvertiserNodeId, o.FirstHopPrefix })

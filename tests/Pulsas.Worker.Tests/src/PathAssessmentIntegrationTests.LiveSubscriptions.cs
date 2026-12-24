@@ -412,6 +412,7 @@ public partial class PathAssessmentIntegrationTests
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(35));
         var token = timeout.Token;
         await using var database = await TestDatabase.CreateAsync(token);
+        database.Policy = new(1);
         await SeedRegionAsync(database, token);
         await using var gateway = BuildLiveGateway(database);
         await StartLiveGatewayAsync(gateway, token);
@@ -555,6 +556,7 @@ public partial class PathAssessmentIntegrationTests
                         ["Gateway:EnableReceptionReads"] = "true",
                         ["Gateway:CursorSigningKey"] = ReceptionGraphQLTests.TestCursorKey,
                         ["ConnectionStrings:pulsas"] = database.ConnectionString,
+                        ["Paths:MinimumHopPrefixBytes"] = database.Policy.MinimumBytes.ToString(),
                     }
                 );
                 builder.Services.AddSingleton<ObservedLiveSource>();

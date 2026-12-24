@@ -63,6 +63,7 @@ query PacketFilterOptions(
 }
 
 query PacketReceptionOverview($id: ID!) {
+    minimumHopPrefixBytes
     meshPacketReceptionById(id: $id) {
         __typename
         ... on MeshPacketReceptionNotFoundError {

@@ -2,6 +2,7 @@ import type { PreviewFlow } from "../../components/map/map-preview-flow";
 import { liveActivityStore } from "../../live-activity";
 import { packetFeed, type LivePacket } from "../../receptions/live-receptions";
 import { matchesPacketFilters, receptionRow } from "../../receptions/packet-data";
+import { excludedByHopPolicy } from "../../receptions/path-prefix";
 import type { InvestigationSearch } from "../../receptions/investigation-search";
 import { resolvedHop, routeSource } from "./group-geography";
 import type { LocatedMapAnchor } from "./map-active-panel";
@@ -9,12 +10,14 @@ import type { LocatedMapAnchor } from "./map-active-panel";
 function liveRoutes(
     { id, packet, observer, pathAssessment: assessment }: LivePacket,
     anchors: ReadonlyMap<string, LocatedMapAnchor>,
+    minimumHopPrefixBytes: number,
 ) {
     if (
         packet.__typename !== "MeshPacket" ||
         !packet.pathHops?.length ||
         assessment?.pathKind !== "FLOOD_HISTORY" ||
-        assessment.status.startsWith("UNSUPPORTED")
+        assessment.status.startsWith("UNSUPPORTED") ||
+        excludedByHopPolicy(packet.pathPrefixWidth, assessment, minimumHopPrefixBytes)
     )
         return [];
     const source = routeSource(packet.payload)?.toLowerCase();
@@ -44,6 +47,7 @@ function liveRoutes(
 export function subscribeLiveMap(
     search: InvestigationSearch,
     anchors: () => ReadonlyMap<string, LocatedMapAnchor>,
+    minimumHopPrefixBytes: number,
     accept: (routes: PreviewFlow[]) => void,
     availableSlots: () => number,
 ) {
@@ -64,7 +68,7 @@ export function subscribeLiveMap(
             !matchesPacketFilters(receptionRow(event), search)
         )
             return;
-        const flows = liveRoutes(event, anchors());
+        const flows = liveRoutes(event, anchors(), minimumHopPrefixBytes);
         if (flows.length) accept(flows);
     });
     document.addEventListener("visibilitychange", clear);

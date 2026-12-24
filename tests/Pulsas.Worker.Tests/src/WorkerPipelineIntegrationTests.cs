@@ -487,9 +487,31 @@ public partial class WorkerPipelineIntegrationTests
                 Assert.Equal(2, pair.Select(r => r.ObserverId).Distinct().Count());
                 var factory = new ScenarioDatabase(connection.ConnectionString);
                 var activity = Assert.Single(
-                    await new NodeActivityManager(factory).ReadActivityAsync([relay.Id], token)
+                    await new NodeActivityManager(factory, new()).ReadActivityAsync(
+                        [relay.Id],
+                        token
+                    )
                 );
-                Assert.Equal(source.Id, Assert.Single(activity.Neighbors).Id);
+                var listener = pair.Single(row =>
+                    !row.Observer.PublicKey.SequenceEqual(relay.PublicKey)
+                ).Observer.PublicKey;
+                var listenerId = await database
+                    .MeshNodes.Where(n => n.PublicKey == listener)
+                    .Select(n => n.Id)
+                    .SingleAsync(token);
+                Assert.Collection(
+                    activity.Neighbors,
+                    incoming =>
+                        Assert.Equal(
+                            (source.Id, 2, 0),
+                            (incoming.Id, incoming.Incoming, incoming.Outgoing)
+                        ),
+                    outgoing =>
+                        Assert.Equal(
+                            (listenerId, 0, 1),
+                            (outgoing.Id, outgoing.Incoming, outgoing.Outgoing)
+                        )
+                );
                 var relayObserverId = pair.Single(r =>
                     r.Observer.PublicKey.SequenceEqual(relay.PublicKey)
                 ).ObserverId;

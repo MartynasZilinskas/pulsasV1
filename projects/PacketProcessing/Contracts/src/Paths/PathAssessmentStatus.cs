@@ -13,4 +13,5 @@ public enum PathAssessmentStatus
     UnsupportedTraceAssessment,
     UnsupportedWidth,
     UnsupportedDirectAssessment,
+    PolicyExcluded,
 }

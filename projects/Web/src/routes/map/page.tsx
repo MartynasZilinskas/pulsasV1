@@ -130,6 +130,10 @@ export default function MapPage() {
     const { search, updateSearch } = useInvestigationSearch();
     const nodes = useStore(nodeRegistryStore, (state) => state.nodesById);
     const minimum = useStore(nodeRegistryStore, (state) => state.minimumAdvertPrefixBytes);
+    const minimumHopPrefixBytes = useStore(
+        nodeRegistryStore,
+        (state) => state.minimumHopPrefixBytes,
+    );
     const registryComplete = useStore(
         nodeRegistryStore,
         ({ loadGeneration, loadStatus }) => loadGeneration === 1 && loadStatus === "complete",
@@ -171,16 +175,17 @@ export default function MapPage() {
     const { from, packetSearch, observerIds, packetTypes, regionCodes } = search;
     const liveFlow = useMemo<LiveFlowSource | undefined>(
         () =>
-            from || packetSearch
+            from || packetSearch || minimumHopPrefixBytes === null
                 ? undefined
                 : (accept, availableSlots) =>
                       subscribeLiveMap(
                           { observerIds, packetTypes, regionCodes },
                           currentAnchors,
+                          minimumHopPrefixBytes,
                           accept,
                           availableSlots,
                       ),
-        [from, packetSearch, observerIds, packetTypes, regionCodes],
+        [from, packetSearch, minimumHopPrefixBytes, observerIds, packetTypes, regionCodes],
     );
     const packets = useMapGroups(anchorsById);
     const geography = useGeography();
@@ -294,6 +299,7 @@ export default function MapPage() {
     const packet = receptionDetail?.packet;
     const floodHistory =
         assessment?.pathKind === "FLOOD_HISTORY" &&
+        assessment.status !== "POLICY_EXCLUDED" &&
         !assessment.status.startsWith("UNSUPPORTED") &&
         packet?.__typename === "MeshPacket" &&
         (packet.routeType === "FLOOD" || packet.routeType === "TRANSPORT_FLOOD") &&

@@ -58,6 +58,12 @@ or payload counts across buckets, regions, or observers. Empty stored history
 does not establish silence or downtime. Prefer on-demand history/statistics:
 the GraphQL field budget does not bound rows scanned.
 
+Set `Paths__MinimumHopPrefixBytes` on AppHost or identically on every Worker and
+Gateway (1, 2 or 3; default 2). Shorter flood paths remain in traffic counts,
+but provide no hop matches or neighbour evidence. This does not change advert
+validation or rewrite prior assessments. Upgrade readers before writers so
+they understand the `POLICY_EXCLUDED` outcome.
+
 Gateway replicas need one direct or session-pooled PostgreSQL connection for
 `LISTEN`, separate from the read pool. Enable live clients after both Worker and
 Gateway support notifications. HTTP health, socket acknowledgment, and pagination

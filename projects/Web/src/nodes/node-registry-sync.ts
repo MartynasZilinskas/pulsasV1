@@ -66,6 +66,7 @@ function startRun(url: string) {
     nodeRegistryStore.setState(({ loadGeneration }) => ({
         loadGeneration: loadGeneration + 1,
         loadStatus: "loading",
+        minimumHopPrefixBytes: null,
         syncStatus: "requested",
         loadError: null,
         syncError: null,
@@ -150,6 +151,7 @@ async function loadRegistry(run: RegistryRun) {
             applyRegistryPage(
                 nodes,
                 page.minimumAdvertPrefixBytes,
+                page.minimumHopPrefixBytes,
                 pageInfo.hasNextPage ? undefined : seenIds,
             );
 

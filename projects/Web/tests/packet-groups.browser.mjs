@@ -167,6 +167,7 @@ test("Groups use authoritative history, bounded evidence and shared reception se
         holdMembership,
         holdReception,
         pathHops,
+        minimumHopPrefixBytes = 1,
         mappedReception,
         displacePath = false,
         failPath = false,
@@ -420,6 +421,7 @@ test("Groups use authoritative history, bounded evidence and shared reception se
             {
                 NodeRegistry: {
                     minimumAdvertPrefixBytes: 1,
+                    minimumHopPrefixBytes,
                     meshNodes: nodes(
                         mappedReception
                             ? [
@@ -483,6 +485,7 @@ test("Groups use authoritative history, bounded evidence and shared reception se
                     meshPacketReceptions: nodes([hearing(other), hearing(rx), failure]),
                 },
                 PacketReceptionOverview: {
+                    minimumHopPrefixBytes,
                     meshPacketReceptionById:
                         v.id === standalone
                             ? failure
@@ -1187,6 +1190,77 @@ test("Groups use authoritative history, bounded evidence and shared reception se
             updated = 0;
         }
     });
+    await t.test(
+        "excluded prefixes retain the wire route and signed advert, never candidate actions",
+        async () => {
+            const selected = hearing(other, [{ prefix: "a1" }, { prefix: "a1" }]);
+            try {
+                for (const historical of [false, true]) {
+                    minimumHopPrefixBytes = historical ? 2 : 1;
+                    mappedReception = {
+                        ...selected,
+                        pathAssessment: {
+                            pathKind: "FLOOD_HISTORY",
+                            status: historical ? "RESOLVED" : "POLICY_EXCLUDED",
+                            hops: selected.packet.pathHops.map(({ prefix }, position) => ({
+                                position,
+                                width: 1,
+                                prefix,
+                                outcome: historical ? "RESOLVED" : "POLICY_EXCLUDED",
+                                selectedCandidate: historical ? { nodeId: relay.id } : null,
+                                preferredCandidate: historical
+                                    ? { publicKey: relay.publicKey }
+                                    : null,
+                            })),
+                        },
+                    };
+                    const start = requests.length;
+                    await page.goto(`${origin}/packets?packetMode=receptions&reception=${other}`);
+                    const inspector = page.locator(`[data-overview-reception="${other}"]`);
+                    const path = inspector.getByRole("region", { name: "Path", exact: true });
+                    await path.getByText(/Excluded by policy: these prefixes/).waitFor();
+                    assert.match(await path.innerText(), /2 hops/);
+                    assert.match(await path.innerText(), /Prefix width 1 byte/);
+                    assert.deepEqual(await path.locator(".ks-hop-prefix").allTextContents(), [
+                        "a1",
+                        "a1",
+                    ]);
+                    await inspector
+                        .getByRole("region", { name: "Summary", exact: true })
+                        .locator(`a[href="/nodes/${advertiser.id}"]`)
+                        .waitFor();
+                    const result = await page.evaluate(async () => {
+                        const { agent } = await import("/tests/app-agent.mjs");
+                        const hop = agent
+                            .snapshot()
+                            .find(
+                                (item) =>
+                                    item.component === "button" &&
+                                    /Inspect hop 1.*Excluded by policy/.test(item.label),
+                            );
+                        return hop && agent.act({ steps: [{ ref: hop.ref, action: "press" }] });
+                    });
+                    assert.ok(result?.ok, result?.error?.message);
+                    const picker = page.getByRole("dialog", { name: /^Hop 1/ });
+                    await picker.getByText(/too short for hop matching/).waitFor();
+                    assert.equal(await picker.getByRole("radio").count(), 0);
+                    assert.equal(
+                        await picker.getByRole("button", { name: /Evidence|Open Node/ }).count(),
+                        0,
+                    );
+                    await page.keyboard.press("Escape");
+                    assert.ok(
+                        !requests
+                            .slice(start)
+                            .some(({ operationName }) => operationName === "PacketPathCandidates"),
+                    );
+                }
+            } finally {
+                mappedReception = undefined;
+                minimumHopPrefixBytes = 1;
+            }
+        },
+    );
     await t.test("an empty direct route only reports that no hops remain", async () => {
         const selected = hearing(other);
         mappedReception = {

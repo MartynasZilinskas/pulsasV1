@@ -82,6 +82,7 @@ function begin() {
         assert.match(query, /meshNodes\(first: 100, after: \$after\)/);
         assert.match(query, /\blastReceivedAt\b/);
         assert.match(query, /\bregionCode\b/);
+        assert.match(query, /\bminimumHopPrefixBytes\b/);
         return new Promise((resolve) =>
             requests.push({ ...variables, signal: init.signal, resolve }),
         );
@@ -95,6 +96,7 @@ async function page(index, nodes, endCursor = null, hasNextPage = endCursor !== 
         Response.json({
             data: {
                 minimumAdvertPrefixBytes: null,
+                minimumHopPrefixBytes: 3,
                 meshNodes: {
                     edges: nodes.map((node) => ({ node })),
                     pageInfo: { hasNextPage, endCursor },
@@ -154,6 +156,7 @@ test("makes each page available and indexes repeated entries by node ID, not pub
 
     await page(0, [node("a", "Tentative", "abcd")], "next");
     assert.equal(getMeshNode("a").name, "Tentative");
+    assert.equal(nodeRegistryStore.getState().minimumHopPrefixBytes, 3);
     assert.equal(nodeRegistryStore.getState().loadStatus, "loading");
     assert.equal(requests[1].after, "next");
     assert.equal(liveActivityStore.getState().transportStatus, "connecting");

@@ -669,7 +669,11 @@ test(
             let data;
             switch (operationName) {
                 case "NodeRegistry":
-                    data = { meshNodes: connection([registryNode]), minimumAdvertPrefixBytes: 2 };
+                    data = {
+                        meshNodes: connection([registryNode]),
+                        minimumAdvertPrefixBytes: 2,
+                        minimumHopPrefixBytes: 1,
+                    };
                     break;
                 case "NodeObservers":
                     data = { observers: connection([]) };
@@ -762,6 +766,7 @@ test(
                     assert.doesNotMatch(query, /\bassessedAt\b/);
                     const { observer } = reception(id);
                     data = {
+                        minimumHopPrefixBytes: 1,
                         meshPacketReceptionById: {
                             ...reception(id),
                             observer: {

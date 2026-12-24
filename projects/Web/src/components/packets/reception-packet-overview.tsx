@@ -53,6 +53,11 @@ function PathNotes({ path }: { path: ExactPacket["path"] }) {
         );
     return (
         <>
+            {path.status === "Excluded by policy" && (
+                <p className="reception-packet-note">
+                    Excluded by policy: these prefixes are too short for hop matching.
+                </p>
+            )}
             {path.status === "Unsupported" && (
                 <p className="reception-path-warning" data-tone="amber">
                     <span aria-hidden="true">⚠</span>
@@ -148,6 +153,11 @@ export function PathDetails({
             {(path.kind === "direct" || path.kind === "flood") && !isEmptyPath(path) && (
                 <div className="group-line group-meta">
                     {path.kind === "direct" && <span>Remaining route</span>}
+                    {path.status === "Excluded by policy" && (
+                        <span>
+                            {path.hops.length} {path.hops.length === 1 ? "hop" : "hops"}
+                        </span>
+                    )}
                     <span>
                         Prefix width{" "}
                         {path.prefixWidth === null
@@ -249,7 +259,7 @@ function PacketPrefixes({ path }: { path: ExactPacket["path"] }) {
                 const { candidates } = hop;
                 const candidatesUnknown = hop.outcome === "Unknown" && candidates?.length === 0;
                 const candidateCount =
-                    candidates === undefined
+                    candidates === undefined || hop.outcome === "Excluded by policy"
                         ? undefined
                         : candidatesUnknown
                           ? "Candidates unknown"
@@ -282,9 +292,11 @@ function PacketPrefixes({ path }: { path: ExactPacket["path"] }) {
                         <AccordionPanel className="reception-packet-hop-details">
                             {candidates?.length === 0 && (
                                 <p className="reception-packet-note">
-                                    {candidatesUnknown
-                                        ? "No candidate assessment recorded."
-                                        : "No matching candidates."}
+                                    {hop.outcome === "Excluded by policy"
+                                        ? "This prefix is too short for hop matching."
+                                        : candidatesUnknown
+                                          ? "No candidate assessment recorded."
+                                          : "No matching candidates."}
                                 </p>
                             )}
                             {!!candidates?.length && (

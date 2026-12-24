@@ -134,7 +134,7 @@ export function mapReceptionResponse(operationName, variables) {
     if (operationName === "PacketReceptionOverview" || operationName === "PacketPathCandidates") {
         const reception = mapReceptions.find(({ id }) => id === variables.id);
         if (!reception) throw new Error(`Unexpected reception ${variables.id}`);
-        return { meshPacketReceptionById: reception };
+        return { minimumHopPrefixBytes: 1, meshPacketReceptionById: reception };
     }
     if (operationName === "PacketGroupHistory")
         return { meshPacketGroups: receptionConnection([parent]) };

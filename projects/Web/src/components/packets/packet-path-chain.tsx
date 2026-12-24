@@ -39,7 +39,7 @@ export type PacketPathHop = {
     prefix: string;
     preferredPublicKey?: string;
     candidates: readonly PacketPathCandidate[];
-    outcome?: "Resolved" | "Ambiguous" | "Unresolved" | "Unknown";
+    outcome?: "Resolved" | "Ambiguous" | "Unresolved" | "Unknown" | "Excluded by policy";
     candidateNote?: string;
 };
 export type PacketPathIndicator =
@@ -67,13 +67,20 @@ export function hopModel({ candidates, outcome, candidateNote }: PacketPathHop) 
     const weak = total - strong;
     const weakMarks = Math.min(3, strong ? weak : Math.max(0, weak - 1));
     const strongMarks = Math.min(3 - weakMarks, Math.max(0, strong - 1));
-    const counts = candidateNote ?? `${strong} strong · ${weak} weak`;
+    const excluded = outcome === "Excluded by policy";
+    const counts = excluded
+        ? "Matching disabled"
+        : (candidateNote ?? `${strong} strong · ${weak} weak`);
     return {
         total,
         empty: !total && !candidateNote,
         counts,
-        evidence: candidateNote ?? `${total} ${total === 1 ? "candidate" : "candidates"}`,
-        detail: `${outcome ? `${outcome} · ` : ""}${!total && !candidateNote ? "No candidates for this prefix." : counts}`,
+        evidence: excluded
+            ? counts
+            : (candidateNote ?? `${total} ${total === 1 ? "candidate" : "candidates"}`),
+        detail: excluded
+            ? "Excluded by policy · This prefix is too short for hop matching."
+            : `${outcome ? `${outcome} · ` : ""}${!total && !candidateNote ? "No candidates for this prefix." : counts}`,
         marks: [
             ...Array.from({ length: weakMarks }, () => "Weak"),
             ...Array.from({ length: strongMarks }, () => "Strong"),

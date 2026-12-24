@@ -16,10 +16,10 @@ using static Pulsas.PacketProcessing.Contracts.Paths.IPathAssessmentManager.Asse
 
 namespace Pulsas.PacketProcessing.Core.Paths;
 
-public class PathAssessmentManager(TrackingDbContext database, IClock clock)
+public class PathAssessmentManager(TrackingDbContext database, IClock clock, HopPrefixPolicy policy)
     : IPathAssessmentManager
 {
-    public const string PolicyVersion = "neighbours-reception-v1";
+    private readonly string policyVersion = $"neighbours-reception-v2-min{policy.MinimumBytes}";
 
     public async Task<Either<AssessReceptionError, Unit>> AssessReceptionAsync(
         AssessReceptionInput input,
@@ -114,7 +114,9 @@ public class PathAssessmentManager(TrackingDbContext database, IClock clock)
         var isSupported = unsupported == Option<PathAssessmentStatus>.None;
         var assessedAt = clock.GetCurrentInstant();
         var advertiser =
-            packet.HasRecordedAssociation && isSupported
+            packet.HasRecordedAssociation
+            && isSupported
+            && (frame.PathCount == 0 || frame.PathWidth >= policy.MinimumBytes)
                 ? VerifiedAdvertiser(reception.Packet!.Content)
                 : Option<string>.None;
         var hops =
@@ -149,7 +151,7 @@ public class PathAssessmentManager(TrackingDbContext database, IClock clock)
             {
                 ReceptionId = reception.Id,
                 AssessedAt = assessedAt,
-                PolicyVersion = PolicyVersion,
+                PolicyVersion = policyVersion,
                 AdmitsNeighbourEvidence = advertiser != Option<string>.None,
                 Result = PathAssessmentSnapshot.Write(result),
             }
@@ -206,7 +208,6 @@ public class PathAssessmentManager(TrackingDbContext database, IClock clock)
         CancellationToken cancellationToken
     )
     {
-        var knowledge = await LoadKnowledgeAsync(packet, frame, advertiser, cancellationToken);
         var prefixes = Enumerable
             .Range(0, frame.PathCount)
             .Select(i =>
@@ -214,6 +215,23 @@ public class PathAssessmentManager(TrackingDbContext database, IClock clock)
             )
             .ToImmutableArray();
         await AttachPathAsync(packet, frame, prefixes, cancellationToken);
+        if (frame.PathWidth < policy.MinimumBytes)
+        {
+            return
+            [
+                .. prefixes.Select(
+                    (prefix, position) =>
+                        new PathHopAssessment(
+                            position,
+                            frame.PathWidth,
+                            prefix,
+                            PathHopOutcome.PolicyExcluded,
+                            []
+                        )
+                ),
+            ];
+        }
+        var knowledge = await LoadKnowledgeAsync(packet, frame, advertiser, cancellationToken);
         var matches = new Dictionary<string, CatalogueNode[]>(StringComparer.Ordinal);
         CatalogueNode[] Candidates(string prefix)
         {
@@ -263,6 +281,7 @@ public class PathAssessmentManager(TrackingDbContext database, IClock clock)
 
     internal static PathAssessmentStatus GetStatus(ImmutableArray<PathHopAssessment> hops) =>
         hops.IsEmpty ? PathAssessmentStatus.Empty
+        : hops[0].Outcome == PathHopOutcome.PolicyExcluded ? PathAssessmentStatus.PolicyExcluded
         : hops.All(h => h.Outcome == PathHopOutcome.Resolved) ? PathAssessmentStatus.Resolved
         : hops.Any(h => h.Outcome == PathHopOutcome.Resolved) ? PathAssessmentStatus.Partial
         : PathAssessmentStatus.Unresolved;
@@ -322,7 +341,8 @@ public class PathAssessmentManager(TrackingDbContext database, IClock clock)
                 && (
                     observation.FirstHopPrefix == null
                         ? targets.Contains(observer.PublicKey[0])
-                        : targets.Contains(observation.FirstHopPrefix![0])
+                        : observation.FirstHopPrefix!.Length >= policy.MinimumBytes
+                            && targets.Contains(observation.FirstHopPrefix![0])
                 )
             select new
             {

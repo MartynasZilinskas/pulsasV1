@@ -42,6 +42,9 @@ if (deliveryEnabled)
     );
     builder.Services.AddSingleton<IClock>(SystemClock.Instance);
     builder.Services.AddScoped<IAdvertNodeManager, AdvertNodeManager>();
+    builder.Services.AddSingleton(
+        HopPrefixPolicy.Read(builder.Configuration[HopPrefixPolicy.ConfigurationKey])
+    );
     builder.Services.AddScoped<IPathAssessmentManager, PathAssessmentManager>();
     builder.Services.AddSingleton<IReportReceiver, ReportReceiver>();
     builder.Services.AddScoped<IReportIngestionManager, ReportIngestionManager>();

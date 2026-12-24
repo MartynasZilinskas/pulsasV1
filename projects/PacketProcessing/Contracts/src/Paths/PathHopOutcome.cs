@@ -9,4 +9,5 @@ public enum PathHopOutcome
     Resolved,
     Unresolved,
     Ambiguous,
+    PolicyExcluded,
 }

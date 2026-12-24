@@ -17,6 +17,7 @@ const edge = (id, pathKey, packet = {}) => ({
         observer: { name: "Listener", publicKey: "O" },
         packet: {
             routeType: "FLOOD",
+            pathPrefixWidth: "ONE_BYTE",
             pathHops: [...pathKey].map((prefix) => ({ prefix })),
             payload: { __typename: "AdvertPayload", signatureStatus: "VERIFIED", publicKey: "S" },
             ...packet,
@@ -39,7 +40,7 @@ test("eleven receptions preserve four histories and count six distinct A → B s
         (key, i) => edge(String(i), key),
     );
     const assessments = new Map(rows.map(({ node, pathKey }) => [node.id, route(pathKey)]));
-    const { paths, segments, scene } = groupGeography(rows, assessments, anchors);
+    const { paths, segments, scene } = groupGeography(rows, assessments, anchors, 1);
     assert.equal(paths.size, 4);
     const support = (id) => segments.find((segment) => segment.id === id)?.support;
     assert.deepEqual(
@@ -50,7 +51,7 @@ test("eleven receptions preserve four histories and count six distinct A → B s
     assert.equal(support("S>A").length, 9);
     assert.equal(support("S>O"), undefined);
     assert.ok(scene.paths.every((line) => line.confidence === "strong"));
-    const isolated = groupGeography(rows, assessments, anchors, "AB");
+    const isolated = groupGeography(rows, assessments, anchors, 1, "AB");
     assert.deepEqual(
         isolated.segments.map((item) => [item.id, item.support.length]),
         [
@@ -64,8 +65,8 @@ test("eleven receptions preserve four histories and count six distinct A → B s
 test("selecting a branch keeps its color and hides other paths and their markers", () => {
     const rows = [edge("1", "ABD"), edge("2", "ACD"), edge("3", "ACD")];
     const assessments = new Map(rows.map(({ node, pathKey }) => [node.id, route(pathKey)]));
-    const pending = groupGeography(rows, new Map([["2", route("ACD")]]), anchors);
-    const all = groupGeography(rows, assessments, anchors);
+    const pending = groupGeography(rows, new Map([["2", route("ACD")]]), anchors, 1);
+    const all = groupGeography(rows, assessments, anchors, 1);
     const left = all.paths.get("ABD").branch;
     const right = all.paths.get("ACD").branch;
     assert.ok(left >= 0 && right >= 0 && left !== right);
@@ -90,7 +91,7 @@ test("selecting a branch keeps its color and hides other paths and their markers
         ["ABD", left],
         ["ACD", right],
     ]) {
-        const focused = groupGeography(rows, assessments, anchors, selected);
+        const focused = groupGeography(rows, assessments, anchors, 1, selected);
         assert.deepEqual(
             focused.mappedPaths,
             new Map([
@@ -111,7 +112,7 @@ test("selecting a branch keeps its color and hides other paths and their markers
             new Set(`S${selected}O`),
         );
     }
-    assert.deepEqual(groupGeography(rows, assessments, anchors, "unloaded").scene, {
+    assert.deepEqual(groupGeography(rows, assessments, anchors, 1, "unloaded").scene, {
         paths: [],
         markers: [],
     });
@@ -140,9 +141,21 @@ test("long paths use one color each, including after the first eight branches", 
                 },
             ]),
         );
-        const rows = [edge("long", key, { pathHops: hops })];
+        const rows = [
+            edge("long", key, {
+                pathHops: hops,
+                pathPrefixWidth: width === 1 ? "ONE_BYTE" : "TWO_BYTES",
+            }),
+        ];
         const assessments = new Map([["long", { ...route(""), hops }]]);
-        const { scene, mappedPaths } = groupGeography(rows, assessments, points, key, branches);
+        const { scene, mappedPaths } = groupGeography(
+            rows,
+            assessments,
+            points,
+            width,
+            key,
+            branches,
+        );
         assert.equal(scene.paths.length, length - 1);
         assert.equal(scene.markers.length, length);
         assert.ok([...scene.paths, ...scene.markers].every((item) => item.branch === length - 1));
@@ -170,7 +183,7 @@ test("conflicts retain both resolutions; no bridging or repeated, direct, TRACE 
     assessments.set("unlocated", route("ABC", "AXC"));
     assessments.get("unsupported").status = "UNSUPPORTED_WIDTH";
     assessments.set("none", null);
-    const { segments, paths } = groupGeography(rows, assessments, anchors);
+    const { segments, paths } = groupGeography(rows, assessments, anchors, 1);
     const supporters = (key) => segments.find((s) => s.id === key)?.support.map((item) => item.id);
     assert.deepEqual(supporters("A>B"), ["first", "loop"]);
     assert.deepEqual(supporters("A>D"), ["second"]);
@@ -178,4 +191,33 @@ test("conflicts retain both resolutions; no bridging or repeated, direct, TRACE 
     assert.equal(supporters("A>C"), undefined);
     assert.match(paths.get("ABC").notes.join(" "), /Conflicting assessments at hop 2/);
     assert.deepEqual(supporters("C>O"), ["first", "second", "ambiguous", "missing", "unlocated"]);
+});
+
+test("hop policy preserves the recorded route and full-key endpoints but not inferred relays", () => {
+    const rows = [edge("old", "AB", { pathHops: [{ prefix: "aa" }, { prefix: "bb" }] })];
+    const stored = route("AB");
+    stored.hops[0].prefix = "aa";
+    stored.hops[1].prefix = "bb";
+    const assessments = new Map([["old", stored]]);
+    const map = (minimum) => groupGeography(rows, assessments, anchors, minimum);
+    assert.equal(map(1).segments.length, 3);
+    assert.deepEqual(map(null).segments, []);
+    function assertExcluded(minimum) {
+        const { scene, paths, segments, mappedPaths } = map(minimum);
+        assert.equal(paths.get("AB").label, "aa → bb");
+        assert.match(paths.get("AB").notes.join(" "), /Excluded by policy/);
+        assert.deepEqual(
+            scene.markers.map((marker) => marker.id),
+            ["S", "O"],
+        );
+        assert.deepEqual(scene.paths, []);
+        assert.deepEqual(segments, []);
+        assert.equal(mappedPaths.size, 0);
+    }
+    assertExcluded(2);
+    stored.status = "POLICY_EXCLUDED";
+    assertExcluded(1);
+    stored.status = "PARTIAL";
+    stored.hops[0].outcome = "POLICY_EXCLUDED";
+    assertExcluded(1);
 });
