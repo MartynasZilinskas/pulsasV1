@@ -53,6 +53,7 @@ public partial class PathAssessmentIntegrationTests(ITestOutputHelper output)
             ("meshTrafficSummary", summaryQuery, 3),
             ("meshTrafficTrend", TrendQuery, 1),
             ("meshTrafficDistributions", DistributionQuery, 2),
+            ("meshTrafficDistributions", RoutingQuery, 3),
         ];
         foreach (var (root, query, commands) in queries)
         {
@@ -206,6 +207,20 @@ public partial class PathAssessmentIntegrationTests(ITestOutputHelper output)
                     );
                     break;
                 default:
+                    if (query == RoutingQuery)
+                    {
+                        var routing = data.GetProperty("routing");
+                        foreach (var mix in new[] { "routeCounts", "scopeCounts", "pathCounts" })
+                        {
+                            Assert.Equal(
+                                expectedReceptions,
+                                routing
+                                    .GetProperty(mix)
+                                    .EnumerateArray()
+                                    .Sum(r => r.GetProperty("count").GetInt64())
+                            );
+                        }
+                    }
                     Assert.Equal(
                         128,
                         data.GetProperty("frameSizeBytes").GetProperty("sampleCount").GetInt64()

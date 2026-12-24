@@ -1,0 +1,87 @@
+query TrafficOverview($from: Instant!, $to: Instant!, $filter: MeshTrafficFilterInput) {
+    meshTrafficSummary(from: $from, to: $to, filter: $filter) {
+        from
+        to
+        historyCoverage
+        receptionCount
+        wirePacketCount
+        sharedPayloadCount
+        activeObserverCount
+        activeRegionCount
+        packetTypeCounts {
+            packetType
+            count
+        }
+        snr {
+            sampleCount
+            average
+        }
+        rssi {
+            sampleCount
+            average
+        }
+    }
+    meshTrafficTrend(from: $from, to: $to, filter: $filter) {
+        from
+        to
+        historyCoverage
+        intervalSeconds
+        buckets {
+            from
+            to
+            receptionCount
+            wirePacketCount
+            sharedPayloadCount
+            snr {
+                sampleCount
+                average
+            }
+            rssi {
+                sampleCount
+                average
+            }
+        }
+    }
+}
+
+fragment TrafficHistogram on MeshTrafficDistribution {
+    sampleCount
+    buckets {
+        lowerInclusive
+        upperExclusive
+        count
+    }
+}
+
+query TrafficDistributions($from: Instant!, $to: Instant!, $filter: MeshTrafficFilterInput) {
+    meshTrafficDistributions(from: $from, to: $to, filter: $filter) {
+        from
+        to
+        historyCoverage
+        routing {
+            routeCounts {
+                routeType
+                count
+            }
+            scopeCounts {
+                kind
+                count
+            }
+            pathCounts {
+                kind
+                length
+                widthBytes
+                count
+            }
+        }
+        frameSizeBytes {
+            ...TrafficHistogram
+        }
+        snr {
+            ...TrafficHistogram
+        }
+        rssi {
+            ...TrafficHistogram
+        }
+    }
+}

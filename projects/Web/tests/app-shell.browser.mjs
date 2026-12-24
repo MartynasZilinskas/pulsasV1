@@ -213,6 +213,104 @@ test("Analytics keeps excluded floods visible and separates filtered ambiguity f
     );
 });
 
+test("Mesh traffic separates empty history from failure and carries its exact selection to Packets", async () => {
+    const observer = "706d69b6-fba0-4d4a-8d55-f92bac784777";
+    await withShell({ viewport: { width: 320, height: 600 } }, async (page) => {
+        const reads = [];
+        let fail = true;
+        await page.route("**/graphql", async (route) => {
+            const { operationName, variables } = route.request().postDataJSON();
+            const connection = (node) => ({ edges: [{ node }], pageInfo: { hasNextPage: false } });
+            if (operationName === "PacketFilterOptions") {
+                const observers = connection({ id: observer, name: "Hilltop", publicKey: "ABCD" });
+                const regions = connection({ code: "KUN" });
+                return route.fulfill({ json: { data: { observers, regions } } });
+            }
+            if (!["TrafficOverview", "TrafficDistributions"].includes(operationName))
+                return route.fallback();
+            reads.push(variables);
+            const { from, to } = variables;
+            const range = { from, to, historyCoverage: "UNKNOWN" };
+            const absent = { sampleCount: 0, average: null };
+            const histogram = { sampleCount: 0, buckets: [] };
+            const data =
+                operationName === "TrafficOverview"
+                    ? {
+                          meshTrafficSummary: {
+                              ...range,
+                              receptionCount: 0,
+                              wirePacketCount: 0,
+                              sharedPayloadCount: 0,
+                              activeObserverCount: 0,
+                              activeRegionCount: 0,
+                              packetTypeCounts: [],
+                              snr: absent,
+                              rssi: absent,
+                          },
+                          meshTrafficTrend: { ...range, intervalSeconds: 900, buckets: [] },
+                      }
+                    : {
+                          meshTrafficDistributions: fail
+                              ? null
+                              : {
+                                    ...range,
+                                    frameSizeBytes: histogram,
+                                    rssi: histogram,
+                                    snr: histogram,
+                                    routing: { routeCounts: [], scopeCounts: [], pathCounts: [] },
+                                },
+                      };
+            return route.fulfill({ json: { data } });
+        });
+        await page.goto(`${origin}/analytics`);
+        await assertSection(page, "Analytics");
+        assert.deepEqual(reads, []);
+        const quality = page.getByRole("tab", { name: "Path quality" });
+        const traffic = page.getByRole("tab", { name: "Mesh traffic" });
+        await quality.press("ArrowRight");
+        await page.keyboard.press("Enter");
+        await page.getByRole("alert").getByText("Couldn’t load mesh traffic").waitFor();
+        const empty = page.getByText("No stored receptions match this selection.");
+        assert.equal(await empty.count(), 0);
+        fail = false;
+        await page.getByRole("button", { name: "Try again" }).click();
+        await empty.waitFor();
+        await page.getByText(/History coverage is unknown/).waitFor();
+        await page.getByRole("radio", { name: "30d" }).click();
+        for (const [label, value] of [
+            [/Receiving region/, "KUN"],
+            [/Observer/, "Hilltop"],
+            [/Packet type/, "Group text"],
+        ]) {
+            await page.getByRole("combobox", { name: label }).press("Enter");
+            await page.getByRole("option", { name: value, exact: true }).click();
+            await empty.waitFor();
+        }
+        await assertNoOverflow(page);
+        const { from, to, filter } = reads.at(-1);
+        assert.deepEqual(reads.at(-2), reads.at(-1));
+        assert.equal(Date.parse(to) - Date.parse(from), 30 * 86400000);
+        assert.deepEqual(filter, {
+            regionCodes: ["KUN"],
+            observerIds: [observer],
+            packetTypes: ["GROUP_TEXT"],
+        });
+        const link = page.getByRole("link", { name: "View receptions" });
+        const url = new URL(await link.getAttribute("href"), origin);
+        assert.equal(url.pathname, "/packets");
+        assert.equal(url.searchParams.get("packetMode"), "receptions");
+        for (const [key, values] of Object.entries(filter))
+            assert.deepEqual(JSON.parse(url.searchParams.get(key)), values);
+        assert.equal(Date.parse(url.searchParams.get("from")), Date.parse(from));
+        assert.equal(Date.parse(url.searchParams.get("to")), Date.parse(to));
+        await quality.click();
+        await page.getByRole("radio", { name: "24h", checked: true }).waitFor();
+        await traffic.click();
+        await page.getByRole("radio", { name: "30d", checked: true }).waitFor();
+        assert.match(await page.getByRole("combobox", { name: /Observer/ }).innerText(), /Hilltop/);
+    });
+});
+
 test("desktop header reaches every section and keeps an understated footer at the bottom", async () => {
     await withShell({ viewport: { width: 1440, height: 900 } }, async (page) => {
         const nav = page.getByRole("navigation", { name: "Main navigation" });

@@ -13,7 +13,7 @@ public interface IMeshTrafficReadManager
         CancellationToken cancellationToken
     );
     Task<Distributions> ReadDistributionsAsync(
-        TrafficWindow window,
+        DistributionInput input,
         CancellationToken cancellationToken
     );
     Task<Option<ObserverActivity>> ReadObserverActivityAsync(
@@ -97,7 +97,48 @@ public interface IMeshTrafficReadManager
 
     public record SignalSummary(long SampleCount, Option<double> Average);
 
-    public record Distributions(Distribution FrameSizeBytes, Distribution Snr, Distribution Rssi);
+    public record DistributionInput(TrafficWindow Window, bool IncludeRouting);
+
+    public record Distributions(
+        Distribution FrameSizeBytes,
+        Distribution Snr,
+        Distribution Rssi,
+        Option<Routing> Routing
+    );
+
+    public record Routing(
+        ImmutableArray<RouteCount> Routes,
+        ImmutableArray<ScopeCount> Scopes,
+        ImmutableArray<PathCount> Paths
+    );
+
+    public record RouteCount(Option<RouteType> RouteType, long Count);
+
+    public record ScopeCount(TrafficScopeKind Kind, long Count);
+
+    public record PathCount(
+        TrafficPathKind Kind,
+        Option<int> Length,
+        Option<int> WidthBytes,
+        long Count
+    );
+
+    public enum TrafficScopeKind
+    {
+        Public,
+        Unresolved,
+        Unscoped,
+        Unavailable,
+    }
+
+    public enum TrafficPathKind
+    {
+        FloodHistory,
+        DirectRemainingRoute,
+        TraceProgress,
+        Empty,
+        Unknown,
+    }
 
     public record Distribution(long SampleCount, ImmutableArray<DistributionBucket> Buckets);
 

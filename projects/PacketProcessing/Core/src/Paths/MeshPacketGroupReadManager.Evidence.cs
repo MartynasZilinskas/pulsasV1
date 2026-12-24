@@ -1,9 +1,7 @@
 using System.Collections.Immutable;
 using System.Data;
-using System.Text.RegularExpressions;
 using Microsoft.EntityFrameworkCore;
 using NodaTime;
-using Pulsas.MeshCore.Packets;
 using Pulsas.PacketProcessing.Contracts.Paths;
 using Pulsas.Persistence;
 using Pulsas.Persistence.Receptions;
@@ -28,55 +26,25 @@ public partial class MeshPacketGroupReadManager
     // '!' sorts before every hex digit, including when one prefix is shorter.
     // TRACE carries a progress length, never a sequence of repeater identities.
     private static IQueryable<Hearing> WithPath(IQueryable<MeshPacketReception> rows) =>
-        from r in rows
-        let p = r.Packet!
-        let width = p.PathPrefixWidth
-        let trace = p.Type == PacketType.Trace
-        let length = trace ? (int?)p.TraceProgressLength : p.PathPrefixes!.Length
-        let sequence = trace ? "" : string.Join("!", p.PathPrefixes!)
-        let supported = p.Content.PayloadVersion == MeshCorePacket.SupportedPayloadVersion
-            && width >= 1
-            && width <= 3
-            && length >= 0
-            && length <= 63
-            && length * width <= PacketCodec.MaximumPathLength
-            && (
-                trace
-                || (
-                    p.PathPrefixes != null
-                    && (
-                        length == 0
-                        || (
-                            sequence.Length == length * (2 * width + 1) - 1
-                            && Regex.IsMatch(
-                                sequence,
-                                "^([0-9a-f]{"
-                                    + (2 * width).ToString()
-                                    + "}!)*[0-9a-f]{"
-                                    + (2 * width).ToString()
-                                    + "}$"
-                            )
-                        )
-                    )
-                )
-            )
-        let kind = trace ? "T"
-        : p.RouteType == RouteType.Flood || p.RouteType == RouteType.TransportFlood ? "F"
+        from path in RecordedPath.Project(rows)
+        let r = path.Reception
+        let kind = path.Trace ? "T"
+        : path.Flood ? "F"
         : "D"
         select new Hearing
         {
-            GroupId = p.ContentId,
+            GroupId = r.Packet!.ContentId,
             Id = r.Id,
             Time = r.ArrivedAt,
             ObserverId = r.ObserverId,
             Key = EF.Functions.Collate(
-                supported
-                    ? (100 + length!.Value).ToString()
+                path.Supported
+                    ? (100 + path.Length!.Value).ToString()
                         + ":"
-                        + sequence
+                        + path.Sequence
                         + "!"
                         + kind
-                        + width.ToString()
+                        + r.Packet.PathPrefixWidth.ToString()
                     : Unknown,
                 "C"
             ),

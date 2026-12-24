@@ -920,6 +920,31 @@ type MeshTrafficDistributions {
   snr: MeshTrafficDistribution!
   "RSSI values in dBm, one sample per matching reception with a stored reading."
   rssi: MeshTrafficDistribution!
+  "Independent route, public scope status and recorded path distributions. Each counts matching receptions, including those without a linked packet."
+  routing: MeshTrafficRouting!
+}
+
+type MeshTrafficPathCount {
+  kind: TrafficPathKind!
+  length: Int
+  widthBytes: Int
+  count: Long!
+}
+
+type MeshTrafficRouteCount {
+  routeType: RouteType
+  count: Long!
+}
+
+type MeshTrafficRouting {
+  "Null route means no linked packet."
+  routeCounts: [MeshTrafficRouteCount!]!
+    @listSize(assumedSize: 5, requireOneSlicingArgument: false)
+  scopeCounts: [ScopeCount!]!
+    @listSize(assumedSize: 4, requireOneSlicingArgument: false)
+  "Encoded length and width, null for unknown formats. TRACE records progress, direct records a remaining route, neither counts completed hops."
+  pathCounts: [MeshTrafficPathCount!]!
+    @listSize(assumedSize: 355, requireOneSlicingArgument: false)
 }
 
 type MeshTrafficSignalSummary {
@@ -1085,6 +1110,11 @@ type ResponsePayload implements PacketPayload & DecodedPayload {
   type: Int!
   destinationHash: String
   sourceHash: String
+}
+
+type ScopeCount {
+  kind: TrafficScopeKind!
+  count: Long!
 }
 
 type TextPayload implements PacketPayload & DecodedPayload {
@@ -1316,6 +1346,21 @@ enum RouteType {
   FLOOD
   DIRECT
   TRANSPORT_DIRECT
+}
+
+enum TrafficPathKind {
+  FLOOD_HISTORY
+  DIRECT_REMAINING_ROUTE
+  TRACE_PROGRESS
+  EMPTY
+  UNKNOWN
+}
+
+enum TrafficScopeKind {
+  PUBLIC
+  UNRESOLVED
+  UNSCOPED
+  UNAVAILABLE
 }
 
 scalar Cursor

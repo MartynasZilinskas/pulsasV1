@@ -51,6 +51,9 @@ all three windows and follows the scoped share into the packet browser. The
 For directed neighbors and flood hop quality, set `PULSAS_EVIDENCE_WEB_SMOKE=1`
 and filter to `FullyQualifiedName~Directed_evidence` with the same prerequisites.
 
+For traffic totals, signals, distributions and filtered arrival drill-down, use
+`PULSAS_TRAFFIC_WEB_SMOKE=1` with `FullyQualifiedName~Mesh_traffic_analytics`.
+
 ## Broker and executable
 
 Set `PULSAS_WORKER_MQTT_ENDPOINT` to the approved disposable WebSocket broker

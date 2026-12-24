@@ -15,6 +15,7 @@ export default defineConfig({
             "@tanstack/react-router",
             "@ui-sdk/react/accordion",
             "@ui-sdk/react/segmented-control",
+            "@ui-sdk/react/tabs",
             "graphql",
             "graphql-ws",
             "zustand",

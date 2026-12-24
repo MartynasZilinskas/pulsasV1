@@ -1,56 +1,89 @@
-.app-section.path-quality {
+.app-section.analytics {
     max-inline-size: 64rem;
     margin-inline: auto;
-    container: quality / inline-size;
+    container: analytics / inline-size;
     overflow-wrap: anywhere;
     font-variant-numeric: tabular-nums;
 }
-.path-quality :is(h1, h2, h3, ul, p) {
+.analytics :is(h1, h2, h3, h4, ul, p, dl, dd) {
     margin: 0;
 }
-.path-quality h2 {
+.analytics h1 {
+    border: 0;
+    padding-block-end: 0.5rem;
+}
+.analytics [data-slot="tabs-list"] {
+    display: flex;
+    gap: 1.25rem;
+    border-block-end: 1px solid var(--ks-rule);
+}
+.analytics [data-slot="tabs-tab"] {
+    font: inherit;
+    font-weight: 600;
+    color: var(--ks-muted);
+    border: 0;
+    border-block-end: 3px solid transparent;
+    background: transparent;
+    padding: 0.625rem 0;
+    cursor: pointer;
+}
+.analytics [data-slot="tabs-tab"][data-selected] {
+    color: var(--ks-accent);
+    border-color: currentColor;
+}
+.analytics [data-slot="tabs-tab"]:hover {
+    color: var(--ks-ink);
+}
+.analytics :is(button, a, [tabindex="0"]):focus-visible {
+    outline: 2px solid var(--ks-focus);
+    outline-offset: 2px;
+}
+.analytics h2 {
     font-size: 1.25rem;
     margin-block-start: 1.25rem;
 }
-.path-quality h3 {
+.analytics h3 {
     font-size: 1rem;
 }
-.path-quality section {
+.analytics section {
     margin-block-start: 1.5rem;
 }
-.path-quality p {
+.analytics p {
     margin-block-start: 0.25rem;
     color: var(--ks-muted);
 }
-.path-quality :is(p[role="status"], p + p) {
+.analytics :is(p[role="status"], p + p) {
     color: var(--ks-ink);
     margin-block-start: 0.75rem;
 }
-.quality-filters {
+.analytics-filters {
     display: grid;
     grid-template-columns: auto minmax(0, 1fr) minmax(0, 1.5fr);
     align-items: end;
     gap: 0.75rem 1rem;
     margin-block: 1rem;
 }
-.quality-filters > div {
+.mesh-traffic .analytics-filters {
+    grid-template-columns: auto minmax(0, 1fr) minmax(0, 1.5fr) minmax(0, 1fr);
+}
+.analytics-filters > div {
     display: grid;
     grid-template-columns: minmax(0, 1fr);
     gap: 0.25rem;
     font: 0.8125rem/1.35 var(--ks-sans);
     color: var(--ks-muted);
 }
-.quality-filters .nodes-filter button {
+.analytics-filters .nodes-filter button {
     inline-size: 100%;
 }
-.quality-filters svg {
+.analytics-filters svg {
     inline-size: 1rem;
     block-size: 1rem;
 }
-.quality-filters .observation-period {
+.analytics-filters .observation-period {
     --packets-toolbar-target: 2rem;
 }
-.path-quality table {
+.analytics table {
     table-layout: fixed;
     inline-size: 100%;
     border-collapse: collapse;
@@ -58,28 +91,28 @@
     text-align: end;
     margin-block-start: 0.75rem;
 }
-.path-quality :is(th, td) {
+.analytics :is(th, td) {
     text-align: inherit;
     padding: 0.5rem 0.75rem;
     border-block-end: 1px solid var(--ks-rule);
 }
-.path-quality th:first-child {
+.analytics th:first-child {
     text-align: start;
     inline-size: 32%;
 }
-.path-quality thead {
+.analytics thead {
     background: var(--ks-chrome-heading);
     vertical-align: top;
 }
-.path-quality thead span {
+.analytics thead span {
     display: block;
     color: var(--ks-muted);
     font-weight: 400;
 }
-.path-quality tbody th {
+.analytics tbody th {
     font-weight: 500;
 }
-.path-quality tbody tr:hover {
+.analytics tbody tr:hover {
     background: var(--ks-chrome);
 }
 .path-quality ul {
@@ -116,33 +149,41 @@
 .quality-repeaters a:hover {
     text-decoration-thickness: 2px;
 }
-@container quality (width < 38rem) {
-    .quality-filters {
+@container analytics (width < 44rem) {
+    .mesh-traffic .analytics-filters {
         grid-template-columns: repeat(2, minmax(0, 1fr));
     }
-    .quality-filters > div:first-child {
+    .mesh-traffic .analytics-filters > div:first-child {
+        justify-self: start;
+    }
+}
+@container analytics (width < 38rem) {
+    .path-quality .analytics-filters {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+    .path-quality .analytics-filters > div:first-child {
         grid-column: 1 / -1;
         justify-self: start;
     }
-    .path-quality :is(th, td) {
+    .analytics :is(th, td) {
         padding: 0.5rem 0.25rem;
         font-size: 0.8125rem;
     }
 }
-@container quality (width < 22rem) {
-    .quality-filters {
+@container analytics (width < 22rem) {
+    .analytics .analytics-filters {
         grid-template-columns: minmax(0, 1fr);
     }
-    .path-quality :is(th, td) {
+    .analytics :is(th, td) {
         padding-inline: 0.125rem;
         font-size: 0.75rem;
     }
 }
 @media (pointer: coarse) {
-    .quality-filters .observation-period {
+    .analytics-filters .observation-period {
         --packets-toolbar-target: 2.75rem;
     }
-    .quality-filters .nodes-filter button {
+    .analytics-filters .nodes-filter button {
         min-block-size: 2.75rem;
     }
 }

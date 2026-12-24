@@ -21,6 +21,20 @@ public partial class PathAssessmentIntegrationTests
         }
         """;
 
+    private const string RoutingFields = """
+        routing {
+          routeCounts { routeType count }
+          scopeCounts { kind count }
+          pathCounts { kind length widthBytes count }
+        }
+        """;
+
+    private const string RoutingQuery = $$"""
+        query ($from: Instant!, $to: Instant!, $filter: MeshTrafficFilterInput) {
+          meshTrafficDistributions(from: $from, to: $to, filter: $filter) { {{DistributionFields}} {{RoutingFields}} }
+        }
+        """;
+
     [PgmqFact]
     public async Task Mesh_traffic_distributions_keep_wire_and_reception_samples_separate()
     {
@@ -137,6 +151,50 @@ public partial class PathAssessmentIntegrationTests
             "HC0047"
         );
         Assert.Equal(beforeCombined + 3, reads.Count);
+
+        var detailed = combined.Replace(
+            DistributionFields,
+            DistributionFields + "\n" + RoutingFields,
+            StringComparison.Ordinal
+        );
+        var routed = await PostTrafficQueryAsync(client, detailed, from, to, null, token);
+        Assert.False(routed.TryGetProperty("errors", out _), routed.ToString());
+        Assert.Equal(beforeCombined + 7, reads.Count);
+        var routing = routed
+            .GetProperty("data")
+            .GetProperty("meshTrafficDistributions")
+            .GetProperty("routing");
+        var routes = routing.GetProperty("routeCounts").EnumerateArray().ToArray();
+        Assert.Equal(
+            1,
+            Assert
+                .Single(routes, r => r.GetProperty("routeType").ValueKind == JsonValueKind.Null)
+                .GetProperty("count")
+                .GetInt64()
+        );
+        Assert.Equal(
+            3,
+            Assert
+                .Single(routes, r => r.GetProperty("routeType").GetString() == "FLOOD")
+                .GetProperty("count")
+                .GetInt64()
+        );
+        var paths = routing
+            .GetProperty("pathCounts")
+            .EnumerateArray()
+            .ToDictionary(p => p.GetProperty("kind").GetString()!);
+        Assert.Equal(2, paths["EMPTY"].GetProperty("count").GetInt64());
+        Assert.Equal(1, paths["FLOOD_HISTORY"].GetProperty("widthBytes").GetInt32());
+        Assert.Equal(JsonValueKind.Null, paths["UNKNOWN"].GetProperty("length").ValueKind);
+        Assert.Equal(
+            1,
+            Assert
+                .Single(routing.GetProperty("scopeCounts").EnumerateArray(), s =>
+                    s.GetProperty("kind").GetString() == "UNAVAILABLE"
+                )
+                .GetProperty("count")
+                .GetInt64()
+        );
 
         // Check the full numeric range on the distribution read, which does not average values.
         await SetSignalsAsync(first, double.MinValue, int.MinValue);

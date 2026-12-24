@@ -19,18 +19,21 @@ public partial class MeshTrafficReadManager
     private const int RssiStep = 10;
 
     public async Task<Distributions> ReadDistributionsAsync(
-        TrafficWindow window,
+        DistributionInput input,
         CancellationToken cancellationToken
     )
     {
         await using var db = await dbFactory.CreateDbContextAsync(cancellationToken);
-        var receptions = FilterReceptions(db.MeshPacketReceptions, window);
+        var receptions = FilterReceptions(db.MeshPacketReceptions, input.Window);
         await using var transaction = await db.Database.BeginTransactionAsync(
             IsolationLevel.RepeatableRead,
             cancellationToken
         );
         var frameSizes = await ReadFrameSizesAsync(db, receptions, cancellationToken);
         var signals = await ReadSignalPairsAsync(receptions, cancellationToken);
+        var routing = input.IncludeRouting
+            ? await ReadRoutingAsync(receptions, cancellationToken)
+            : Option<Routing>.None;
         await transaction.CommitAsync(cancellationToken);
 
         return new(
@@ -41,7 +44,8 @@ public partial class MeshTrafficReadManager
                 RssiUpper,
                 RssiStep,
                 SignalCounts(signals, row => row.Rssi)
-            )
+            ),
+            routing
         );
     }
 

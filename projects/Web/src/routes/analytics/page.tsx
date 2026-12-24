@@ -1,4 +1,7 @@
+"use client";
+
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
+import { Tabs, TabsList, TabsPanel, TabsTab } from "@ui-sdk/react/tabs";
 import { useState } from "react";
 import { LoadingState, SectionError } from "../../components/ui/generic-states";
 import { PathQualityDocument, type PathQualityQuery } from "../../generated/graphql";
@@ -8,6 +11,7 @@ import { ListFilter, RegionSelect } from "../nodes/list-filter";
 import { NodeLink } from "../nodes/node-link";
 import { packetCount } from "../nodes/observer-values";
 import { ObservationPeriod, observationRange, type Period } from "../observation-period";
+import { MeshTraffic } from "./mesh-traffic";
 import "../nodes/page.css";
 import "./page.css";
 
@@ -26,10 +30,32 @@ const outcomes = [
 ] as const;
 
 export default function AnalyticsPage() {
+    const [view, setView] = useState<string | null>("quality");
+    return (
+        <section className="app-section analytics" aria-labelledby="section-heading">
+            <h1 id="section-heading">Analytics</h1>
+            <Tabs value={view} activation="manual" onValueChange={setView}>
+                <TabsList aria-label="Analytics view">
+                    <TabsTab value="quality">Path quality</TabsTab>
+                    <TabsTab value="traffic">Mesh traffic</TabsTab>
+                </TabsList>
+                <TabsPanel value="quality" className="path-quality" keepMounted>
+                    <PathQuality active={view === "quality"} />
+                </TabsPanel>
+                <TabsPanel value="traffic" className="mesh-traffic" keepMounted>
+                    <MeshTraffic active={view === "traffic"} />
+                </TabsPanel>
+            </Tabs>
+        </section>
+    );
+}
+
+function PathQuality({ active }: { active: boolean }) {
     const [period, setPeriod] = useState<Period>("24h");
     const [regionCode, setRegion] = useState<string>();
     const [observerId, setObserver] = useState<string>();
     const query = useQuery({
+        enabled: active,
         queryKey: ["path-quality", period, regionCode, observerId],
         queryFn: async ({ signal }) => {
             const result = await packetGraphQL().request({
@@ -46,18 +72,18 @@ export default function AnalyticsPage() {
     });
     const observers = new Set(query.data?.observers);
     if (observerId) observers.add(observerId);
-    const labels = useObserverLabels(observers.size > 0);
+    const labels = useObserverLabels(active && observers.size > 0);
+    if (!active) return null;
     const items = [...observers].map((id) => ({ value: id, label: labels.get(id) ?? id }));
     items.sort((a, b) => a.label.localeCompare(b.label));
     return (
-        <section className="app-section path-quality" aria-labelledby="section-heading">
-            <h1 id="section-heading">Analytics</h1>
+        <>
             <h2>Flood hop quality</h2>
             <p>
                 Each hop in a recorded flood path counts once. Direct routes, traces and empty paths
                 are not counted. These figures don’t measure packet loss.
             </p>
-            <div className="quality-filters" role="group" aria-label="Flood hop filters">
+            <div className="analytics-filters" role="group" aria-label="Flood hop filters">
                 <div>
                     <span>Period</span>
                     <ObservationPeriod label="Quality period" value={period} onChange={setPeriod} />
@@ -91,7 +117,7 @@ export default function AnalyticsPage() {
                     <Collisions collisions={query.data.collisions} />
                 </>
             )}
-        </section>
+        </>
     );
 }
 
