@@ -5,7 +5,45 @@ and issues `PULSAS-N`. This mapping grants no write access.
 
 Run `mise run check-slop` after the final implementation edits. Fix findings
 caused by the task; report unrelated findings or blocked checks. Never change the
-baseline to make a task pass. Restore requires the usual approval.
+baseline to make a task pass.
+
+## Dependency restores and security updates
+
+For authorized development in this repository, restore declared NuGet packages,
+.NET tools, and npm dependencies from existing configured sources. Use
+`--ignore-scripts` for npm restores and updates.
+
+When a documented CVE affects a resolved version, apply the smallest compatible
+non-major update that fixes it, updating a parent dependency if necessary.
+Include only required manifest and lockfile changes. Review the diff, confirm
+the resolved version is no longer affected, and run affected builds and tests.
+
+New sources, install scripts, disabling checks, major updates, and unrelated
+upgrades require separate approval.
+
+## Standing permissions for PULSAS-145 through PULSAS-159
+
+Only for these issues in this repository:
+
+- Make one local commit per completed, reviewed, and verified issue on the
+  user-selected working branch. Include only that issue's changes.
+- Start and stop task-owned local Aspire runs using
+  `projects/AppHost/Pulsas.AppHost.csproj` in Development with
+  `DisposableData=true`. Verify that database resource `pulsas` targets the
+  run's disposable `pulsas_dev` before dropping or recreating it, running
+  DatabaseSetup's normal EF migrations, or importing local fixtures.
+- Create, use, and remove separate disposable loopback PostGIS/PGMQ databases,
+  queues, MQTT brokers, and test-owned listeners. Run Worker integration suites
+  only against these disposable services, following
+  `tests/Pulsas.Worker.Tests/README.md`.
+- Discover endpoints, check readiness, and inspect non-secret diagnostics for
+  these runs and services. Run Playwright in Chromium and Firefox, generate
+  synthetic database traffic, and publish and consume test MQTT messages
+  against these targets only.
+
+Verify target ownership before destructive actions. Never take over occupied
+ports, reset a database server, or delete retained databases or persistent
+volumes. Stop and ask if the target or its isolation is uncertain.
 
 ## C# decisions
 
