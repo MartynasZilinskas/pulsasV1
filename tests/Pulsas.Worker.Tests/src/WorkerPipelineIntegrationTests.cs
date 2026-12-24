@@ -460,6 +460,41 @@ public partial class WorkerPipelineIntegrationTests
                 {
                     return;
                 }
+                var savedHops = await database
+                    .ResolvedHops.OrderBy(h => h.ReceptionId)
+                    .ThenBy(h => h.Position)
+                    .Select(h => new
+                    {
+                        h.ReceptionId,
+                        h.Position,
+                        h.NodeId,
+                        h.Width,
+                    })
+                    .ToArrayAsync(token);
+                await database.ResolvedHops.ExecuteDeleteAsync(token);
+                await database.ReceptionPathAssessments.ExecuteUpdateAsync(
+                    update => update.SetProperty(a => a.HopsProjected, false),
+                    token
+                );
+                await RunSetupAsync();
+                Assert.False(
+                    await database.ReceptionPathAssessments.AnyAsync(a => !a.HopsProjected, token)
+                );
+                await RunSetupAsync(rebuild: true);
+                Assert.Equal(
+                    savedHops,
+                    await database
+                        .ResolvedHops.OrderBy(h => h.ReceptionId)
+                        .ThenBy(h => h.Position)
+                        .Select(h => new
+                        {
+                            h.ReceptionId,
+                            h.Position,
+                            h.NodeId,
+                            h.Width,
+                        })
+                        .ToArrayAsync(token)
+                );
                 var relay = await database.MeshNodes.SingleAsync(n => n.Name == "Relay", token);
                 var source = await database.MeshNodes.SingleAsync(n => n.Name == "Sender", token);
                 var pair = await database
@@ -527,7 +562,7 @@ public partial class WorkerPipelineIntegrationTests
                 return;
             }
 
-            async Task RunSetupAsync()
+            async Task RunSetupAsync(bool rebuild = false)
             {
                 var info = new ProcessStartInfo("dotnet")
                 {
@@ -537,6 +572,10 @@ public partial class WorkerPipelineIntegrationTests
                 info.ArgumentList.Add(
                     Path.Combine(AppContext.BaseDirectory, "Pulsas.DatabaseSetup.dll")
                 );
+                if (rebuild)
+                {
+                    info.ArgumentList.Add("--RebuildResolvedHops=true");
+                }
                 info.Environment.Clear();
                 info.Environment["PATH"] = Environment.GetEnvironmentVariable("PATH");
                 info.Environment["DOTNET_ENVIRONMENT"] = "Development";

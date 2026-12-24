@@ -154,8 +154,15 @@ public class PathAssessmentManager(TrackingDbContext database, IClock clock, Hop
                 PolicyVersion = policyVersion,
                 AdmitsNeighbourEvidence = advertiser != Option<string>.None,
                 Result = PathAssessmentSnapshot.Write(result),
+                HopsProjected = true,
             }
         );
+        if (result.Status is PathAssessmentStatus.Resolved or PathAssessmentStatus.Partial)
+        {
+            database.ResolvedHops.AddRange(
+                ResolvedHopProjection.Select(reception.Id, PathAssessmentSnapshot.Summarize(result))
+            );
+        }
 
         try
         {

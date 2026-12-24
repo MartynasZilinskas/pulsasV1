@@ -21,6 +21,13 @@ dotnet ef migrations has-pending-model-changes --project projects/Persistence
   not backfilled. A snapshot represents processing-time knowledge, not historical
   replay. Don't infer a route from coordinates, unverified associations, or an
   absent assessment.
+- `ResolvedHops`: stop older Worker writers before running DatabaseSetup. It
+  indexes previously saved selections in transactions of up to 100 assessments.
+  Re-run setup after an interruption; completed pages are skipped. To explicitly
+  rebuild the lookup from retained assessments run DatabaseSetup with
+  `--RebuildResolvedHops=true`. This does not reassess packets, rematch deleted
+  nodes or change the original evidence. A missing assessment is not a zero-hop
+  result. Readers apply the active prefix minimum to the index.
 - For `LinkChatMessagesToSinglePayloads`, back up first, stop old Worker writers,
   migrate, and start matched Worker and Gateway versions. The old message ID stays
   on the earliest retained payload (lowest payload ID without receptions).

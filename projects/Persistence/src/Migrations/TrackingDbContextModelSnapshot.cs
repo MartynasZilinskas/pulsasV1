@@ -705,13 +705,37 @@ namespace Pulsas.Persistence.Migrations
 
                 b.Property<Instant>("AssessedAt").HasColumnType("timestamp with time zone");
 
+                b.Property<bool>("HopsProjected")
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("boolean")
+                    .HasDefaultValue(false);
+
                 b.Property<string>("PolicyVersion").IsRequired().HasColumnType("text");
 
                 b.Property<string>("Result").IsRequired().HasColumnType("jsonb");
 
                 b.HasKey("ReceptionId");
 
+                b.HasIndex("HopsProjected", "ReceptionId");
+
                 b.ToTable("reception_path_assessments", (string)null);
+            });
+
+            modelBuilder.Entity("Pulsas.Persistence.Paths.ResolvedHop", b =>
+            {
+                b.Property<Guid>("ReceptionId").HasColumnType("uuid");
+
+                b.Property<short>("Position").HasColumnType("smallint");
+
+                b.Property<Guid>("NodeId").HasColumnType("uuid");
+
+                b.Property<short>("Width").HasColumnType("smallint");
+
+                b.HasKey("ReceptionId", "Position");
+
+                b.HasIndex("NodeId", "ReceptionId", "Position");
+
+                b.ToTable("resolved_hops", (string)null);
             });
 
             modelBuilder.Entity("Pulsas.Persistence.Paths.StoredCandidateNeighbourSupport", b =>
@@ -1138,6 +1162,21 @@ namespace Pulsas.Persistence.Migrations
                     .WithMany()
                     .HasForeignKey("ReceptionId")
                     .OnDelete(DeleteBehavior.Restrict)
+                    .IsRequired();
+            });
+
+            modelBuilder.Entity("Pulsas.Persistence.Paths.ResolvedHop", b =>
+            {
+                b.HasOne("Pulsas.Persistence.Nodes.MeshNode", null)
+                    .WithMany()
+                    .HasForeignKey("NodeId")
+                    .OnDelete(DeleteBehavior.Cascade)
+                    .IsRequired();
+
+                b.HasOne("Pulsas.Persistence.Paths.ReceptionPathAssessment", null)
+                    .WithMany()
+                    .HasForeignKey("ReceptionId")
+                    .OnDelete(DeleteBehavior.Cascade)
                     .IsRequired();
             });
 

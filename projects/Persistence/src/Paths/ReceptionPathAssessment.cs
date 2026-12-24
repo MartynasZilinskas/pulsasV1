@@ -10,4 +10,7 @@ public class ReceptionPathAssessment
     public required string PolicyVersion { get; init; }
     public bool AdmitsNeighbourEvidence { get; init; }
     public required string Result { get; init; }
+
+    // Projection bookkeeping only. The recorded result and policy are immutable.
+    public bool HopsProjected { get; set; }
 }

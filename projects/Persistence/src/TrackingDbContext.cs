@@ -24,6 +24,7 @@ public class TrackingDbContext(DbContextOptions<TrackingDbContext> options) : Db
     public DbSet<PathStep> PathSteps => Set<PathStep>();
     public DbSet<ReceptionPathAssessment> ReceptionPathAssessments =>
         Set<ReceptionPathAssessment>();
+    public DbSet<ResolvedHop> ResolvedHops => Set<ResolvedHop>();
     public DbSet<PathStepCandidate> PathStepCandidates => Set<PathStepCandidate>();
     public DbSet<Chat.Channel> Channels => Set<Chat.Channel>();
     public DbSet<Chat.ChatMessage> ChatMessages => Set<Chat.ChatMessage>();
@@ -61,11 +62,32 @@ public class TrackingDbContext(DbContextOptions<TrackingDbContext> options) : Db
         assessment.HasKey(row => row.ReceptionId);
         assessment.Property(row => row.ReceptionId).ValueGeneratedNever();
         assessment.Property(row => row.Result).HasColumnType("jsonb");
+        assessment.Property(row => row.HopsProjected).HasDefaultValue(false);
+        assessment.HasIndex(row => new { row.HopsProjected, row.ReceptionId });
         assessment
             .HasOne<MeshPacketReception>()
             .WithMany()
             .HasForeignKey(row => row.ReceptionId)
             .OnDelete(DeleteBehavior.Restrict);
+        var resolved = model.Entity<ResolvedHop>();
+        resolved.ToTable("resolved_hops");
+        resolved.HasKey(row => new { row.ReceptionId, row.Position });
+        resolved.HasIndex(row => new
+        {
+            row.NodeId,
+            row.ReceptionId,
+            row.Position,
+        });
+        resolved
+            .HasOne<ReceptionPathAssessment>()
+            .WithMany()
+            .HasForeignKey(row => row.ReceptionId)
+            .OnDelete(DeleteBehavior.Cascade);
+        resolved
+            .HasOne<MeshNode>()
+            .WithMany()
+            .HasForeignKey(row => row.NodeId)
+            .OnDelete(DeleteBehavior.Cascade);
         var packet = model.Entity<MeshPacket>();
         packet.ToTable("packets", table =>
         {

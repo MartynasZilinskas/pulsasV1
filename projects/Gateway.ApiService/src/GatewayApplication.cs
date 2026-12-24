@@ -76,6 +76,7 @@ public static class GatewayApplication
             );
             builder.Services.TryAddSingleton<INodeRegistryReadManager, NodeRegistryReadManager>();
             builder.Services.TryAddSingleton<INodeActivityManager, NodeActivityManager>();
+            builder.Services.TryAddSingleton<IResolvedHopManager, ResolvedHopManager>();
             builder.Services.AddSingleton(services => new PostgresSubscriptionListener(
                 new NpgsqlConnectionStringBuilder(connection.ConnectionString)
                 {

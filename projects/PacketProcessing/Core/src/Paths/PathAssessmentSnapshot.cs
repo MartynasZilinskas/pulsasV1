@@ -163,7 +163,7 @@ internal static class PathAssessmentSnapshot
         return snapshot;
     }
 
-    private static AssessmentSummary Summarize(PathAssessmentResult result) =>
+    internal static AssessmentSummary Summarize(PathAssessmentResult result) =>
         new(
             result.PathKind,
             result.Status,

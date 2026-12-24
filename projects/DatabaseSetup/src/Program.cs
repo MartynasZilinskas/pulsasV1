@@ -4,6 +4,7 @@ using Microsoft.Extensions.Hosting;
 using NodaTime;
 using Pulsas.PacketProcessing.Core.Geography;
 using Pulsas.PacketProcessing.Core.Ingestion;
+using Pulsas.PacketProcessing.Core.Paths;
 using Pulsas.Persistence;
 using Pulsas.Persistence.Regions;
 
@@ -58,6 +59,11 @@ else
     {
         await database.Database.MigrateAsync(cancellation.Token);
         await ObserverNodes.BackfillAsync(database, cancellation.Token);
+        await ResolvedHopProjection.BackfillAsync(
+            database,
+            builder.Configuration.GetValue<bool>("RebuildResolvedHops"),
+            cancellation.Token
+        );
         Console.WriteLine("Pulsas database migrations applied.");
     }
     if (builder.Configuration["GeographyCatalogue"] is { } path)

@@ -991,6 +991,17 @@ public partial class PathAssessmentIntegrationTests
             support.GetProperty("SourceReceptionId").GetGuid() == supportId
         );
         var earlierJson = await ReadSnapshotTextAsync(database, earlierId, token);
+        var lookup = new ResolvedHopManager(database, database.Policy);
+        var resolved = Assert.Single((await ProjectedAsync(lookup, earlierId, token)).Hops);
+        Assert.Equal(earlierCandidate.GetProperty("NodeId").GetGuid(), resolved.NodeId);
+        Assert.Equal(0, resolved.Position);
+        Assert.Equal(
+            resolved,
+            Assert.Single(await lookup.ReadRepeaterAsync(new(resolved.NodeId, 1), token))
+        );
+        Assert.Empty(
+            (await ProjectedAsync(new ResolvedHopManager(database, new()), earlierId, token)).Hops
+        );
 
         // A wider probe must not borrow a first-hop observation disabled since ingestion.
         var wide = PacketCodec.Encode(
@@ -1124,6 +1135,48 @@ public partial class PathAssessmentIntegrationTests
             candidate.GetProperty("Confidence").GetString() == "Strong"
         );
         Assert.Equal(earlierJson, await ReadSnapshotTextAsync(database, earlierId, token));
+        Assert.Equal(
+            resolved,
+            Assert.Single((await ProjectedAsync(lookup, earlierId, token)).Hops)
+        );
+        var noMatch = await ProjectedAsync(lookup, laterId, token);
+        Assert.True(noMatch.Projected);
+        Assert.Empty(noMatch.Hops);
+        await using (var replay = database.CreateDbContext())
+        {
+            await using var tx = await replay.Database.BeginTransactionAsync(token);
+            var manager = new PathAssessmentManager(replay, SystemClock.Instance, new(3));
+            var repeated = await manager.AssessReceptionAsync(new(earlierId), token);
+            Assert.True(repeated.Match(left: _ => false, right: _ => true));
+            Assert.False(replay.ChangeTracker.HasChanges());
+            await tx.CommitAsync(token);
+        }
+        await using (var setup = database.CreateDbContext())
+        {
+            await setup.ResolvedHops.ExecuteDeleteAsync(token);
+            await setup.ReceptionPathAssessments.ExecuteUpdateAsync(
+                update => update.SetProperty(a => a.HopsProjected, false),
+                token
+            );
+            Assert.False((await ProjectedAsync(lookup, earlierId, token)).Projected);
+            await using var concurrent = database.CreateDbContext();
+            await Task.WhenAll(
+                ResolvedHopProjection.BackfillAsync(setup, false, token),
+                ResolvedHopProjection.BackfillAsync(concurrent, false, token)
+            );
+            Assert.Equal(
+                resolved,
+                Assert.Single((await ProjectedAsync(lookup, earlierId, token)).Hops)
+            );
+            Assert.True((await ProjectedAsync(lookup, laterId, token)).Projected);
+            await ResolvedHopProjection.BackfillAsync(setup, true, token);
+            Assert.Equal(
+                resolved,
+                Assert.Single((await ProjectedAsync(lookup, earlierId, token)).Hops)
+            );
+            Assert.Empty((await ProjectedAsync(lookup, laterId, token)).Hops);
+            Assert.Equal(earlierJson, await ReadSnapshotTextAsync(database, earlierId, token));
+        }
 
         var secondDetail = await ReadReceptionGraphQLAsync(client, laterId, token);
         Assert.Equal(
@@ -1163,6 +1216,7 @@ public partial class PathAssessmentIntegrationTests
             token
         );
         var unsupported = await ReadReceptionGraphQLAsync(client, unsupportedId, token);
+        Assert.Empty((await ProjectedAsync(lookup, unsupportedId, token)).Hops);
         Assert.Equal(
             "UNSUPPORTED_DIRECT_ASSESSMENT",
             unsupported.GetProperty("pathAssessment").GetProperty("status").GetString()
@@ -1178,6 +1232,10 @@ public partial class PathAssessmentIntegrationTests
             );
         }
         var pending = await ReadReceptionGraphQLAsync(client, pendingId, token);
+        Assert.Equal(
+            Option<IResolvedHopManager.ReceptionHops>.None,
+            await lookup.ReadReceptionAsync(new(pendingId), token)
+        );
         Assert.Equal(pendingId, pending.GetProperty("id").GetGuid());
         Assert.Equal(JsonValueKind.Null, pending.GetProperty("pathAssessment").ValueKind);
         await AssertLegacyPacketVisibilityAsync(database, client, unsupportedId, token);
@@ -1196,6 +1254,19 @@ public partial class PathAssessmentIntegrationTests
             assessmentCommands,
             token
         );
+        // The boundary fixture left a malformed snapshot. A failed rebuild must
+        // neither mark it complete nor erase other selections in its page.
+        await using (var setup = database.CreateDbContext())
+        {
+            await Assert.ThrowsAsync<JsonException>(() =>
+                ResolvedHopProjection.BackfillAsync(setup, true, token)
+            );
+            Assert.False((await ProjectedAsync(lookup, pendingId, token)).Projected);
+            Assert.Equal(
+                resolved,
+                Assert.Single((await ProjectedAsync(lookup, earlierId, token)).Hops)
+            );
+        }
         var beforeOverBudget = gatewayReads.Count;
         var rejected = await PostGraphqlQueryAsync(
             client,
@@ -1214,6 +1285,15 @@ public partial class PathAssessmentIntegrationTests
         Assert.Equal(beforeOverBudget, gatewayReads.Count);
         await gateway.StopAsync(token);
     }
+
+    private static async Task<IResolvedHopManager.ReceptionHops> ProjectedAsync(
+        IResolvedHopManager lookup,
+        Guid receptionId,
+        CancellationToken cancellationToken
+    ) =>
+        (await lookup.ReadReceptionAsync(new(receptionId), cancellationToken)).GetOrElse(() =>
+            throw new InvalidOperationException("Missing assessment.")
+        );
 
     private static async Task AssertLegacyReceptionBrowserAsync(
         TestDatabase database,
@@ -2710,6 +2790,14 @@ public partial class PathAssessmentIntegrationTests
                 using var result = await ReadAssessmentAsync(database, id, token);
                 var hop = Assert.Single(result.RootElement.GetProperty("Hops").EnumerateArray());
                 var excluded = width < minimum;
+                var credits = (
+                    await ProjectedAsync(
+                        new ResolvedHopManager(database, database.Policy),
+                        id,
+                        token
+                    )
+                ).Hops;
+                Assert.Equal(!excluded && width > 1 ? 1 : 0, credits.Length);
                 Assert.Equal(
                     excluded ? "PolicyExcluded"
                         : width == 1 ? "Ambiguous"
@@ -2827,8 +2915,24 @@ public partial class PathAssessmentIntegrationTests
             }
         }
 
+        var lookup = new ResolvedHopManager(database, database.Policy);
+        var credits = new List<IResolvedHopManager.Hop>();
         foreach (var (probe, receptionId) in probes)
         {
+            var projected = await ProjectedAsync(lookup, receptionId, token);
+            Assert.True(projected.Projected);
+            var credited = probe.Split(':')[1] == "O2" && int.Parse(probe.Split(':')[0]) >= minimum;
+            if (credited)
+            {
+                var credit = Assert.Single(projected.Hops);
+                Assert.Equal(probePacketIds[receptionId], credit.PacketId);
+                Assert.Equal(probePathCounts[receptionId] - 1, credit.Position);
+                credits.Add(credit);
+            }
+            else
+            {
+                Assert.Empty(projected.Hops);
+            }
             using var assessment = await ReadAssessmentAsync(database, receptionId, token);
             var hops = assessment.RootElement.GetProperty("Hops").EnumerateArray().ToArray();
             Assert.Equal(probePathCounts[receptionId], hops.Length);
@@ -2862,6 +2966,49 @@ public partial class PathAssessmentIntegrationTests
         }
 
         await using var verified = database.CreateDbContext();
+        var nodeId = Assert.Single(credits.Select(h => h.NodeId).Distinct());
+        var watch = Stopwatch.StartNew();
+        var page = await lookup.ReadRepeaterAsync(new(nodeId, 1), token);
+        var first = Assert.Single(page);
+        var rest = await lookup.ReadRepeaterAsync(
+            new(
+                nodeId,
+                10,
+                Option.Some(new IResolvedHopManager.Cursor(first.ReceptionId, first.Position))
+            ),
+            token
+        );
+        output.WriteLine(
+            $"Branching minimum {minimum}: {1 + rest.Length} hops, two indexed pages in {watch.Elapsed.TotalMilliseconds:F2} ms."
+        );
+        Assert.Equal(credits.OrderBy(h => h.ReceptionId), page.Concat(rest));
+        if (minimum == 1)
+        {
+            await verified
+                .ReceptionPathAssessments.Where(a => a.ReceptionId == first.ReceptionId)
+                .ExecuteDeleteAsync(token);
+            Assert.Equal(
+                rest.ToArray(),
+                (await lookup.ReadRepeaterAsync(new(nodeId, 10), token)).ToArray()
+            );
+            var old = await verified
+                .MeshNodes.AsNoTracking()
+                .SingleAsync(n => n.Id == nodeId, token);
+            await verified
+                .NeighbourObservations.Where(o => o.AdvertiserNodeId == nodeId)
+                .ExecuteDeleteAsync(token);
+            Assert.Equal(
+                1,
+                await verified.MeshNodes.Where(n => n.Id == nodeId).ExecuteDeleteAsync(token)
+            );
+            Assert.Empty(await lookup.ReadRepeaterAsync(new(nodeId, 10), token));
+            old.Id = Guid.CreateVersion7();
+            verified.MeshNodes.Add(old);
+            await verified.SaveChangesAsync(token);
+            await ResolvedHopProjection.BackfillAsync(verified, true, token);
+            Assert.Empty(await lookup.ReadRepeaterAsync(new(old.Id, 10), token));
+            Assert.Empty(await lookup.ReadRepeaterAsync(new(nodeId, 10), token));
+        }
         Assert.Equal(30, await verified.PathHops.CountAsync(token));
         var probeIds = probePacketIds.Values.ToArray();
         var packets = await verified

@@ -28,10 +28,85 @@ public class PathAssessmentSnapshotTests
         Assert.Equal(legacy, JsonSerializer.Serialize(PathAssessmentSnapshot.Restore(json)));
         foreach (var stored in new[] { json, legacy })
         {
-            var hop = Assert.Single(PathAssessmentSnapshot.Read(stored).Hops);
+            var summary = PathAssessmentSnapshot.Read(stored);
+            var hop = Assert.Single(summary.Hops);
             Assert.Equal([count, 0, count], hop.Candidates.Select(c => c.SupportCount));
             Assert.True(hop.Candidates[0].Selected);
+            var credit = Assert.Single(ResolvedHopProjection.Select(Guid.NewGuid(), summary));
+            Assert.Equal(hop.Candidates[0].NodeId, credit.NodeId);
         }
+    }
+
+    [Fact]
+    public void Only_resolved_flood_positions_with_strong_selections_count()
+    {
+        var summary = PathAssessmentSnapshot.Summarize(Assessment(1));
+        var hop = Assert.Single(summary.Hops);
+        var candidate = hop.Candidates[0];
+        var id = Guid.NewGuid();
+        var partial = summary with
+        {
+            Status = PathAssessmentStatus.Partial,
+            Hops =
+            [
+                hop,
+                hop with
+                {
+                    Position = 1,
+                    Outcome = PathHopOutcome.Ambiguous,
+                },
+                hop with
+                {
+                    Position = 2,
+                    Candidates = [candidate with { Selected = false }],
+                },
+                hop with
+                {
+                    Position = 3,
+                    Candidates = [candidate with { Confidence = PathCandidateConfidence.Weak }],
+                },
+                hop with
+                {
+                    Position = 4,
+                },
+                hop with
+                {
+                    Position = 5,
+                    Width = 4,
+                },
+            ],
+        };
+        Assert.Equal(
+            [0, 4],
+            ResolvedHopProjection.Select(id, partial).Select(h => (int)h.Position)
+        );
+        Assert.Empty(
+            ResolvedHopProjection.Select(
+                id,
+                partial with
+                {
+                    PathKind = PathAssessmentKind.DirectRemainingRoute,
+                }
+            )
+        );
+        Assert.Empty(
+            ResolvedHopProjection.Select(
+                id,
+                partial with
+                {
+                    PathKind = PathAssessmentKind.TraceProgress,
+                }
+            )
+        );
+        Assert.Empty(
+            ResolvedHopProjection.Select(
+                id,
+                partial with
+                {
+                    Status = PathAssessmentStatus.PolicyExcluded,
+                }
+            )
+        );
     }
 
     [Fact]
