@@ -97,6 +97,7 @@ export function useNodeDetails(
             status: live?.status ?? observer.status,
             lastStatusAt: live?.lastStatusAt ?? observer.lastStatusAt,
             regionCode: live?.regionCode ?? observer.regionCode,
+            uptimeSeconds: observer.uptimeSeconds == null ? null : Number(observer.uptimeSeconds),
             deviceUptimeSeconds:
                 live?.deviceUptimeSeconds ??
                 (observer.deviceUptimeSeconds == null

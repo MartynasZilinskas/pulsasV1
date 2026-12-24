@@ -471,10 +471,12 @@ export function NodeReceptions({
 export function NodeObserverInfo({
     details,
     observerOnly,
+    full,
     now,
 }: {
     details: Details;
     observerOnly: boolean;
+    full: boolean;
     now: string;
 }) {
     const { observer, activityPending, activityError, retryActivity } = details;
@@ -536,10 +538,21 @@ export function NodeObserverInfo({
                             </dd>
                         </>
                     )}
-                    <dt>Uptime</dt>
+                    <dt>{full ? "Device uptime" : "Uptime"}</dt>
                     <dd>
                         {placeholder || <DeviceUptime seconds={observer?.deviceUptimeSeconds} />}
                     </dd>
+                    {full && (
+                        <>
+                            <dt>Connection duration</dt>
+                            <dd>
+                                {placeholder ||
+                                    (observer?.uptimeSeconds == null
+                                        ? "—"
+                                        : `${packetCount(observer.uptimeSeconds)} s`)}
+                            </dd>
+                        </>
+                    )}
                     <dt>Firmware version</dt>
                     <dd>{placeholder || observer?.firmwareVersion?.trim() || "Unknown"}</dd>
                     <dt>Hardware model</dt>
@@ -547,6 +560,12 @@ export function NodeObserverInfo({
                     <dt>Client</dt>
                     <dd>{placeholder || observer?.clientVersion?.trim() || "Unknown"}</dd>
                 </dl>
+            )}
+            {full && observer && (
+                <p>
+                    Device uptime is time since boot at the last report. Connection duration covers
+                    consecutive online reports.
+                </p>
             )}
         </section>
     );

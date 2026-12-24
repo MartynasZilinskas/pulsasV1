@@ -27,6 +27,7 @@ import { hasPrefixWarning, nodeName, nodePrefix, nodeRole } from "./node-list";
 import { observerName } from "./observer-values";
 import { RepeaterTraffic } from "./repeater-traffic";
 import { NodeNeighbours } from "./node-neighbours";
+import { NodeTelemetry } from "./node-telemetry";
 import "./node-overview.css";
 
 export function Prefix({
@@ -547,6 +548,7 @@ function NodePresentation({
                     {fullRepeater && <NodeNeighbours nodeId={node.id} />}
                 </div>
                 <div className="node-evidence">
+                    {full && <NodeTelemetry nodeId={node.id} now={now} />}
                     {fullRepeater && <RepeaterTraffic nodeId={node.id} />}
                     <NodeReceptions
                         node={node}
@@ -557,7 +559,12 @@ function NodePresentation({
                         layout={layout.receptions}
                     />
                     {node.actsAsObserver && (
-                        <NodeObserverInfo details={details} observerOnly={observerOnly} now={now} />
+                        <NodeObserverInfo
+                            details={details}
+                            observerOnly={observerOnly}
+                            full={full}
+                            now={now}
+                        />
                     )}
                 </div>
             </div>

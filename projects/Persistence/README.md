@@ -78,6 +78,21 @@ RSSI and SNR stay on receptions with their receiving observers. Only use
 supported transmitter evidence (e.g. a direct verified advert), never assign
 the final signal to the advertiser across relays or to each hop.
 
+`meshNodeTelemetry` orders dated readings by sample time, arrival, then ID.
+It shows each source's last value before the upper bound even when the selected
+period is empty. The most recent sample wins across sources; a signed advert
+wins a tie. Direct signal uses server arrival and the receiving observer, never
+the advert timestamp. Unknown timestamps cannot establish timed device readings.
+
+Gauge averages weight individual samples. Changes belong to the later endpoint:
+the first interval may start before the window, and missing fields leave the
+previous endpoint intact. Coverage sums the full elapsed seconds of valid pairs;
+it does not establish uninterrupted observation. A counter drop, observed uptime
+reset, nonpositive interval or airtime increase greater than elapsed seconds
+invalidates that pair. The next comparison uses the new baseline. TX and RX
+utilization are separate percentages of covered time. No valid pair means no
+change estimate, not zero. Device counts do not measure observed forwarding.
+
 ## Region edits and repair
 
 The PostGIS triggers own the derived node region. Do not set it directly. Reload

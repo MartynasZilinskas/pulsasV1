@@ -84,6 +84,7 @@ query NodeActivity($id: ID!, $includeObserver: Boolean!, $observerOnly: Boolean!
             hardwareModel
             clientVersion
             deviceUptimeSeconds
+            uptimeSeconds
             ... @include(if: $observerOnly) {
                 name
                 status

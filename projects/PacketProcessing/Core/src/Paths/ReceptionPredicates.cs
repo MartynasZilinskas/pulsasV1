@@ -1,12 +1,40 @@
 using System.Collections.Immutable;
 using NodaTime;
 using Pulsas.MeshCore.Packets;
+using Pulsas.Persistence;
 using Pulsas.Persistence.Receptions;
 
 namespace Pulsas.PacketProcessing.Core.Paths;
 
 internal static class ReceptionPredicates
 {
+    internal record DirectHearing
+    {
+        public required Guid AdvertiserNodeId { get; init; }
+        public required MeshPacketReception Reception { get; init; }
+    }
+
+    // The observation identifies a packet/observer pair. Require admission per arrival.
+    internal static IQueryable<DirectHearing> DirectAdverts(
+        TrackingDbContext db,
+        IQueryable<MeshPacketReception> receptions
+    ) =>
+        from r in receptions
+        join o in db.NeighbourObservations
+            on new { r.PacketId, r.ObserverId } equals new
+            {
+                PacketId = (Guid?)o.SourcePacketId,
+                o.ObserverId,
+            }
+        join assessment in db.ReceptionPathAssessments on r.Id equals assessment.ReceptionId
+        join advertiser in db.MeshNodes on o.AdvertiserNodeId equals advertiser.Id
+        where
+            o.FirstHopPrefix == null
+            && assessment.AdmitsNeighbourEvidence
+            && r.Association != PacketAssociation.Unverified
+            && advertiser.PublicKey != r.Observer.PublicKey
+        select new DirectHearing { AdvertiserNodeId = o.AdvertiserNodeId, Reception = r };
+
     public static IQueryable<MeshPacketReception> Apply(
         IQueryable<MeshPacketReception> query,
         ImmutableArray<Guid> observerIds,

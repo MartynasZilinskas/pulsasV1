@@ -106,30 +106,14 @@ public partial class MeshTrafficReadManager
         CancellationToken cancellationToken
     )
     {
-        // A stored observation may predate this window. Check admission per hearing.
-        var direct =
-            from r in receptions
-            join o in db.NeighbourObservations
-                on new { r.PacketId, r.ObserverId } equals new
-                {
-                    PacketId = (Guid?)o.SourcePacketId,
-                    o.ObserverId,
-                }
-            join assessment in db.ReceptionPathAssessments on r.Id equals assessment.ReceptionId
-            join advertiser in db.MeshNodes on o.AdvertiserNodeId equals advertiser.Id
-            where
-                o.FirstHopPrefix == null
-                && assessment.AdmitsNeighbourEvidence
-                && r.Association != PacketAssociation.Unverified
-                && advertiser.PublicKey != r.Observer.PublicKey
-            select new { o.AdvertiserNodeId, r.ArrivedAt };
-        var counts = await direct
+        var counts = await ReceptionPredicates
+            .DirectAdverts(db, receptions)
             .GroupBy(_ => 1)
             .Select(g => new
             {
                 Receptions = g.LongCount(),
                 Advertisers = g.Select(x => x.AdvertiserNodeId).Distinct().LongCount(),
-                Last = g.Max(x => x.ArrivedAt),
+                Last = g.Max(x => x.Reception.ArrivedAt),
             })
             .SingleOrDefaultAsync(cancellationToken);
         return new(

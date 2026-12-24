@@ -57,6 +57,9 @@ For traffic totals, signals, distributions and filtered arrival drill-down, use
 For observer activity, exact packet and shared payload comparisons, use
 `PULSAS_OBSERVER_WEB_SMOKE=1` with `FullyQualifiedName~Observer_comparison`.
 
+For signed and status readings, direct signal, source switching, interval statistics
+and empty history, use `PULSAS_TELEMETRY_WEB_SMOKE=1` with `FullyQualifiedName~Node_telemetry`.
+
 ## Broker and executable
 
 Set `PULSAS_WORKER_MQTT_ENDPOINT` to the approved disposable WebSocket broker

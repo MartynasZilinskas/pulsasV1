@@ -144,6 +144,9 @@ type Query {
   "Traffic counts and reception-level signal averages in automatically sized UTC buckets. Bounds are exact [from, to), up to 30 days."
   meshTrafficTrend(from: Instant!, to: Instant!, filter: MeshTrafficFilterInput): MeshTrafficTrend
     @cost(weight: "12001")
+  "Latest retained readings before to and sample-time history in [from, to), up to 30 days. Direct advert signals use server arrival per receiving observer."
+  meshNodeTelemetry(nodeId: ID!, from: Instant!, to: Instant!): MeshNodeTelemetry
+    @cost(weight: "12001")
   "Observed activity for one observer in the exact [from, to) server-arrival window, up to 30 days. Empty counts do not establish downtime."
   observerActivitySummary(
     observerId: ID!
@@ -431,6 +434,14 @@ type MeshNodeNeighbor {
 type MeshNodeRegionActivity {
   regionCode: String!
   lastReceivedAt: Instant!
+}
+
+type MeshNodeTelemetry {
+  from: Instant!
+  to: Instant!
+  intervalSeconds: Int!
+  series: [MeshTelemetrySeries!]!
+    @listSize(assumedSize: 40, requireOneSlicingArgument: false)
 }
 
 type MeshObserver {
@@ -916,6 +927,56 @@ type MeshRepeaterTrafficSlice {
   coveredPayloadCount: Long!
 }
 
+type MeshTelemetryBucket {
+  from: Instant!
+  to: Instant!
+  sampleCount: Int!
+  lastValue: Float
+  minimum: Float
+  maximum: Float
+  average: Float
+  change: Float
+  coveredSeconds: Float
+  utilizationPercent: Float
+  resets: Int
+  stateChanges: Int
+}
+
+type MeshTelemetryReading {
+  value: Float!
+  sampledAt: Instant
+  arrivedAt: Instant!
+  reporterNodeId: ID
+}
+
+type MeshTelemetrySeries {
+  metric: String!
+  source: TelemetrySource!
+  kind: MeasurementKind!
+  unit: String!
+  observerId: ID
+  "Newest sample for the metric, preferring signed evidence on a tie. Signal readings are independent per observer."
+  preferred: Boolean!
+  latest: MeshTelemetryReading!
+  summary: MeshTelemetryStatistics!
+  buckets: [MeshTelemetryBucket!]!
+    @listSize(assumedSize: 120, requireOneSlicingArgument: false)
+}
+
+"Statistics without applicable samples or comparable endpoints are null. Each valid counter interval belongs to its later sample, including the full elapsed time since its baseline."
+type MeshTelemetryStatistics {
+  sampleCount: Int!
+  lastValue: Float
+  minimum: Float
+  maximum: Float
+  average: Float
+  change: Float
+  coveredSeconds: Float
+  utilizationPercent: Float
+  resets: Int
+  stateChanges: Int
+}
+
 type MeshTrafficDistribution {
   sampleCount: Long!
   buckets: [MeshTrafficDistributionBucket!]!
@@ -1240,6 +1301,14 @@ enum FloodOverlapMode {
   SHARED_PAYLOAD
 }
 
+enum MeasurementKind {
+  UNKNOWN
+  GAUGE
+  COUNTER
+  DURATION
+  STATE
+}
+
 enum MeshChannelKind {
   UNKNOWN
   STANDARD_PUBLIC
@@ -1369,6 +1438,12 @@ enum RouteType {
   FLOOD
   DIRECT
   TRANSPORT_DIRECT
+}
+
+enum TelemetrySource {
+  OBSERVER_STATUS
+  SIGNED_SENSOR_ADVERT
+  DIRECT_ADVERT
 }
 
 enum TrafficPathKind {

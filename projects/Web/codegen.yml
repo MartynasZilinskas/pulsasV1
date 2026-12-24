@@ -1,6 +1,7 @@
 schema: ./graphql/gateway.graphql
 documents:
   - ./src/nodes/node-registry.graphql
+  - ./src/routes/nodes/node-telemetry.graphql
   - ./src/routes/analytics/traffic.graphql
   - ./src/routes/analytics/observers.graphql
   - ./src/receptions/live-receptions.graphql

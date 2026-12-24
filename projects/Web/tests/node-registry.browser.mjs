@@ -131,6 +131,11 @@ test(
             if (url.pathname !== "/graphql") return route.continue();
             const { operationName, query, variables } = route.request().postDataJSON();
             const empty = { edges: [], pageInfo: { hasNextPage: false, endCursor: null } };
+            if (operationName === "NodeTelemetry") {
+                const { from, to } = variables;
+                const meshNodeTelemetry = { from, to, intervalSeconds: 900, series: [] };
+                return route.fulfill({ json: { data: { meshNodeTelemetry } } });
+            }
             if (operationName === "NodeNeighbours") {
                 assert.equal(variables.nodeId, relay.id);
                 const days = (Date.parse(variables.to) - Date.parse(variables.from)) / 86400000;
@@ -225,6 +230,7 @@ test(
                 assert.equal(typeof variables.includeObserver, "boolean");
                 assert.match(query, /clientVersion/);
                 assert.match(query, /deviceUptimeSeconds/);
+                assert.match(query, /uptimeSeconds/);
                 if (variables.observerOnly) {
                     const selected = extraNodes.find(({ node }) => node.id === variables.id).node;
                     const observer = observerRows.find(
@@ -261,6 +267,7 @@ test(
                           observer: {
                               id: observerRows[0]?.id,
                               deviceUptimeSeconds: 1965600,
+                              uptimeSeconds: 120,
                               firmwareVersion: "v1.17.0",
                               hardwareModel: "RAK4631",
                               clientVersion:
@@ -1014,6 +1021,13 @@ test(
         await page.waitForURL(`${origin}/nodes/${relay.id}`);
         await page.reload();
         const full = main.getByRole("region", { name: "Node details" });
+        await full
+            .getByRole("region", { name: "Telemetry" })
+            .getByText("No telemetry recorded.")
+            .waitFor();
+        await full.getByText("Device uptime", { exact: true }).waitFor();
+        await full.getByText("Connection duration", { exact: true }).waitFor();
+        await full.getByText("120 s", { exact: true }).waitFor();
         const neighbors = full.getByRole("region", { name: "Neighbors" });
         await neighbors.getByText("No neighbor links observed in this period.").waitFor();
         await neighbors.getByRole("radio", { name: "24h", checked: true }).press("ArrowRight");

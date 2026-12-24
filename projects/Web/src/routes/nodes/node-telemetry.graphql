@@ -1,0 +1,47 @@
+query NodeTelemetry($nodeId: ID!, $from: Instant!, $to: Instant!) {
+    meshNodeTelemetry(nodeId: $nodeId, from: $from, to: $to) {
+        from
+        to
+        intervalSeconds
+        series {
+            metric
+            source
+            kind
+            unit
+            observerId
+            preferred
+            latest {
+                value
+                sampledAt
+                arrivedAt
+                reporterNodeId
+            }
+            summary {
+                sampleCount
+                lastValue
+                minimum
+                maximum
+                average
+                change
+                coveredSeconds
+                utilizationPercent
+                resets
+                stateChanges
+            }
+            buckets {
+                from
+                to
+                sampleCount
+                lastValue
+                minimum
+                maximum
+                average
+                change
+                coveredSeconds
+                utilizationPercent
+                resets
+                stateChanges
+            }
+        }
+    }
+}

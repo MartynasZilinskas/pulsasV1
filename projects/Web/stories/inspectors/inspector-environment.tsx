@@ -148,6 +148,7 @@ function seedNodes(client: QueryClient) {
                           hardwareModel: "Heltec V3",
                           clientVersion: "1.0",
                           deviceUptimeSeconds: 86400,
+                          uptimeSeconds: 120,
                       },
                   }
                 : null,
