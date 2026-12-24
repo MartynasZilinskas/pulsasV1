@@ -6,7 +6,16 @@ import {
     ListboxItemIndicator,
 } from "@ui-sdk/react/listbox";
 import {
+    ScrollArea,
+    ScrollAreaContent,
+    ScrollAreaScrollbar,
+    ScrollAreaThumb,
+    ScrollAreaViewport,
+} from "@ui-sdk/react/scroll-area";
+import {
+    memo,
     useCallback,
+    useEffect,
     useId,
     useLayoutEffect,
     useMemo,
@@ -19,11 +28,34 @@ import {
 import type { EvidenceAnchor } from "../../components/map/map-path-evidence";
 import { NodeAvatar } from "../../components/nodes/node-avatar";
 import { nodeRoles } from "../../components/nodes/node-role";
+import { ReceptionAge } from "../../components/packets/packet-table";
+import { PublicKey } from "../../components/public-key";
 import { LucideGlyph } from "../../components/ui/lucide-glyph";
+import { createTimestampFormatter } from "../../components/ui/timestamp-format";
+import { useRowWindow } from "../../components/ui/use-row-window";
+import { useLastReceivedByKey } from "../../nodes/use-last-received";
+import { trafficTimeZone } from "../packets/packet-traffic-receptions";
 import "./map-node-tools.css";
 
 const rowHeight = 48;
 const overscan = 4;
+const timestamp = createTimestampFormatter(trafficTimeZone);
+
+const AdvertAge = memo(function AdvertAge({ publicKey, now }: { publicKey: string; now: string }) {
+    const key = publicKey.toLowerCase();
+    const lastReceivedAt = useLastReceivedByKey((arrivals) => arrivals.get(key));
+    return lastReceivedAt ? (
+        <ReceptionAge
+            arrivedAt={lastReceivedAt}
+            referenceTime={now}
+            arrivalLabel={`Last verified advert received: ${timestamp.format(Date.parse(lastReceivedAt))}`}
+        />
+    ) : (
+        <span title="Last verified advert arrival unknown">
+            —<span className="ks-visually-hidden">Last verified advert arrival unknown</span>
+        </span>
+    );
+});
 
 type Props = {
     matches: readonly EvidenceAnchor[];
@@ -66,6 +98,12 @@ export function MapNodeList({
     selectedId,
     onSelect,
 }: Props) {
+    const [now, setNow] = useState(() => new Date().toISOString());
+    useEffect(() => {
+        const timer = window.setInterval(() => setNow(new Date().toISOString()), 15_000);
+        return () => window.clearInterval(timer);
+    }, []);
+
     const headingId = useId();
     const descriptionId = useId();
     const localSearch = useRef<HTMLInputElement>(null);
@@ -73,7 +111,12 @@ export function MapNodeList({
     const section = useRef<HTMLElement>(null);
     const scroller = useRef<HTMLDivElement | null>(null);
     const [controller] = useState(() => createListboxController<string>());
-    const [viewport, setViewport] = useState({ top: 0, height: 0 });
+    const { start, end, readViewport } = useRowWindow(
+        scroller,
+        rowHeight,
+        overscan,
+        matches.length,
+    );
     const [highlightedId, setHighlightedId] = useState<string | null>(null);
     const items = useMemo(
         () => matches.map(({ id, name }) => ({ value: id, label: name })),
@@ -84,15 +127,6 @@ export function MapNodeList({
         [items],
     );
     const highlight = highlightedId === null ? -1 : (indexById.get(highlightedId) ?? -1);
-
-    const readViewport = useCallback(() => {
-        const element = scroller.current;
-        if (!element) return;
-        const { scrollTop: top, clientHeight: height } = element;
-        setViewport((previous) =>
-            previous.top === top && previous.height === height ? previous : { top, height },
-        );
-    }, []);
 
     const attachScroller = useCallback(
         (element: HTMLDivElement | null) => {
@@ -174,14 +208,6 @@ export function MapNodeList({
         readViewport();
     }, [matches.length, highlight, highlightedId, readViewport, search]);
 
-    const start = Math.min(
-        matches.length,
-        Math.max(0, Math.floor(viewport.top / rowHeight) - overscan),
-    );
-    const end = Math.min(
-        matches.length,
-        Math.ceil((viewport.top + viewport.height) / rowHeight) + overscan,
-    );
     const indexes = Array.from({ length: end - start }, (_, index) => start + index);
     // Keep the active descendant mounted even when the user scrolls past it.
     if (highlight >= 0 && highlight < start) indexes.unshift(highlight);
@@ -257,69 +283,94 @@ export function MapNodeList({
                 {status}
             </p>
             {matches.length > 0 && (
-                <Listbox
-                    ref={attachScroller}
-                    className="ks-map-visible-scroll"
-                    aria-label={listLabel}
-                    items={items}
-                    value={selectedId !== null && indexById.has(selectedId) ? selectedId : null}
-                    activation="manual"
-                    virtualFocus
-                    keepInView={false}
-                    controller={controller}
-                    onFocus={onListFocus}
-                    onKeyDown={onListKeys}
-                    onScroll={readViewport}
-                    onHighlight={(id, { index }) => {
-                        setHighlightedId(id);
-                        revealRow(index);
-                    }}
-                    onValueChange={(id, { reason }) => {
-                        if (id !== null && id !== selectedId && reason === "item-press")
-                            onSelect(id);
-                    }}
+                <ScrollArea
+                    className="ks-map-visible-area"
+                    role="group"
+                    aria-label="Map node scrolling"
                 >
-                    <div
-                        className="ks-map-visible-track"
-                        role="presentation"
-                        style={{ height: matches.length * rowHeight }}
+                    <Listbox
+                        render={<ScrollAreaViewport />}
+                        ref={attachScroller}
+                        className="ks-map-visible-scroll"
+                        aria-label={listLabel}
+                        items={items}
+                        value={selectedId !== null && indexById.has(selectedId) ? selectedId : null}
+                        activation="manual"
+                        virtualFocus
+                        keepInView={false}
+                        controller={controller}
+                        onFocus={onListFocus}
+                        onKeyDown={onListKeys}
+                        onScroll={readViewport}
+                        onHighlight={(id, { index }) => {
+                            setHighlightedId(id);
+                            revealRow(index);
+                        }}
+                        onValueChange={(id, { reason }) => {
+                            if (id !== null && id !== selectedId && reason === "item-press")
+                                onSelect(id);
+                        }}
                     >
-                        {indexes.map((index) => {
-                            const { id, name, role } = matches[index];
-                            return (
-                                <ListboxItem
-                                    key={id}
-                                    value={id}
-                                    label={name}
-                                    index={index}
-                                    className="ks-map-visible-row"
-                                    title={`${name} · ${nodeRoles[role].label} · ${id}`}
-                                    onClick={() => {
-                                        if (id === selectedId) onSelect(id);
-                                    }}
-                                    style={{ top: index * rowHeight, height: rowHeight }}
-                                >
-                                    <span className="ks-map-visible-avatar">
-                                        <NodeAvatar role={role} size="marker" />
+                        <ScrollAreaContent
+                            className="ks-map-visible-track"
+                            role="presentation"
+                            style={{ height: matches.length * rowHeight }}
+                        >
+                            {indexes.map((index) => {
+                                const { id, name, role, regionCode, observer, warning, publicKey } =
+                                    matches[index];
+                                const identity = [
+                                    nodeRoles[role].label,
+                                    observer && "Observer",
+                                    warning && "Warning",
+                                ]
+                                    .filter(Boolean)
+                                    .join(" · ");
+                                return (
+                                    <ListboxItem
+                                        key={id}
+                                        value={id}
+                                        label={name}
+                                        index={index}
+                                        className="ks-map-visible-row"
+                                        title={`${name} · ${regionCode ?? "Unknown region"} · ${identity} · ${publicKey}`}
+                                        onClick={() => {
+                                            if (id === selectedId) onSelect(id);
+                                        }}
+                                        style={{ top: index * rowHeight, height: rowHeight }}
+                                    >
+                                        <NodeAvatar
+                                            role={role}
+                                            observer={observer}
+                                            warning={warning}
+                                            size="marker"
+                                        />
+                                        <span className="ks-map-visible-details">
+                                            <strong>{name}</strong>
+                                            <span className="ks-visually-hidden">{identity}</span>
+                                            <PublicKey value={publicKey} />
+                                        </span>
                                         <ListboxItemIndicator
                                             className="ks-map-visible-selected"
                                             aria-hidden="true"
                                         >
                                             <LucideGlyph name="check" />
                                         </ListboxItemIndicator>
-                                    </span>
-                                    <span className="ks-map-visible-details">
-                                        <strong>{name}</strong>
-                                        <code>{id}</code>
-                                    </span>
-                                    <span className="ks-map-visible-role">
-                                        {nodeRoles[role].label}
-                                    </span>
-                                </ListboxItem>
-                            );
-                        })}
-                    </div>
-                </Listbox>
+                                        <span className="ks-map-visible-reception">
+                                            <span className="ks-map-visible-region">
+                                                {regionCode ?? "—"}
+                                            </span>
+                                            <AdvertAge publicKey={publicKey} now={now} />
+                                        </span>
+                                    </ListboxItem>
+                                );
+                            })}
+                        </ScrollAreaContent>
+                    </Listbox>
+                    <ScrollAreaScrollbar orientation="vertical">
+                        <ScrollAreaThumb />
+                    </ScrollAreaScrollbar>
+                </ScrollArea>
             )}
         </section>
     );

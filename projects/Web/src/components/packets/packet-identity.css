@@ -1,0 +1,22 @@
+.packet-identity .packet-identity-line {
+    align-items: center;
+}
+.packet-identity .packet-identity-line h4 {
+    display: flex;
+    align-self: stretch;
+}
+.packet-identity .packet-reception-code {
+    align-content: center;
+}
+.packet-identity > .group-arrivals {
+    grid-template-columns: minmax(0, 1fr) 38%;
+}
+@media (any-pointer: coarse) {
+    .packet-identity .ks-explained-badge {
+        min-inline-size: 44px;
+        min-block-size: 44px;
+    }
+    .packet-identity .group-arrivals {
+        grid-template-rows: repeat(2, minmax(44px, auto));
+    }
+}

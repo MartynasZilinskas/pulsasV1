@@ -1,13 +1,7 @@
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
-import { print } from "graphql";
 import type { Client } from "graphql-ws";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { ChannelKind } from "../../components/channels/channel-kind-icon";
-import type { RouteKind } from "../../components/packets/route-badge";
-import {
-    ReceptionObserverFragmentDoc,
-    type ReceptionObserverFragment,
-} from "../../generated/graphql";
 import { liveActivityStore } from "../../live-activity";
 
 export type ChannelSummary = {
@@ -16,13 +10,7 @@ export type ChannelSummary = {
     kind: ChannelKind;
     latestArrival: string | null;
 };
-export type Packet = {
-    id: string;
-    code: string;
-    route: RouteKind;
-    path: readonly string[] | null;
-    prefixWidth: number;
-    payloadType: string;
+type PacketScope = {
     scopeName?: string | null;
     unresolvedScopeCode?: string | null;
 };
@@ -33,44 +21,22 @@ export type Message = {
     sentAt: string;
     firstArrivedAt: string;
     lastArrivedAt: string;
-    firstPacket: Packet;
+    firstPacket: PacketScope;
     receptionCount: number;
-};
-export type Reception = {
-    id: string;
-    arrivedAt: string;
-    heardAt: string | null;
-    rssi: number | null;
-    snr: number | null;
-    observer: ReceptionObserverFragment | null;
-    packet: Packet | null;
-    decodeError: string | null;
 };
 type PageInfo = { hasNextPage: boolean; endCursor: string | null };
 type Connection<T> = { edges: { node: T }[]; pageInfo: PageInfo };
-type PacketResponse = {
-    id: string;
-    shortHash: string;
-    routeType: string;
-    pathPrefixWidth: string;
-    pathHops: { prefix: string }[] | null;
-    payload: { type: number } | null;
-    scopeName?: string | null;
-    unresolvedScopeCode?: string | null;
-};
 type ChannelResponse = {
     id: string;
     name: string;
     kind: string;
     latestMessage: { firstArrivedAt: string } | null;
 };
-type MessageResponse = Omit<Message, "sender" | "firstPacket"> & {
+type MessageResponse = Omit<Message, "sender"> & {
     claimedSenderName: string | null;
-    firstPacket: PacketResponse;
 };
 
-const packetFields = `id shortHash routeType pathPrefixWidth pathHops { prefix } payload { type } scopeName unresolvedScopeCode`;
-const messageFields = `id text claimedSenderName sentAt firstArrivedAt lastArrivedAt firstPacket { ${packetFields} } receptionCount`;
+const messageFields = `id text claimedSenderName sentAt firstArrivedAt lastArrivedAt firstPacket { scopeName unresolvedScopeCode } receptionCount`;
 const messageUpserted = `subscription ChannelMessageUpserted($channelId: ID!) { meshChannelMessageUpserted(channelId: $channelId) { ${messageFields} } }`;
 const channelFields = `id name kind latestMessage { firstArrivedAt }`;
 const nextCursor = ({ pageInfo }: { pageInfo: PageInfo }) =>
@@ -108,35 +74,6 @@ function channel(row: ChannelResponse): ChannelSummary {
     };
 }
 
-function packet(row: PacketResponse): Packet {
-    const routes: Record<string, RouteKind> = {
-        FLOOD: "flood",
-        DIRECT: "direct",
-        TRANSPORT_FLOOD: "transportFlood",
-        TRANSPORT_DIRECT: "transportDirect",
-    };
-    const route = routes[row.routeType];
-    if (!route) throw new Error("Unsupported packet route");
-    const widths: Record<string, number> = {
-        ONE_BYTE: 1,
-        TWO_BYTES: 2,
-        THREE_BYTES: 3,
-        RESERVED: 4,
-    };
-    return {
-        id: row.id,
-        code: row.shortHash,
-        scopeName: row.scopeName,
-        unresolvedScopeCode: row.unresolvedScopeCode,
-        route,
-        path: row.pathHops?.map((hop) => hop.prefix) ?? null,
-        prefixWidth: widths[row.pathPrefixWidth] ?? 0,
-        payloadType: row.payload
-            ? `0x${row.payload.type.toString(16).padStart(2, "0").toUpperCase()}`
-            : "unknown",
-    };
-}
-
 function message(row: MessageResponse): Message {
     return {
         id: row.id,
@@ -145,7 +82,7 @@ function message(row: MessageResponse): Message {
         sentAt: row.sentAt,
         firstArrivedAt: row.firstArrivedAt,
         lastArrivedAt: row.lastArrivedAt,
-        firstPacket: packet(row.firstPacket),
+        firstPacket: row.firstPacket,
         receptionCount: row.receptionCount,
     };
 }
@@ -368,52 +305,35 @@ export function useChannelTimeline(
     return messages;
 }
 
-export function useMessageReceptions(messageId: string | null, channelId: string | null) {
-    type ReceptionResponse = Omit<Reception, "packet" | "decodeError"> & {
-        packet:
-            | ({ __typename: "MeshPacket" } & PacketResponse)
-            | { __typename: "MeshPacketDecodeError"; message: string };
-    };
-    return useInfiniteQuery({
-        queryKey: ["mesh-channel-message-receptions", channelId, messageId],
-        enabled: Boolean(messageId && channelId),
-        initialPageParam: null as string | null,
-        queryFn: async ({ pageParam, signal }) => {
+// Resolving packetPayload costs 9,001 per message. Only request it for the open inspector.
+export function useMessageGroup(channelId: string | null, messageId?: string) {
+    return useQuery({
+        queryKey: ["mesh-channel-message-group", channelId, messageId],
+        enabled: !!channelId && !!messageId,
+        queryFn: async ({ signal }) => {
             const data = await request<{
                 meshChannelMessageById:
                     | {
                           __typename: "MeshChannelMessage";
-                          receptions: Connection<ReceptionResponse> & { totalCount: number };
+                          id: string;
+                          channel: { id: string } | null;
+                          packetPayload: { id: string };
                       }
-                    | { __typename: "MeshChannelMessageNotFoundError" };
+                    | { __typename: "MeshChannelMessageNotFoundError" }
+                    | null;
             }>(
-                `query MessageReceptions($id: ID!, $after: Cursor) { meshChannelMessageById(id: $id) { __typename ... on MeshChannelMessage { receptions(first: 20, after: $after) { totalCount edges { node { id arrivedAt heardAt rssi snr observer { ...ReceptionObserver } packet { __typename ... on MeshPacket { ${packetFields} } ... on MeshPacketDecodeError { message } } } } pageInfo { hasNextPage endCursor } } } } }
-                ${print(ReceptionObserverFragmentDoc)}`,
-                { id: messageId, after: pageParam },
+                `query MessageGroup($id: ID!) { meshChannelMessageById(id: $id) { __typename ... on MeshChannelMessage { id channel { id } packetPayload { id } } } }`,
+                { id: messageId },
                 signal,
             );
             const row = data.meshChannelMessageById;
-            if (row.__typename === "MeshChannelMessageNotFoundError")
-                throw new Error("Message is no longer available");
-            return {
-                items: row.receptions.edges.map(({ node }): Reception => ({
-                    id: node.id,
-                    arrivedAt: node.arrivedAt,
-                    heardAt: node.heardAt,
-                    rssi: node.rssi,
-                    snr: node.snr,
-                    observer: node.observer,
-                    packet: node.packet.__typename === "MeshPacket" ? packet(node.packet) : null,
-                    decodeError:
-                        node.packet.__typename === "MeshPacketDecodeError"
-                            ? node.packet.message
-                            : null,
-                })),
-                totalCount: row.receptions.totalCount,
-                nextCursor: nextCursor(row.receptions),
-            };
+            return row?.__typename === "MeshChannelMessage" &&
+                row.id === messageId &&
+                row.channel?.id === channelId
+                ? row.packetPayload.id
+                : null;
         },
-        getNextPageParam: (page) => page.nextCursor ?? undefined,
+        gcTime: 0,
         retry: false,
         refetchOnWindowFocus: false,
     });

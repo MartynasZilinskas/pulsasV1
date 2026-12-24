@@ -98,9 +98,8 @@ public class SimulatedStatusListener(
         }
     }
 
-    private bool Regional =>
-        options.Value.Scenario is "Regional" or "Partition" or "LongLink" or "Lithuania";
-    private string Topic => $"pulsas/simulation/{(Regional ? "+" : options.Value.Region)}/+/status";
+    // The local controls can switch from a single feed to a regional run without restarting.
+    private const string Topic = "pulsas/simulation/+/+/status";
 
     private async Task ConnectAsync(Uri endpoint, CancellationToken cancellationToken)
     {
@@ -154,10 +153,11 @@ public class SimulatedStatusListener(
         }
 
         var message = args.ApplicationMessage;
-        var region = Regional
-            ? message.Topic.Split('/').ElementAtOrDefault(2)
-            : options.Value.Region;
-        if (region is null || Regional && !RegionalNetwork.Regions.Contains(region))
+        var region = message.Topic.Split('/').ElementAtOrDefault(2);
+        if (
+            region is null
+            || (region != options.Value.Region && !RegionalNetwork.Regions.Contains(region))
+        )
         {
             return Task.CompletedTask;
         }

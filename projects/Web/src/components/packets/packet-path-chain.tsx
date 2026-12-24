@@ -16,6 +16,7 @@ import {
     TooltipTrigger,
 } from "@ui-sdk/react/tooltip";
 import { useState } from "react";
+import type { NodeRole } from "../nodes/node-role";
 import { PublicKey } from "../public-key";
 import { tooltipHoverDelay } from "../ui/tooltip-delay";
 import "../ui/badge.css";
@@ -24,14 +25,19 @@ import "./packet-path-chain.css";
 export type PacketPathCandidate = {
     name: string;
     publicKey: string;
+    role?: NodeRole;
+    observer?: boolean;
+    coordinates?: readonly [number, number];
     confidence: "Strong" | "Weak";
     reason: string;
+    reasons?: readonly string[];
     assessment?: { nodeId: string; selected: boolean; supportCount: number };
 };
 
 export type PacketPathHop = {
     id: string;
     prefix: string;
+    preferredPublicKey?: string;
     candidates: readonly PacketPathCandidate[];
     outcome?: "Resolved" | "Ambiguous" | "Unresolved" | "Unknown";
     candidateNote?: string;
@@ -55,7 +61,7 @@ type Inspector = ReturnType<typeof createPopoverController<HopContext>>;
 type HopTooltip = ReturnType<typeof createTooltipController<string>>;
 type OnSelect = (selection: PacketPathSelection) => void;
 
-function hopModel({ candidates, outcome, candidateNote }: PacketPathHop) {
+export function hopModel({ candidates, outcome, candidateNote }: PacketPathHop) {
     const total = candidates.length;
     const strong = candidates.filter(({ confidence }) => confidence === "Strong").length;
     const weak = total - strong;

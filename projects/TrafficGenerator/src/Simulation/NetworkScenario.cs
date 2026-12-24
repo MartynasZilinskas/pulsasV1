@@ -13,6 +13,7 @@ public class NetworkScenario : IDisposable
     private readonly NetworkPacketGenerator network;
     private readonly NetworkInventory inventory;
     private readonly TrafficGeneratorOptions options;
+    private readonly LithuaniaChat? chat;
 
     public NetworkScenario(TrafficGeneratorOptions options)
     {
@@ -21,6 +22,7 @@ public class NetworkScenario : IDisposable
             throw new ArgumentException("Expected a valid network scenario.", nameof(options));
         }
         this.options = options;
+        chat = options.Scenario == "Lithuania" ? new LithuaniaChat(options.Seed) : null;
         inventory = options.Scenario switch
         {
             "Custom" => NetworkInventory.Load(options.Inventory!),
@@ -68,6 +70,17 @@ public class NetworkScenario : IDisposable
         }
         network = NetworkPacketGenerator.Load(inventory);
     }
+
+    // Reset mutable radio and forwarding state without re-reading a custom inventory mid-run.
+    private NetworkScenario(NetworkScenario previous)
+    {
+        options = previous.options;
+        chat = previous.chat;
+        inventory = previous.inventory;
+        network = NetworkPacketGenerator.Load(inventory);
+    }
+
+    internal NetworkScenario NextCycle() => new(this);
 
     public ImmutableArray<ObserverIdentity> Observers =>
         [
@@ -309,7 +322,7 @@ public class NetworkScenario : IDisposable
         }
         if (options.Scenario == "Lithuania")
         {
-            return LithuaniaNetwork.Run(network, round, at, random, cancellationToken);
+            return LithuaniaNetwork.Run(network, chat!, round, at, random, cancellationToken);
         }
         if (options.Scenario is "Regional" or "Partition" or "LongLink")
         {

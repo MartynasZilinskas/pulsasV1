@@ -5,6 +5,50 @@
     overflow-anchor: none;
 }
 
+.packet-jump {
+    position: sticky;
+    inset-block-start: 0;
+    inset-inline-start: 0;
+    z-index: 3;
+    block-size: 0;
+    pointer-events: none;
+}
+.packet-jump button {
+    position: absolute;
+    left: clamp(4.5rem, var(--summary-center, 50%), 100% - 4.5rem);
+    translate: -50% 0;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.375rem;
+    min-block-size: 2.75rem;
+    max-inline-size: 100%;
+    padding: 0.25rem 0.875rem;
+    border: 1px solid var(--ks-control-edge);
+    border-radius: 2rem;
+    background: var(--ks-paper);
+    color: var(--ks-accent);
+    box-shadow: 0 2px 8px var(--ks-shadow);
+    font: 625 0.75rem/1.25 var(--ks-sans);
+    white-space: nowrap;
+    pointer-events: auto;
+    cursor: pointer;
+}
+.packet-jump button:is(:hover, :active) {
+    background: var(--ks-accent-wash);
+    border-color: var(--ks-accent);
+}
+.packet-jump button:focus-visible {
+    outline: 2px solid var(--ks-focus);
+    outline-offset: -3px;
+}
+@media (pointer: fine) {
+    .packet-jump button {
+        inset-block-start: 0.125rem;
+        min-block-size: 2rem;
+    }
+}
+
 .packet-reception-table {
     --packet-cell-padding: 0.375rem;
     --type-width: 6.5rem;

@@ -21,6 +21,7 @@ import {
     packetTypes,
     receptionRow,
 } from "../../receptions/packet-data";
+import { useReceptionBuffer } from "../../receptions/use-reception-buffer";
 
 export const packetHistogramPresets = {
     ROLLING_DAY: "Last 24h",
@@ -139,9 +140,10 @@ export function usePacketHistogram(filter: MeshPacketReceptionFilterInput, group
         [query.data],
     );
     const sampledAt = query.data?.sampledAt ?? undefined;
-    const live = useStore(liveReceptions, (state) =>
-        !groups && window !== "HISTORICAL" && !paused && sampledAt ? state.receptions : null,
-    );
+    const live = useReceptionBuffer(
+        liveReceptions,
+        !groups && window !== "HISTORICAL" && !paused && !!sampledAt,
+    )?.receptions;
     const buckets = useMemo(() => {
         const open = storedBuckets.at(-1);
         if (!open || !sampledAt || !live?.length) return storedBuckets;

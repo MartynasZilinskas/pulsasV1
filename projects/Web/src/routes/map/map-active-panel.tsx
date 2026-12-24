@@ -1,19 +1,24 @@
 import { Button } from "@ui-sdk/react/button";
-import { useLayoutEffect, useMemo, useRef, useState, type ReactNode, type Ref } from "react";
+import {
+    useLayoutEffect,
+    useMemo,
+    useRef,
+    useState,
+    type ComponentProps,
+    type ReactNode,
+    type Ref,
+} from "react";
 import type { EvidenceAnchor } from "../../components/map/map-path-evidence";
-import { NodeAvatar } from "../../components/nodes/node-avatar";
-import { nodeRoles } from "../../components/nodes/node-role";
-import type { PacketTableRow } from "../../components/packets/packet-table";
 import { LoadingState, SectionError } from "../../components/ui/generic-states";
-import { PanelHeader } from "../../components/ui/panel";
+import { Panel, PanelHeader, PanelIconButton } from "../../components/ui/panel";
 import type { MeshNodeRecord } from "../../nodes/node-registry";
-import { mapCoordinates } from "./map-data";
-import { MapGroupInspector, type MapPackets } from "./map-group-inspector";
+import { MapGroupInspector } from "./map-group-inspector";
 import { MapNodeFinder } from "./map-node-finder";
 import { MapNodeList } from "./map-node-list";
 import { MapVisibleNodes } from "./map-visible-nodes";
-import { PacketOverview } from "../packets/packet-overview";
+import { NodeOverview } from "../nodes/node-overview";
 import { closeIcon } from "../packets/packet-filter-controls";
+import { MappedPaths } from "../packets/use-group-evidence";
 
 export type ActiveMapContext =
     | { kind: "visible" }
@@ -31,11 +36,14 @@ type Props = {
     anchors: readonly LocatedMapAnchor[];
     viewportIds: readonly string[] | null;
     active: ActiveMapContext;
-    packets: MapPackets;
-    onFit: () => void;
+    packetInspector?: Pick<
+        ComponentProps<typeof MapGroupInspector>,
+        "packets" | "onFocusPoints" | "onSelectReception"
+    >;
+    onFocusNode: () => void;
+    onInspectNeighbor: (id: string) => void;
     headerRef?: Ref<HTMLElement>;
     onSelectNode: (id: string) => void;
-    onSelectReception: (row: PacketTableRow) => void;
     onOpenFinder: () => void;
     onClear: () => void;
     onExitCluster: (restoreFocus: boolean) => void;
@@ -159,11 +167,11 @@ export function MapActivePanel({
     anchors,
     viewportIds,
     active,
-    packets,
-    onFit,
+    packetInspector,
+    onFocusNode,
+    onInspectNeighbor,
     headerRef,
     onSelectNode,
-    onSelectReception,
     onOpenFinder,
     onClear,
     onExitCluster,
@@ -174,57 +182,36 @@ export function MapActivePanel({
     const [pointerInteraction, setPointerInteraction] = useState(false);
     const input = useRef<HTMLInputElement>(null);
     const findButton = useRef<HTMLButtonElement>(null);
-    const clearButton = useRef<HTMLButtonElement>(null);
     const panel = useRef<HTMLElement>(null);
-    const body = useRef<HTMLDivElement>(null);
-    const overviewHeading = useRef<HTMLHeadingElement>(null);
     const focusWasInside = useRef(false);
-    const receptionNavigation = useRef(false);
-    const restoringSelectionFocus = useRef(false);
+    const returningToList = useRef(false);
     const searching = active.kind === "visible" && finding;
     const node = active.kind === "node" ? active.record : undefined;
-    const coordinates = node && mapCoordinates(node.location);
-    const nodeRole =
-        node?.role && Object.hasOwn(nodeRoles, node.role)
-            ? (node.role as keyof typeof nodeRoles)
-            : "NONE";
-    const receptionId = active.kind === "reception" ? active.id : null;
+    const inspecting = active.kind !== "visible" && active.kind !== "cluster";
     const title =
-        active.kind === "group"
-            ? "Packet group"
-            : receptionId
-              ? "Packet overview"
-              : active.kind === "node"
-                ? node?.name || node?.id || "Node overview"
-                : active.kind === "cluster"
-                  ? "Cluster nodes"
-                  : searching
-                    ? "Find node"
-                    : "Visible nodes";
-
-    useLayoutEffect(() => {
-        if (receptionId && body.current) body.current.scrollTop = 0;
-    }, [receptionId]);
+        active.kind === "cluster" ? "Cluster nodes" : searching ? "Find node" : "Visible nodes";
 
     useLayoutEffect(() => {
         if (active.kind !== "visible") {
             setFinding(false);
             setQuery("");
+        } else if (returningToList.current) {
+            returningToList.current = false;
+            (
+                panel.current?.querySelector<HTMLElement>('[role="listbox"]') ?? findButton.current
+            )?.focus({ preventScroll: true });
         } else if (focusWasInside.current && document.activeElement === document.body) {
             findButton.current?.focus({ preventScroll: true });
         }
         if (
-            receptionNavigation.current ||
-            ((active.kind === "node" || active.kind === "group" || receptionId !== null) &&
-                focusWasInside.current &&
-                (!panel.current?.contains(document.activeElement) ||
-                    (restoringSelectionFocus.current &&
-                        document.activeElement === clearButton.current)))
+            inspecting &&
+            focusWasInside.current &&
+            !panel.current?.contains(document.activeElement)
         )
-            overviewHeading.current?.focus({ preventScroll: true });
-        receptionNavigation.current = false;
-        restoringSelectionFocus.current = false;
-    }, [active, receptionId]);
+            panel.current
+                ?.querySelector<HTMLElement>(".panel-header-title > *")
+                ?.focus({ preventScroll: true });
+    }, [active, inspecting]);
 
     useLayoutEffect(() => {
         if (focusRequest === 0) return;
@@ -242,9 +229,13 @@ export function MapActivePanel({
         setFinding(false);
         setQuery("");
         setFocusRequest((value) => value + 1);
-        restoringSelectionFocus.current = active.kind === "cluster";
         if (active.kind === "cluster") onExitCluster(false);
         else onClear();
+    }
+
+    function backToList() {
+        returningToList.current = true;
+        onClear();
     }
 
     function renderHeader(count: string | null = null) {
@@ -252,25 +243,12 @@ export function MapActivePanel({
             <PanelHeader
                 className="map-active-header"
                 ref={headerRef}
-                leading={node && <NodeAvatar role={nodeRole} size="marker" />}
-                title={
-                    <h2
-                        ref={overviewHeading}
-                        tabIndex={-1}
-                        data-pointer-focus={pointerInteraction ? "" : undefined}
-                    >
-                        {title}
-                    </h2>
-                }
+                title={<h2 tabIndex={-1}>{title}</h2>}
                 middle={
-                    active.kind === "group" && packets.group ? (
-                        <code className="packet-group-alias">{packets.group.code}</code>
-                    ) : (
-                        count !== null && (
-                            <span className="map-active-count" aria-hidden="true">
-                                {count}
-                            </span>
-                        )
+                    count !== null && (
+                        <span className="map-active-count" aria-hidden="true">
+                            {count}
+                        </span>
                     )
                 }
                 trailing={
@@ -303,7 +281,6 @@ export function MapActivePanel({
                         </Button>
                     ) : (
                         <Button
-                            ref={clearButton}
                             className="map-preview-button map-active-action"
                             aria-label="Clear selection"
                             title="Clear selection"
@@ -336,6 +313,8 @@ export function MapActivePanel({
             hidden={hidden}
             data-agent-hidden={hidden ? "" : undefined}
             data-visible-list={showingVisible ? "" : undefined}
+            data-inspecting={inspecting ? "" : undefined}
+            data-pointer-focus={pointerInteraction ? "" : undefined}
             ref={panel}
             aria-label="What's active"
             onPointerDownCapture={() => {
@@ -367,103 +346,100 @@ export function MapActivePanel({
                 onExitCluster(true);
             }}
         >
-            {!showingVisible && renderHeader()}
-            <div className="map-active-body" ref={body}>
-                {active.kind === "visible" &&
-                    (searching ? (
-                        <MapNodeFinder
-                            presentation="compact"
-                            hideTitle
-                            anchors={anchors}
-                            overlap={[]}
-                            selectedId={null}
-                            input={input}
-                            query={query}
-                            onQueryChange={setQuery}
-                            onSelect={selectNode}
-                            onClearSelection={onClear}
-                            onExitOverlap={clear}
-                        />
-                    ) : (
-                        <MapVisibleNodes
-                            searchable={false}
-                            renderHeader={renderHeader}
-                            anchors={anchors}
-                            ids={viewportIds}
-                            selectedId={null}
-                            onSelect={selectNode}
-                        />
-                    ))}
-                {active.kind === "cluster" && (
-                    <ClusterNodes
-                        key={active.pick}
-                        anchors={anchors}
-                        ids={active.ids}
-                        onSelectNode={selectNode}
-                    />
-                )}
-                {node && (
-                    <section className="map-active-overview" aria-label="Node overview">
-                        <dl className="map-active-node-facts">
-                            <div>
-                                <dt>Node ID</dt>
-                                <dd>
-                                    <code>{node.id}</code>
-                                </dd>
-                            </div>
-                            <div>
-                                <dt>Role</dt>
-                                <dd>{nodeRoles[nodeRole].label}</dd>
-                            </div>
-                            <div>
-                                <dt>Coordinates</dt>
-                                <dd>
-                                    {coordinates
-                                        ? `${coordinates[1].toFixed(5)}, ${coordinates[0].toFixed(5)}`
-                                        : "Unavailable"}
-                                </dd>
-                            </div>
-                        </dl>
-                    </section>
-                )}
-                {active.kind === "node" &&
-                    !node &&
-                    (active.pending ? (
-                        <LoadingState label="Loading node details" />
-                    ) : active.retry ? (
-                        <SectionError
-                            title="Couldn’t load node details"
-                            description="Try again to load this node."
-                            onRetry={active.retry}
-                        />
-                    ) : (
-                        <SectionError
-                            title="Node unavailable"
-                            description="This node is not available in the map registry."
-                        />
-                    ))}
-                {active.kind === "group" && (
-                    <MapGroupInspector
-                        key={active.id}
-                        packets={packets}
-                        onFit={onFit}
-                        onSelectReception={onSelectReception}
-                    />
-                )}
-                {active.kind === "reception" && (
-                    <PacketOverview
-                        key={active.id}
-                        id={active.id}
-                        onSelectReception={(row) => {
-                            receptionNavigation.current = true;
-                            onSelectReception(row);
+            {active.kind === "node" ? (
+                <Panel
+                    className="panel-inspector ks-reception-details nodes-overview"
+                    aria-label="Node overview"
+                    tabIndex={-1}
+                >
+                    <NodeOverview
+                        nodeId={active.id}
+                        node={node}
+                        onSelect={onInspectNeighbor}
+                        close={backToList}
+                        receptionActions={{
+                            headerRef,
+                            backOnly: true,
+                            back: (
+                                <PanelIconButton
+                                    className="packets-reception-back"
+                                    label="Back to node list"
+                                    onClick={backToList}
+                                >
+                                    ←
+                                </PanelIconButton>
+                            ),
+                            onFocusLocation: onFocusNode,
                         }}
-                        onFallbackFocusLost={() =>
-                            overviewHeading.current?.focus({ preventScroll: true })
+                        unavailable={
+                            active.pending ? (
+                                <LoadingState label="Loading node details" />
+                            ) : active.retry ? (
+                                <SectionError
+                                    title="Couldn’t load node details"
+                                    description="Try again to load this node."
+                                    onRetry={active.retry}
+                                />
+                            ) : (
+                                <SectionError
+                                    title="Node unavailable"
+                                    description="This node is not available in the map registry."
+                                />
+                            )
                         }
                     />
-                )}
-            </div>
+                </Panel>
+            ) : packetInspector ? (
+                <Panel className="panel-inspector ks-reception-details" tabIndex={-1}>
+                    <h2 className="ks-visually-hidden">What's active</h2>
+                    <MappedPaths value={packetInspector.packets.evidence.mappedPaths}>
+                        <MapGroupInspector
+                            {...packetInspector}
+                            headerRef={headerRef}
+                            onClose={backToList}
+                        />
+                    </MappedPaths>
+                </Panel>
+            ) : (
+                <>
+                    {!showingVisible && renderHeader()}
+                    <div className="map-active-body">
+                        {active.kind === "visible" &&
+                            (searching ? (
+                                <MapNodeFinder
+                                    presentation="compact"
+                                    hideTitle
+                                    anchors={anchors}
+                                    overlap={[]}
+                                    selectedId={null}
+                                    input={input}
+                                    query={query}
+                                    onQueryChange={setQuery}
+                                    onSelect={selectNode}
+                                    onClearSelection={onClear}
+                                    onExitOverlap={clear}
+                                />
+                            ) : (
+                                <MapVisibleNodes
+                                    searchable={false}
+                                    renderHeader={renderHeader}
+                                    anchors={anchors}
+                                    ids={viewportIds}
+                                    selectedId={null}
+                                    onSelect={selectNode}
+                                />
+                            ))}
+                        {active.kind === "cluster" && (
+                            <ClusterNodes
+                                key={active.pick}
+                                anchors={anchors}
+                                ids={active.ids}
+                                onSelectNode={selectNode}
+                            />
+                        )}
+                    </div>
+                </>
+            )}
         </section>
     );
 }

@@ -2053,16 +2053,17 @@ for (const [device, options] of [
                     (await rows.first().boundingBox()).height <= 50,
                     "Rows have the reference drawer density",
                 );
-                const [nameBox, idBox, roleBox] = await Promise.all(
-                    ["strong", "code", ".ks-map-visible-role"].map((selector) =>
-                        rows.first().locator(selector).boundingBox(),
+                const [avatarBox, nameBox, keyBox, regionBox] = await Promise.all(
+                    [".ks-avatar", "strong", ".ks-public-key", ".ks-map-visible-region"].map(
+                        (selector) => rows.first().locator(selector).boundingBox(),
                     ),
                 );
                 assert.ok(
-                    idBox.y > nameBox.y &&
-                        Math.abs(nameBox.x - idBox.x) < 1 &&
-                        roleBox.x >= nameBox.x + nameBox.width,
-                    "The ID sits below the name and the role has its own column on the right",
+                    avatarBox.x + avatarBox.width <= nameBox.x &&
+                        keyBox.y >= nameBox.y + nameBox.height &&
+                        Math.abs(nameBox.x - keyBox.x) < 1 &&
+                        regionBox.x >= nameBox.x + nameBox.width,
+                    "The role avatar is left of the name and public key, with the region on the right",
                 );
                 const initial = await rows.allTextContents();
                 assert.ok(
@@ -2118,6 +2119,8 @@ for (const [device, options] of [
                 await search.fill("REGIONAL-0036");
                 const inView = list.getByRole("option", { name: /Klaipėda 0036/ });
                 await inView.waitFor();
+                await inView.getByText("KLP", { exact: true }).waitFor();
+                await inView.getByText("003600..360036", { exact: true }).waitFor();
                 assert.equal(await rows.count(), 1);
                 if (options.isMobile) await inView.tap();
                 else {
@@ -2129,6 +2132,8 @@ for (const [device, options] of [
                     .getByRole("region", { name: "Selected node" })
                     .getByText("Klaipėda 0036", { exact: true })
                     .waitFor();
+                await inView.locator(".ks-map-visible-selected svg").waitFor();
+                await inView.locator(".ks-avatar-warning svg").waitFor();
                 await page.waitForFunction(() => {
                     const map = window.overlapMap;
                     return (

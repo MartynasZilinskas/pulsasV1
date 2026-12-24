@@ -1,5 +1,5 @@
 import { useLocation } from "@tanstack/react-router";
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { PacketTableRow } from "../../components/packets/packet-table";
 import {
     clearGroup,
@@ -92,6 +92,7 @@ export function usePacketPresentation(
 export function usePacketMode(
     row: PacketTableRow | undefined,
     detail: ReturnType<typeof useGroupHistory>["detail"],
+    completeGroup = false,
 ) {
     const { search, updateSearch } = useInvestigationSearch();
     const mode = packetMode(search);
@@ -111,7 +112,11 @@ export function usePacketMode(
     ]);
     const [requested, setRequested] = useState<{ key: string; path?: string }>();
     const waiting = requested?.key === key && (!search.path || requested.path === search.path);
-    const remembered = useSelectedReception(search.group, search.evidence === "all", inspected);
+    const remembered = useSelectedReception(
+        search.group,
+        completeGroup || search.evidence === "all",
+        inspected,
+    );
     const absent = detail.isSuccess && !detail.isFetching && detail.data === null;
     const verify = !absent && inspected;
     const checkingMembership = verify && (!remembered.isSuccess || remembered.isFetching);
@@ -121,24 +126,28 @@ export function usePacketMode(
         search.group &&
         (checkingMembership || (!membership && (!detail.isSuccess || detail.isFetching)));
 
-    function setMode(next: "groups" | "receptions") {
-        if (next === mode) return;
-        if (checking) {
-            setRequested({ key, path: search.path });
-            return;
-        }
-        setRequested(undefined);
-        const reception = search.group
-            ? (membership?.id ?? detail.data?.group?.firstReceptionId)
-            : search.reception;
-        updateSearch((current) => ({
-            ...current,
-            ...clearGroup,
-            packetMode: next,
-            reception,
-            group: next === "groups" ? (row?.sharedPayloadId ?? undefined) : undefined,
-        }));
-    }
+    const reception = search.group
+        ? (membership?.id ?? detail.data?.group?.firstReceptionId)
+        : search.reception;
+    const group = row?.sharedPayloadId ?? undefined;
+    const setMode = useCallback(
+        (next: "groups" | "receptions") => {
+            if (next === mode) return;
+            if (checking) {
+                setRequested({ key, path: search.path });
+                return;
+            }
+            setRequested(undefined);
+            updateSearch((current) => ({
+                ...current,
+                ...clearGroup,
+                packetMode: next,
+                reception,
+                group: next === "groups" ? group : undefined,
+            }));
+        },
+        [mode, checking, key, search.path, updateSearch, group, reception],
+    );
     useEffect(() => {
         if (requested && !waiting) setRequested(undefined);
         else if (waiting && !checking) setMode("receptions");

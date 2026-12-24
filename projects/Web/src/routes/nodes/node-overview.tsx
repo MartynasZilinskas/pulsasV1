@@ -1,12 +1,12 @@
 import { Link } from "@tanstack/react-router";
 import { Button } from "@ui-sdk/react/button";
 import { DrawerClose, DrawerTitle } from "@ui-sdk/react/drawer";
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode, type Ref } from "react";
 import { useStore } from "zustand";
 import { NavigationIcon } from "../../components/layout/navigation-icon";
 import { NodeNameAvatar } from "../../components/nodes/node-reference";
 import { NodeModifierIcon } from "../../components/nodes/node-role";
-import { NodeRoleBadge } from "../../components/nodes/node-role-badge";
+import { fitNodeRole, NodeRoleBadge } from "../../components/nodes/node-role-badge";
 import { NodeSourceLabel } from "../../components/nodes/node-source-label";
 import { PublicKey } from "../../components/public-key";
 import { ExplainedBadge } from "../../components/ui/explained-badge";
@@ -23,7 +23,7 @@ import {
     type EvidenceLayout,
 } from "./node-evidence";
 import { NodeHint } from "./node-hint";
-import { nodeName, nodePrefix, nodeRole } from "./node-list";
+import { hasPrefixWarning, nodeName, nodePrefix, nodeRole } from "./node-list";
 import { observerName } from "./observer-values";
 import "./node-overview.css";
 
@@ -40,7 +40,7 @@ export function Prefix({
 }) {
     if (!value) return <>—</>;
     const bytes = value.length / 2;
-    const warning = minimum !== null && bytes < minimum;
+    const warning = hasPrefixWarning(value, minimum);
     if (warningOnly && !warning) return null;
     return (
         <span className="nodes-prefix">
@@ -58,7 +58,15 @@ export function Prefix({
     );
 }
 
-export function NodeLocation({ node, hint = false }: { node: MeshNodeRecord; hint?: boolean }) {
+export function NodeLocation({
+    node,
+    hint = false,
+    onFocusLocation,
+}: {
+    node: MeshNodeRecord;
+    hint?: boolean;
+    onFocusLocation?: (node: MeshNodeRecord) => void;
+}) {
     if (!node.location) return <>—</>;
     const { latitude, longitude } = node.location;
     const location = (
@@ -66,7 +74,19 @@ export function NodeLocation({ node, hint = false }: { node: MeshNodeRecord; hin
             className="nodes-location"
             to="/map"
             search={{ node: node.id }}
-            onClick={(event) => event.stopPropagation()}
+            onClick={(event) => {
+                event.stopPropagation();
+                if (
+                    !onFocusLocation ||
+                    event.ctrlKey ||
+                    event.metaKey ||
+                    event.shiftKey ||
+                    event.altKey
+                )
+                    return;
+                event.preventDefault();
+                onFocusLocation(node);
+            }}
         >
             <span className="ks-visually-hidden">Show {nodeName(node)} on map at </span>
             {`${latitude.toFixed(5)}, ${longitude.toFixed(5)}`}
@@ -172,7 +192,14 @@ export function MissingNode() {
     );
 }
 
-type ReceptionActions = { back: ReactNode; hide: ReactNode };
+type ReceptionActions = {
+    back?: ReactNode;
+    hide?: ReactNode;
+    headerRef?: Ref<HTMLElement>;
+    backOnly?: boolean;
+    copyNodeLink?: boolean;
+    onFocusLocation?: (node: MeshNodeRecord) => void;
+};
 
 export function NodeOverview({
     nodeId,
@@ -181,6 +208,7 @@ export function NodeOverview({
     onSelect,
     close,
     receptionActions,
+    unavailable,
 }: {
     nodeId: string;
     node?: MeshNodeRecord;
@@ -188,6 +216,7 @@ export function NodeOverview({
     onSelect: (id: string) => void;
     close?: () => void;
     receptionActions?: ReceptionActions;
+    unavailable?: ReactNode;
 }) {
     if (node)
         return (
@@ -202,7 +231,7 @@ export function NodeOverview({
     return (
         <>
             <OverviewHeader nodeId={nodeId} close={close} receptionActions={receptionActions} />
-            <MissingNode />
+            {unavailable ?? <MissingNode />}
         </>
     );
 }
@@ -225,8 +254,16 @@ function OverviewHeader({
     );
     return (
         <PanelHeader
+            ref={receptionActions?.headerRef}
+            className={receptionActions?.headerRef ? "map-active-header" : undefined}
             leading={receptionActions?.back}
-            title={close ? <h2>Node overview</h2> : <DrawerTitle>Node overview</DrawerTitle>}
+            title={
+                close ? (
+                    <h2 tabIndex={-1}>Node overview</h2>
+                ) : (
+                    <DrawerTitle tabIndex={-1}>Node overview</DrawerTitle>
+                )
+            }
             trailing={
                 <>
                     <div
@@ -245,35 +282,40 @@ function OverviewHeader({
                                 <LucideGlyph name="arrow-up-right" />
                             </Link>
                         </NodeHint>
-                        <CopyButton key={nodeId} nodeId={receptionActions ? nodeId : undefined} />
+                        <CopyButton
+                            key={nodeId}
+                            nodeId={receptionActions?.copyNodeLink ? nodeId : undefined}
+                        />
                     </div>
                     {receptionActions?.hide}
-                    <NodeHint
-                        text={
-                            receptionActions
-                                ? "Close and clear selection"
-                                : "Close node overview (Escape)"
-                        }
-                    >
-                        {close ? (
-                            <Button
-                                className="node-icon"
-                                aria-label="Close node overview"
-                                onClick={close}
-                            >
-                                {icon}
-                            </Button>
-                        ) : (
-                            <DrawerClose
-                                className="node-icon"
-                                aria-label="Close node overview"
-                                data-drawer-no-drag=""
-                                value={receptionActions ? "clear-reception" : undefined}
-                            >
-                                {icon}
-                            </DrawerClose>
-                        )}
-                    </NodeHint>
+                    {!receptionActions?.backOnly && (
+                        <NodeHint
+                            text={
+                                receptionActions
+                                    ? "Close and clear selection"
+                                    : "Close node overview (Escape)"
+                            }
+                        >
+                            {close ? (
+                                <Button
+                                    className="node-icon"
+                                    aria-label="Close node overview"
+                                    onClick={close}
+                                >
+                                    {icon}
+                                </Button>
+                            ) : (
+                                <DrawerClose
+                                    className="node-icon"
+                                    aria-label="Close node overview"
+                                    data-drawer-no-drag=""
+                                    value={receptionActions ? "clear-reception" : undefined}
+                                >
+                                    {icon}
+                                </DrawerClose>
+                            )}
+                        </NodeHint>
+                    )}
                 </>
             }
         />
@@ -427,12 +469,18 @@ function NodePresentation({
                                 )}
                             </div>
                         ) : (
-                            <div className="node-identity-line">
+                            <div className="node-identity-line" ref={fitNodeRole}>
                                 <h3>
                                     <NodeNameAvatar name={name} publicKey={node.publicKey} />
-                                    <bdi>{name}</bdi>
+                                    <bdi data-node-name="" title={name}>
+                                        {name}
+                                    </bdi>
                                 </h3>
-                                <NodeRoleBadge role={role} observer={node.actsAsObserver} />
+                                <NodeRoleBadge
+                                    role={role}
+                                    observer={node.actsAsObserver}
+                                    nodeName={name}
+                                />
                                 {prefix && (
                                     <Prefix
                                         value={prefix}
@@ -465,7 +513,11 @@ function NodePresentation({
                                     <dt>Location</dt>
                                     <dd>
                                         {node.location ? (
-                                            <NodeLocation node={node} hint />
+                                            <NodeLocation
+                                                node={node}
+                                                hint
+                                                onFocusLocation={receptionActions?.onFocusLocation}
+                                            />
                                         ) : (
                                             "Unknown"
                                         )}

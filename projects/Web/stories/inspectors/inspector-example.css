@@ -1,0 +1,53 @@
+.inspector-example {
+    display: grid;
+    grid-template-columns: minmax(0, 26rem);
+    grid-template-rows: minmax(0, 1fr) auto;
+    justify-content: center;
+    block-size: 100dvh;
+    box-sizing: border-box;
+    padding: clamp(0rem, 50vw - 13rem, 1rem);
+}
+.inspector-example > .panel {
+    border: 1px solid var(--ks-rule);
+}
+.inspector-example > .panel[hidden] {
+    display: none;
+}
+.inspector-example > :is(.panel, .node-action):focus-visible {
+    outline: 2px solid var(--ks-focus);
+    outline-offset: -2px;
+}
+.inspector-example > .node-action {
+    place-self: center;
+}
+.inspector-feedback:not(:empty) {
+    padding: 0.375rem 0.625rem;
+    overflow-wrap: anywhere;
+    font-size: 0.8125rem;
+    color: var(--ks-muted);
+}
+.inspector-example .nodes-overview .panel-header {
+    display: flex;
+}
+.inspector-example .nodes-overview .panel-header-edge:last-child {
+    flex-wrap: nowrap;
+}
+.inspector-example .panel-header :is(.node-icon, .node-full-link) {
+    min-inline-size: var(--panel-header-content-size);
+    min-block-size: var(--panel-header-content-size);
+}
+.inspector-example .node-observer-info .node-facts {
+    display: grid;
+    grid-template-columns: fit-content(50%) minmax(0, 1fr);
+}
+.inspector-example .node-observer-info dt {
+    margin-block-start: 0;
+}
+.inspector-example .node-observer-info dd {
+    text-align: end;
+}
+@container node (width < 24rem) {
+    .inspector-example .node-full-link span {
+        display: none;
+    }
+}

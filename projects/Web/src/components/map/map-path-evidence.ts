@@ -1,11 +1,11 @@
 import type { MapPreviewScene } from "./map-preview";
-import type { NodeRole } from "../nodes/node-role";
+import type { NodeIdentity } from "../nodes/node-role";
 
 type Position = readonly [longitude: number, latitude: number];
-export type EvidenceAnchor = {
+export type EvidenceAnchor = NodeIdentity & {
     id: string;
     name: string;
-    role: NodeRole;
+    regionCode?: string | null;
     coordinates: Position | null;
     publicKey: string;
 };

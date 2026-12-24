@@ -85,17 +85,6 @@ query PacketGroupHistory(
     }
 }
 
-query PacketGroupsByIds(
-    $ids: [ID!]!
-    $filter: MeshPacketReceptionFilterInput!
-    $search: MeshPacketSearchInput
-    $includeSummary: Boolean! = true
-) {
-    meshPacketGroupsByIds(ids: $ids, filter: $filter, search: $search) {
-        ...GroupFields
-    }
-}
-
 query PacketGroup(
     $id: ID!
     $filter: MeshPacketReceptionFilterInput

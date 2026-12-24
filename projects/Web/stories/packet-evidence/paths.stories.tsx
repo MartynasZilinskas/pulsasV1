@@ -7,7 +7,16 @@ import {
     type PacketPathIndicator,
     type PacketPathSelection,
 } from "../../src/components/packets/packet-path-chain";
-import { comparisonHops, densityPaths, indicators, shortPath } from "./path-fixtures";
+import { PacketPathSection } from "../../src/components/packets/packet-path-section";
+import { usePathInvestigation } from "../../src/components/packets/path-investigation";
+import {
+    comparisonHops,
+    densityPaths,
+    incompletePath,
+    indicators,
+    investigatedPath,
+    shortPath,
+} from "./path-fixtures";
 import "./packet-evidence.css";
 
 function PathFixture({
@@ -120,6 +129,258 @@ const meta = {
 export default meta;
 type Story = StoryObj<typeof meta>;
 const fixedIndicator = { indicator: { table: { disable: true } } } as const;
+
+function ReceptionPath({
+    reception = "complete",
+    map = false,
+}: {
+    reception?: "complete" | "incomplete";
+    map?: boolean;
+}) {
+    const path = reception === "complete" ? investigatedPath : incompletePath;
+    const investigation = usePathInvestigation(path);
+    const [action, setAction] = useState("");
+    return (
+        <main className="story-investigation">
+            <h1>{map ? "Map" : "Packets"} · Reception details</h1>
+            <PacketPathSection
+                heading="h2"
+                investigation={investigation}
+                {...("source" in path && { source: path.source, observer: path.observer })}
+                onShowEndpoint={(point) => setAction(`Focus endpoint on map: ${point.join(", ")}`)}
+                onInspectNode={({ candidate }) => setAction(`Node overview: ${candidate.name}`)}
+                map={
+                    map
+                        ? {
+                              onFocusPath: () => setAction("Focus path"),
+                              onFocusHop: ({ hopNumber, candidate }) =>
+                                  setAction(`Focus hop ${hopNumber}: ${candidate.name}`),
+                          }
+                        : {
+                              onViewPath: () => setAction("View path on map"),
+                              onViewHop: ({ hopNumber, candidate }) =>
+                                  setAction(`View hop ${hopNumber} on map: ${candidate.name}`),
+                          }
+                }
+            />
+            <p>
+                Simulated navigation:{" "}
+                <output aria-label="Simulated navigation">{action || "None"}</output>
+            </p>
+        </main>
+    );
+}
+
+export const InvestigatePath: Story = {
+    argTypes: fixedIndicator,
+    render: () => <ReceptionPath key="complete" />,
+};
+
+export const MapInvestigation: Story = {
+    argTypes: fixedIndicator,
+    render: () => <ReceptionPath key="complete" map />,
+};
+
+export const MissingEvidence: Story = {
+    argTypes: fixedIndicator,
+    render: () => <ReceptionPath key="incomplete" reception="incomplete" map />,
+    play: async ({ canvasElement, userEvent }) => {
+        const page = within(canvasElement);
+        await expect(page.getByText("Distance unavailable")).toBeVisible();
+        await expect(page.getByRole("button", { name: "Focus path" })).toHaveAttribute(
+            "aria-disabled",
+            "true",
+        );
+        await userEvent.click(page.getByRole("button", { name: /^Inspect hop 2\b/ }));
+        const popup = within(await page.findByRole("dialog"));
+        await expect(popup.getByText(/No candidates for this prefix/)).toBeVisible();
+        await expect(popup.getByRole("button", { name: "Close" })).toHaveFocus();
+        await userEvent.keyboard("{Escape}");
+        await userEvent.click(page.getByRole("button", { name: /^Inspect hop 3\b/ }));
+        await expect(
+            within(await page.findByRole("dialog")).getByText(/Candidate evidence unavailable/),
+        ).toBeVisible();
+    },
+};
+
+export const ChooseCandidate: Story = {
+    ...InvestigatePath,
+    play: async ({ canvasElement, userEvent }) => {
+        const page = within(canvasElement);
+        const action = page.getByRole("status", { name: "Simulated navigation" });
+        const path = within(page.getByRole("region", { name: "Path" }));
+        const distance = path.getByRole("status");
+        const original = distance.textContent;
+        await expect(distance).toHaveTextContent("Estimated distance: 35.1 km");
+        await userEvent.click(path.getByRole("radio", { name: "Horizontal path" }));
+        const badgeWidths = () =>
+            [...canvasElement.querySelectorAll(".ks-path-hop")].map(
+                (badge) => badge.getBoundingClientRect().width,
+            );
+        await expect(new Set(badgeWidths()).size).toBeGreaterThan(1);
+        const pencils = () => canvasElement.querySelectorAll(".ks-path-hop > .ks-glyph");
+        await expect(pencils()).toHaveLength(0);
+        await expect(path.queryByRole("button", { name: /^Focus hop/ })).not.toBeInTheDocument();
+        const first = path.getByRole("button", { name: /^Inspect hop 1: B4/ });
+        first.focus();
+        await userEvent.keyboard("{Enter}");
+        const dialog = await path.findByRole("dialog", { name: "Hop 1 · B4" });
+        const popup = within(dialog);
+        const preferred = popup.getByRole("radio", { name: /^North relay .*Preferred/ });
+        await expect(preferred).toBeChecked();
+        await expect(preferred).toHaveFocus();
+        await expect(preferred).toHaveAccessibleName(/Repeater .*Strong/);
+        await expect(popup.queryByRole("button", { name: "Reset" })).not.toBeInTheDocument();
+        const removedDetails = /B40000|public key|No location/i;
+        await expect(dialog).not.toHaveTextContent(removedDetails);
+        for (const radio of popup.getAllByRole("radio")) {
+            await expect(radio).not.toHaveAccessibleName(removedDetails);
+            await expect(radio).not.toHaveAccessibleDescription(removedDetails);
+        }
+        const options = canvasElement.querySelectorAll(".ks-path-option");
+        await expect(options).toHaveLength(3);
+        for (const option of options) {
+            const row = within(option as HTMLElement);
+            const radio = row.getByRole("radio").getBoundingClientRect();
+            const inspect = row
+                .getByRole("button", { name: /^Open Node overview/ })
+                .getBoundingClientRect();
+            await expect(
+                Math.abs(radio.y + radio.height / 2 - (inspect.y + inspect.height / 2)),
+            ).toBeLessThan(1);
+        }
+        await userEvent.keyboard("{ArrowDown}");
+        await expect(popup.getByRole("radio", { name: /^Riverside relay/ })).toBeChecked();
+        await expect(action).toHaveTextContent("None");
+        await expect(distance.textContent).not.toBe(original);
+        await userEvent.keyboard("{Escape}");
+        await expect(first).toHaveFocus();
+        await expect(first).toHaveAccessibleName(/Riverside relay · Manual choice/);
+        await expect(pencils()).toHaveLength(1);
+        await userEvent.click(path.getByRole("radio", { name: "Vertical path" }));
+        await expect(pencils()).toHaveLength(1);
+        const manualWidth = badgeWidths()[0];
+        await expect(new Set(badgeWidths()).size).toBe(1);
+        const prefixStarts = [...canvasElement.querySelectorAll(".ks-hop-prefix")].map(
+            (prefix) => prefix.getBoundingClientRect().left,
+        );
+        await expect(new Set(prefixStarts).size).toBe(1);
+        await expect(path.getByText("Market square")).toBeVisible();
+        await expect(path.getByText("KUN")).toBeVisible();
+        await expect(first).toHaveTextContent("+7.4 km");
+        await expect(path.getAllByRole("button", { name: /^Focus hop/ })).toHaveLength(4);
+        first.focus();
+        await userEvent.tab();
+        await expect(
+            path.getByRole("button", { name: "Focus hop 1 on map: Riverside relay" }),
+        ).toHaveFocus();
+        await userEvent.keyboard("{Enter}");
+        await expect(action).toHaveTextContent("View hop 1 on map: Riverside relay");
+        await expect(path.queryByRole("dialog")).not.toBeInTheDocument();
+        await expect(path.getByRole("button", { name: /^Inspect hop 3\b/ })).toHaveAccessibleName(
+            /Riverside relay.*Automatic/,
+        );
+        await userEvent.click(first);
+        await expect(popup.getByRole("radio", { name: /^Riverside relay/ })).toHaveFocus();
+        const evidence = popup.getByRole("button", { name: "Evidence" });
+        const reset = popup.getByRole("button", { name: "Reset" });
+        await expect(reset).toHaveAccessibleDescription("Restore the preferred candidate");
+        await expect(popup.getAllByRole("button").slice(0, 3)).toEqual([
+            evidence,
+            reset,
+            popup.getByRole("button", { name: "Close" }),
+        ]);
+        await expect(evidence).toHaveAttribute("aria-pressed", "false");
+        await userEvent.click(evidence);
+        await expect(evidence).toHaveAttribute("aria-pressed", "true");
+        await expect(dialog).not.toHaveTextContent(removedDetails);
+        const north = within(popup.getByRole("list", { name: "Evidence for North relay" }));
+        await expect(north.getAllByRole("listitem").map((item) => item.textContent)).toEqual([
+            "Prefix match",
+            "Neighbor support",
+            "Support: 6",
+        ]);
+        await expect(popup.getByRole("radio", { name: /^Riverside relay/ })).toBeChecked();
+        await userEvent.click(evidence);
+        await expect(popup.queryByRole("list")).not.toBeInTheDocument();
+        await userEvent.click(
+            popup.getByRole("button", { name: "Open Node overview for North relay" }),
+        );
+        await expect(action).toHaveTextContent("Node overview: North relay");
+        await expect(first).toHaveAccessibleName(/Riverside relay.*Manual choice/);
+        await userEvent.click(first);
+        await userEvent.click(popup.getByRole("button", { name: "Reset" }));
+        await expect(first).toHaveAccessibleName(/North relay.*Automatic/);
+        await expect(pencils()).toHaveLength(0);
+        await expect(badgeWidths()[0]).toBeLessThan(manualWidth);
+        await expect(distance.textContent).toBe(original);
+        await userEvent.click(path.getByRole("button", { name: "View path on map" }));
+        await expect(action).toHaveTextContent("View path on map");
+    },
+};
+
+export const MapCandidateFocus: Story = {
+    ...MapInvestigation,
+    play: async ({ canvasElement, userEvent }) => {
+        const page = within(canvasElement);
+        const action = page.getByRole("status", { name: "Simulated navigation" });
+        const hop = page.getByRole("button", { name: /^Inspect hop 1\b/ });
+        await userEvent.click(page.getByRole("radio", { name: "Vertical path" }));
+        await userEvent.click(
+            page.getByRole("button", { name: "Focus hop 3 on map: Riverside relay" }),
+        );
+        await expect(action).toHaveTextContent("Focus hop 3: Riverside relay");
+        await expect(page.queryByRole("dialog")).not.toBeInTheDocument();
+        await userEvent.click(hop);
+        await waitFor(() => expect(action).toHaveTextContent("Focus hop 1: North relay"));
+        const popup = within(await page.findByRole("dialog"));
+        await userEvent.click(popup.getByText("Riverside relay"));
+        await expect(action).toHaveTextContent("Focus hop 1: Riverside relay");
+        await userEvent.click(popup.getByRole("radio", { name: /^Old town repeater/ }));
+        await expect(action).toHaveTextContent("Focus hop 1: Riverside relay");
+        await expect(page.getByText(/Minimum distance/)).toHaveTextContent(
+            /^Minimum distance: \d+ km$/,
+        );
+        await userEvent.keyboard("{Escape}");
+        await userEvent.click(page.getByRole("button", { name: "Focus path" }));
+        const unlocated = page.getByRole("button", {
+            name: "Focus hop 1 on map: Old town repeater",
+        });
+        await expect(unlocated).toHaveAttribute("aria-disabled", "true");
+        await userEvent.click(unlocated);
+        await expect(page.queryByRole("dialog")).not.toBeInTheDocument();
+        await expect(action).toHaveTextContent("Focus path");
+        await userEvent.click(hop);
+        await expect(action).toHaveTextContent("Focus path");
+        await userEvent.click(popup.getByRole("button", { name: "Reset" }));
+        await expect(action).toHaveTextContent("Focus hop 1: North relay");
+        await userEvent.click(page.getByRole("button", { name: "Focus path" }));
+        await userEvent.click(hop);
+        await waitFor(() => expect(action).toHaveTextContent("Focus hop 1: North relay"));
+    },
+};
+
+export const AgentCandidateChoice: Story = {
+    ...InvestigatePath,
+    play: async ({ canvasElement, mount, userEvent }) => {
+        const agent = createAgent();
+        await mount();
+        const page = within(canvasElement);
+        const hop = page.getByRole("button", { name: /^Inspect hop 1\b/ });
+        await userEvent.click(hop);
+        const result = await agent.act({
+            steps: [
+                {
+                    ref: "Active candidate for hop 1",
+                    action: "setValue",
+                    args: [investigatedPath.hops[0].candidates[1].publicKey],
+                },
+            ],
+        });
+        await expect(result.ok, result.error?.message).toBe(true);
+        await expect(hop).toHaveAccessibleName(/Riverside relay.*Manual choice/);
+    },
+};
 
 export const IndicatorComparison: Story = {
     args: { example: "comparison" },

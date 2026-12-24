@@ -4,8 +4,8 @@ import type { ReactElement } from "react";
 import { PacketTypeBadge } from "../packets/packet-type-badge";
 import { ExplainedBadge } from "../ui/explained-badge";
 import { tooltipHoverDelay } from "../ui/tooltip-delay";
-import type { NodeRole } from "./node-role";
-import { NodeRoleBadge } from "./node-role-badge";
+import { nodeRoles, type NodeRole } from "./node-role";
+import { fitNodeRole, NodeRoleBadge } from "./node-role-badge";
 import "./node-evidence-cards.css";
 
 type NeighborProps = {
@@ -30,6 +30,7 @@ export function NeighborCard({
     const direction = outgoing && incoming ? "Bidirectional" : outgoing ? "Outgoing" : "Incoming";
     return (
         <div
+            ref={role ? fitNodeRole : undefined}
             className="ks-evidence-card node-neighbor-row"
             data-direction={direction.toLowerCase()}
         >
@@ -67,20 +68,27 @@ export function NeighborCard({
                     )}
                 </svg>
             </ExplainedBadge>
-            <Button className="node-neighbor" render={link} onClick={onSelect}>
-                <span className="ks-neighbor-identity">
-                    <strong>{name}</strong>
-                    {prefix && <code>{prefix}</code>}
-                    {role && <NodeRoleBadge role={role} />}
-                </span>
-                <span className="ks-observations">
-                    {observations}
-                    <span className="ks-visually-hidden">
-                        {" "}
-                        direct {observations === 1 ? "observation" : "observations"}
+            <Tooltip type="description" delay={tooltipHoverDelay}>
+                <TooltipTrigger
+                    render={<Button className="node-neighbor" render={link} onClick={onSelect} />}
+                >
+                    <span className="ks-neighbor-identity">
+                        <strong data-node-name="">{name}</strong>
+                        {prefix && <code>{prefix}</code>}
+                        {role && <NodeRoleBadge role={role} />}
                     </span>
-                </span>
-            </Button>
+                    <span className="ks-observations">
+                        {observations}
+                        <span className="ks-visually-hidden">
+                            {" "}
+                            direct {observations === 1 ? "observation" : "observations"}
+                        </span>
+                    </span>
+                </TooltipTrigger>
+                <TooltipContent className="ks-badge-tooltip" collisionPadding={8}>
+                    {role ? `${name} · ${nodeRoles[role].label}` : name}
+                </TooltipContent>
+            </Tooltip>
         </div>
     );
 }

@@ -2,18 +2,30 @@ import { Button } from "@ui-sdk/react/button";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "@ui-sdk/react/collapsible";
 import { Radio, RadioGroup } from "@ui-sdk/react/radio";
 import { Switch, SwitchThumb } from "@ui-sdk/react/switch";
-import { useLayoutEffect, useRef } from "react";
+import { useLayoutEffect, useRef, type ReactNode } from "react";
 import type { MapPreviewTheme } from "./map-preview-basemap-style";
+
+export type NeighborMode = "on" | "selected" | "off";
+export type NeighborControl = {
+    mode: NeighborMode;
+    onChange: (mode: NeighborMode) => void;
+    failed: boolean;
+    retry: () => void;
+};
 
 type Props = {
     open: boolean;
     onOpenChange: (open: boolean) => void;
     layersOpen: boolean;
     onLayersOpenChange: (open: boolean) => void;
+    geographyControls?: ReactNode;
     theme: MapPreviewTheme;
     onThemeChange: (theme: MapPreviewTheme) => void;
     clustered: boolean;
     onClusterChange?: (clustered: boolean) => void;
+    showScopeAreas: boolean;
+    onShowScopeAreasChange: (show: boolean) => void;
+    neighborControl?: NeighborControl;
     ready: boolean;
     canZoomIn: boolean;
     canZoomOut: boolean;
@@ -26,10 +38,14 @@ export function MapWorkspaceControls({
     onOpenChange,
     layersOpen,
     onLayersOpenChange,
+    geographyControls,
     theme,
     onThemeChange,
     clustered,
     onClusterChange,
+    showScopeAreas,
+    onShowScopeAreasChange,
+    neighborControl,
     ready,
     canZoomIn,
     canZoomOut,
@@ -88,6 +104,7 @@ export function MapWorkspaceControls({
                         </svg>
                     </CollapsibleTrigger>
                     <CollapsiblePanel
+                        keepMounted={!!geographyControls}
                         className="map-preview-settings"
                         render={<section aria-label="Map layers" />}
                         onKeyDown={(event) => {
@@ -126,6 +143,7 @@ export function MapWorkspaceControls({
                             </Button>
                         </header>
                         <div className="map-preview-settings-body">
+                            {geographyControls}
                             <label className="map-preview-layer-control">
                                 <span>MeshMapper</span>
                                 <Switch
@@ -243,6 +261,64 @@ export function MapWorkspaceControls({
                                             Off
                                         </Radio>
                                     </RadioGroup>
+                                </fieldset>
+                            )}
+                            <fieldset className="map-preview-settings-group">
+                                <legend>Scope areas</legend>
+                                <RadioGroup
+                                    className="map-preview-settings-options"
+                                    aria-label="Scope areas"
+                                    value={showScopeAreas ? "on" : "off"}
+                                    onValueChange={(value) => {
+                                        if (value === "on" || value === "off")
+                                            onShowScopeAreasChange(value === "on");
+                                    }}
+                                >
+                                    <Radio className="map-preview-button" value="on">
+                                        On
+                                    </Radio>
+                                    <Radio className="map-preview-button" value="off">
+                                        Off
+                                    </Radio>
+                                </RadioGroup>
+                            </fieldset>
+                            {neighborControl && (
+                                <fieldset className="map-preview-settings-group map-preview-neighbors">
+                                    <legend>Neighbors</legend>
+                                    <RadioGroup
+                                        className="map-preview-settings-options"
+                                        aria-label="Neighbors"
+                                        value={neighborControl.mode}
+                                        disabled={!ready}
+                                        onValueChange={(value) => {
+                                            if (value !== null) neighborControl.onChange(value);
+                                        }}
+                                    >
+                                        <Radio className="map-preview-button" value="on">
+                                            On
+                                        </Radio>
+                                        <Radio
+                                            className="map-preview-button"
+                                            value="selected"
+                                            aria-description="Show only links to and from the selected node."
+                                        >
+                                            Selected
+                                        </Radio>
+                                        <Radio className="map-preview-button" value="off">
+                                            Off
+                                        </Radio>
+                                    </RadioGroup>
+                                    {neighborControl.failed && neighborControl.mode !== "off" && (
+                                        <div className="map-preview-neighbor-error">
+                                            <span role="alert">Couldn’t load neighbors.</span>
+                                            <Button
+                                                className="map-preview-button"
+                                                onClick={neighborControl.retry}
+                                            >
+                                                Retry neighbor links
+                                            </Button>
+                                        </div>
+                                    )}
                                 </fieldset>
                             )}
                         </div>

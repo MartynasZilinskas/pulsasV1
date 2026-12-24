@@ -104,5 +104,30 @@ fragment PacketSummaryFields on PacketPayload {
 subscription LivePacketReceptions {
     meshPacketReceptionProcessed {
         ...LiveReception
+        ...MapAssessment
+        observer {
+            publicKey
+        }
+        packet {
+            ... on MeshPacket {
+                sharedPayload {
+                    id
+                    displayAlias
+                }
+                pathPrefixWidth
+                pathHops {
+                    prefix
+                }
+                payload {
+                    ... on AdvertPayload {
+                        publicKey
+                        signatureStatus
+                    }
+                    ... on AnonymousRequestPayload {
+                        publicKey
+                    }
+                }
+            }
+        }
     }
 }

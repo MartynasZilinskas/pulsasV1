@@ -51,6 +51,7 @@ public class ReceptionGraphQLTests
               hops {
                 position prefix outcome
                 selectedCandidate { nodeId publicKey confidence reasons supportCount }
+                preferredCandidate { publicKey confidence selected supportCount }
                 candidates(first: 8) { items { publicKey confidence } totalCount hasMore }
               }
             }
@@ -429,7 +430,13 @@ public class ReceptionGraphQLTests
     public async Task Packet_page_subscription_yields_the_gateway_reception_projection()
     {
         var row = ControlReception(null);
-        await using var app = Build(Environments.Development, true, live: new PacketLiveReads(row));
+        await using var app = Build(
+            Environments.Development,
+            true,
+            reads: new ReceptionReads(),
+            groups: new PayloadReads(),
+            live: new PacketLiveReads(row)
+        );
         var executor = await GetExecutorAsync(app, CancellationToken.None);
         var request = OperationRequestBuilder
             .New()
@@ -520,7 +527,11 @@ public class ReceptionGraphQLTests
             Path.Combine(directory, "packet-receptions.graphql"),
             cancellationToken
         );
-        return live + "\n" + packets;
+        var groups = await File.ReadAllTextAsync(
+            Path.Combine(directory, "packet-groups.graphql"),
+            cancellationToken
+        );
+        return live + "\n" + packets + "\n" + groups;
     }
 
     [Theory]
@@ -869,24 +880,13 @@ public class ReceptionGraphQLTests
     [Fact]
     public async Task Bounded_candidates_do_not_hide_selection_and_missing_assessment_is_null()
     {
-        var selected = new PathCandidateAssessment(
+        var selected = new CandidateSummary(
             Guid.NewGuid(),
             "selected",
             PathCandidateConfidence.Strong,
             true,
             [PathCandidateReason.NeighbourSupport],
-            [
-                new(
-                    Guid.NewGuid(),
-                    Guid.NewGuid(),
-                    Guid.NewGuid(),
-                    Guid.NewGuid(),
-                    "from",
-                    "to",
-                    default,
-                    default
-                ),
-            ]
+            1
         );
         var weak = selected with
         {
@@ -894,7 +894,7 @@ public class ReceptionGraphQLTests
             Confidence = PathCandidateConfidence.Weak,
             Selected = false,
             Reasons = [PathCandidateReason.PrefixMatch],
-            Supports = [],
+            SupportCount = 0,
         };
         var reads = new ReceptionReads
         {
@@ -926,6 +926,7 @@ public class ReceptionGraphQLTests
                   hops {
                     position prefix width outcome
                     selectedCandidate { nodeId publicKey confidence selected reasons supportCount }
+                    preferredCandidate { nodeId selected }
                     candidates { items { publicKey } totalCount hasMore }
                     next: candidates(first: 1, offset: 8) { items { publicKey } hasMore }
                   }
@@ -949,6 +950,9 @@ public class ReceptionGraphQLTests
         Assert.Equal(8, first.GetProperty("items").GetArrayLength());
         Assert.True(first.GetProperty("hasMore").GetBoolean());
         var winner = hop.GetProperty("selectedCandidate");
+        var preferred = hop.GetProperty("preferredCandidate");
+        Assert.Equal(selected.NodeId, preferred.GetProperty("nodeId").GetGuid());
+        Assert.True(preferred.GetProperty("selected").GetBoolean());
         Assert.Equal(selected.NodeId, winner.GetProperty("nodeId").GetGuid());
         Assert.Equal("selected", winner.GetProperty("publicKey").GetString());
         Assert.Equal("NEIGHBOUR_SUPPORT", winner.GetProperty("reasons")[0].GetString());
@@ -969,6 +973,79 @@ public class ReceptionGraphQLTests
             JsonValueKind.Null,
             Reception(missing).GetProperty("pathAssessment").ValueKind
         );
+    }
+
+    [Fact]
+    public async Task Preferred_candidate_is_a_deterministic_display_default_for_every_hop()
+    {
+        static CandidateSummary Candidate(string publicKey, int supportCount) =>
+            new(
+                Guid.NewGuid(),
+                publicKey,
+                supportCount == 0 ? PathCandidateConfidence.Weak : PathCandidateConfidence.Strong,
+                false,
+                [PathCandidateReason.PrefixMatch],
+                supportCount
+            );
+
+        var reads = new ReceptionReads
+        {
+            Assessment = new(
+                At,
+                "test-policy",
+                new(
+                    PathAssessmentKind.FloodHistory,
+                    PathAssessmentStatus.Unresolved,
+                    [
+                        new(
+                            0,
+                            1,
+                            "0a",
+                            PathHopOutcome.Ambiguous,
+                            [Candidate("0a01", 1), Candidate("0a03", 2), Candidate("0a02", 2)]
+                        ),
+                        new(
+                            1,
+                            1,
+                            "1b",
+                            PathHopOutcome.Ambiguous,
+                            [Candidate("1b02", 0), Candidate("1b01", 0)]
+                        ),
+                        new(2, 1, "2c", PathHopOutcome.Unknown, []),
+                        new(3, 1, "3d", PathHopOutcome.Unresolved, [Candidate("3d01", 0)]),
+                    ]
+                )
+            ),
+        };
+        await using var app = Build(Environments.Development, true, reads);
+        var executor = await GetExecutorAsync(app, CancellationToken.None);
+        using var result = await ExecuteAsync(
+            executor,
+            ReadAssessment,
+            ReceptionId.ToString(),
+            CancellationToken.None
+        );
+        var hops = Reception(result).GetProperty("pathAssessment").GetProperty("hops");
+        var strong = hops[0].GetProperty("preferredCandidate");
+        Assert.Equal("0a02", strong.GetProperty("publicKey").GetString());
+        Assert.Equal(2, strong.GetProperty("supportCount").GetInt32());
+        var weak = hops[1].GetProperty("preferredCandidate");
+        Assert.Equal("1b01", weak.GetProperty("publicKey").GetString());
+        Assert.Equal("WEAK", weak.GetProperty("confidence").GetString());
+        Assert.Equal(JsonValueKind.Null, hops[2].GetProperty("preferredCandidate").ValueKind);
+        Assert.Equal(
+            "3d01",
+            hops[3].GetProperty("preferredCandidate").GetProperty("publicKey").GetString()
+        );
+        foreach (var hop in hops.EnumerateArray())
+        {
+            Assert.Equal(JsonValueKind.Null, hop.GetProperty("selectedCandidate").ValueKind);
+            var preferred = hop.GetProperty("preferredCandidate");
+            if (preferred.ValueKind != JsonValueKind.Null)
+            {
+                Assert.False(preferred.GetProperty("selected").GetBoolean());
+            }
+        }
     }
 
     [Fact]

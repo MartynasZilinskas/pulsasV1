@@ -246,11 +246,19 @@
     font: 0.75rem/1.4 var(--ks-sans);
     font-variant-numeric: tabular-nums;
 }
-.packet-inspection[data-path-reception] {
+.packet-inspection[data-packet-inspector] {
+    padding-block-start: 0.5rem;
+}
+.packet-inspection[data-packet-inspector] .reception-observer {
+    margin-block-start: 0;
+}
+.packet-inspection[data-path-reception],
+.ks-reception-details-scroll {
     position: relative;
 }
 /* A shorter reception must still accommodate the restored scroll offset. */
-.packet-inspection[data-path-reception]::after {
+.packet-inspection[data-path-reception]::after,
+.ks-reception-details-scroll::after {
     content: "";
     position: absolute;
     inset-block-start: 100%;

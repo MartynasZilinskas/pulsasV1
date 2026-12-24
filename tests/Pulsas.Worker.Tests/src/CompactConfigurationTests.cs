@@ -83,6 +83,43 @@ public class CompactConfigurationTests
     }
 
     [Fact]
+    public void Lithuania_chat_defaults_are_development_only_and_deduplicate_the_European_scope()
+    {
+        using var configuration = Build(
+            """{"AspireFixture":{"LithuaniaChat":true},"scopes":[{"name":"eu"}]}"""
+        );
+        Assert.Empty(PacketConfiguration.Read(configuration).Channels);
+        var development = PacketConfiguration.Read(configuration, isDevelopment: true);
+        Assert.Equal(26, development.Channels.Length);
+        Assert.Equal(new[] { "#eu", "#lab" }, development.Scopes.Select(s => s.Name));
+    }
+
+    [Theory]
+    [InlineData("""{"chat":null}""")]
+    [InlineData("""{"chat":{}}""")]
+    [InlineData("""{"chat":{"hashtags":[]}}""")]
+    [InlineData("""{"chat":{"hashtags":["test","custom"]}}""")]
+    [InlineData(
+        """{"chat":{"explicit":{"private":{"name":"Team","public":false,"key":"AAAAAAAAAAAAAAAAAAAAAA=="}}}}"""
+    )]
+    public void Lithuania_chat_defaults_respect_explicit_chat_configuration(string chat)
+    {
+        using var configuration = Build(
+            """{"AspireFixture":{"LithuaniaChat":true,"PublicHashtag":"#test"}}""",
+            chat
+        );
+        using var baseline = Build("""{"AspireFixture":{"PublicHashtag":"#test"}}""", chat);
+        Assert.Equal(
+            PacketConfiguration
+                .Read(baseline, isDevelopment: true)
+                .Channels.Select(c => (c.Name, c.Public)),
+            PacketConfiguration
+                .Read(configuration, isDevelopment: true)
+                .Channels.Select(c => (c.Name, c.Public))
+        );
+    }
+
+    [Fact]
     public void Transport_scope_matches_the_observed_code_without_exposing_private_or_ambiguous_names()
     {
         var payload = Convert.FromHexString(

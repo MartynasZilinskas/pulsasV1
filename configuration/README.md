@@ -2,7 +2,11 @@
 
 Set `PULSAS_SECRETS_PATH` to one JSON file or a directory's immediate `*.json`
 files. Restart to apply changes. `chat.json` is shipped in Worker build/publish
-output but is **not loaded automatically**. YAML is not supported.
+output. The Aspire development fixture loads it automatically and adds the
+synthetic `#pulsas-lab` channel only when no `chat` section is declared. An explicit `chat` section, even
+an empty one, keeps the existing Aspire `#test` fixture but suppresses the other
+defaults. The fixture also recognizes `#eu` and `#lab` alongside the public
+geography scopes. YAML is not supported.
 Use absolute paths where possible; relative paths resolve from the process's
 working directory. Keep secrets out of source control and command-line arguments.
 

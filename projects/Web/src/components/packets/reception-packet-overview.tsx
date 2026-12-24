@@ -9,7 +9,7 @@ import {
 } from "@ui-sdk/react/accordion";
 import { Button } from "@ui-sdk/react/button";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "@ui-sdk/react/collapsible";
-import { useId, type ReactNode } from "react";
+import { useId, type ReactNode, type Ref } from "react";
 import type { PacketOverviewData } from "../../routes/packets/packet-overview";
 import { LucideGlyph } from "../ui/lucide-glyph";
 import { PacketPathChain, type PacketPathHop } from "./packet-path-chain";
@@ -109,6 +109,42 @@ function AssessedPath({
                     </Button>
                 )}
             </div>
+            <PathDetails
+                path={path}
+                candidateStatus={candidateStatus}
+                assessmentFailed={assessmentFailed}
+                retryAssessment={retryAssessment}
+            >
+                {hops.length > 0 &&
+                    (onInspectNode ? (
+                        <PacketPathChain
+                            label="Packet prefix evidence"
+                            hops={hops}
+                            onSelect={({ candidate, hop }) => {
+                                if (candidate.assessment)
+                                    onInspectNode(candidate.assessment.nodeId, hop.id);
+                            }}
+                        />
+                    ) : (
+                        <PacketPrefixes path={path} />
+                    ))}
+            </PathDetails>
+        </section>
+    );
+}
+
+export function PathDetails({
+    path,
+    assessmentFailed,
+    retryAssessment,
+    candidateStatus,
+    children,
+}: Pick<InspectionProps, "assessmentFailed" | "retryAssessment" | "candidateStatus"> & {
+    path: ExactPacket["path"];
+    children?: ReactNode;
+}) {
+    return (
+        <>
             {(path.kind === "direct" || path.kind === "flood") && !isEmptyPath(path) && (
                 <div className="group-line group-meta">
                     {path.kind === "direct" && <span>Remaining route</span>}
@@ -121,6 +157,9 @@ function AssessedPath({
                 </div>
             )}
             <PathNotes path={path} />
+            {path.kind === "unavailable" && !assessmentFailed && path.status !== "Unsupported" && (
+                <p className="reception-packet-note">Path unavailable</p>
+            )}
             {assessmentFailed && (
                 <div className="packet-evidence-notice">
                     <span role="status">Couldn’t load the path assessment.</span>
@@ -131,19 +170,7 @@ function AssessedPath({
                     )}
                 </div>
             )}
-            {hops.length > 0 &&
-                (onInspectNode ? (
-                    <PacketPathChain
-                        label="Packet prefix evidence"
-                        hops={hops}
-                        onSelect={({ candidate, hop }) => {
-                            if (candidate.assessment)
-                                onInspectNode(candidate.assessment.nodeId, hop.id);
-                        }}
-                    />
-                ) : (
-                    <PacketPrefixes path={path} />
-                ))}
+            {children}
             {candidateStatus && (
                 <div className="packet-evidence-notice">
                     <span role="status">
@@ -158,7 +185,7 @@ function AssessedPath({
                     )}
                 </div>
             )}
-        </section>
+        </>
     );
 }
 
@@ -309,14 +336,20 @@ function PacketPrefixes({ path }: { path: ExactPacket["path"] }) {
 
 export function ReceptionPacketOverview({
     overview,
+    scrollRef,
     onSelectReception,
     parentGroup,
+    pathSection,
+    inspector = false,
     fixture = true,
     ...inspection
 }: InspectionProps & {
     overview: PacketOverviewData;
+    scrollRef?: Ref<HTMLElement>;
     onSelectReception: (row: PacketTableRow) => void;
     parentGroup?: ReactNode;
+    pathSection?: ReactNode;
+    inspector?: boolean;
     fixture?: boolean;
 }) {
     const { reception, packet, otherHearings } = overview;
@@ -332,22 +365,32 @@ export function ReceptionPacketOverview({
                 now={fixture ? now : undefined}
             />
         );
-    if (onInspectNode || fixture)
+    if (inspector || onInspectNode || fixture || pathSection)
         return (
             <section
+                ref={scrollRef}
                 className="reception-packet-overview packet-inspection"
                 aria-label="Packet overview"
                 data-overview-reception={row.id}
                 data-path-reception={groupContext ? "" : undefined}
+                data-packet-inspector={inspector ? "" : undefined}
             >
                 {fixture && <p className="reception-packet-fixture">Synthetic fixture</p>}
                 <ReceptionFacts
                     row={fixture && !packet ? { ...row, scopeUnavailable: true } : row}
                     reception={reception}
+                    inspector={inspector}
                     now={now}
                     packet={packet}
-                />
-                {packet && <AssessedPath path={packet.path} {...inspection} />}
+                >
+                    {inspector && packet && pathSection}
+                </ReceptionFacts>
+                {packet &&
+                    (pathSection == null ? (
+                        <AssessedPath path={packet.path} {...inspection} />
+                    ) : (
+                        !inspector && pathSection
+                    ))}
                 {(groupContext?.matchesWire ||
                     groupContext?.outside ||
                     groupContext?.possibleRepeat) && (

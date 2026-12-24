@@ -412,7 +412,6 @@ export function usePacketFilterControls(
     const toDate = arrivalDate(values.to);
     const calendarDates: CalendarValue<"range"> =
         fromDate && toDate && fromDate <= toDate ? [fromDate, toDate] : null;
-    const referenceMonth = formatArrivalDateTime(referenceTime, timeZone).slice(0, 7);
     const validation = useMemo(
         () => validateArrivalRange(edits, range, appliedValues),
         [edits, range, appliedValues],
@@ -578,7 +577,7 @@ export function usePacketFilterControls(
             </p>
         </>
     );
-    const filterFields = (
+    const filterFields = (!onMap || filtersVisible) && (
         <>
             <div className="ks-arrival-filter">
                 <div className="ks-arrival-field packets-arrival-field">
@@ -678,7 +677,10 @@ export function usePacketFilterControls(
                                 </Field>
                                 <ArrivalCalendar
                                     dates={calendarDates}
-                                    month={(fromDate ?? toDate)?.slice(0, 7) ?? referenceMonth}
+                                    month={
+                                        (fromDate ?? toDate)?.slice(0, 7) ??
+                                        formatArrivalDateTime(referenceTime, timeZone).slice(0, 7)
+                                    }
                                     onDatesChange={updateDraftDates}
                                 />
                                 <div className="ks-arrival-actions">

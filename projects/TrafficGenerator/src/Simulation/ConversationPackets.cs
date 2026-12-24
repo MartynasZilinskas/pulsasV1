@@ -19,7 +19,7 @@ public static class ConversationPackets
         ("#test", "#lt", "Signal report 5 by 9 near the old town. 🦗"),
         ("#test", null, "Map: https://map.example.invalid/kaunas shows the meeting point."),
         ("#test", "#lt", "Ąžuolas, Rūta, Živilė ir Šarūnas susitinka prie upės."),
-        ("#pulsas-lab", "#lab", "Synthetic lab traffic stays out of the default log."),
+        ("#pulsas-lab", "#lab", "Synthetic lab check-in. Is the relay online?"),
         ("#pulsas-lab", null, "Unscoped side channel for the generator."),
         ("#test", "#lt", "Ping. Awaiting a reply."),
         ("#test", "#lt", "Ping. Awaiting a reply."),
@@ -71,7 +71,10 @@ public static class ConversationPackets
         ValidateWidth(width);
         ValidateTimestamp(at);
 
-        using var key = GroupChannelKey.FromHashtag(channel);
+        using var key =
+            channel == "Public"
+                ? GroupChannelKey.StandardPublic()
+                : GroupChannelKey.FromHashtag(channel);
         var message = new GroupTextMessage(
             checked((uint)at.ToUnixTimeSeconds()),
             $"{sender}: {text}"

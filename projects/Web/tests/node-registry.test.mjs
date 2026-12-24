@@ -5,6 +5,8 @@ import { getGraphQLSocket } from "../src/graphql/socket.ts";
 import { liveActivityStore } from "../src/live-activity.ts";
 import { getMeshNode, nodeRegistryStore, searchMeshNodes } from "../src/nodes/node-registry.ts";
 import { reconnectNodeRegistry, startNodeRegistrySync } from "../src/nodes/node-registry-sync.ts";
+import { useLastReceivedByKey } from "../src/nodes/use-last-received.ts";
+import { liveReceptions, retainLiveReception } from "../src/receptions/live-receptions.ts";
 import { searchNodes } from "../src/routes/nodes/node-search.ts";
 
 const sockets = [];
@@ -57,6 +59,7 @@ class Socket {
         const subscription = this.sent[1];
         assert.equal(subscription.type, "subscribe");
         assert.match(subscription.payload.query, /meshNodeChanged/);
+        assert.match(subscription.payload.query, /\blastReceivedAt\b/);
         assert.match(subscription.payload.query, /\bregionCode\b/);
         this.operationId = subscription.id;
     }
@@ -77,6 +80,7 @@ function begin() {
         const { query, variables } = JSON.parse(init.body);
         assert.equal(url.href, "http://127.0.0.1:5173/graphql");
         assert.match(query, /meshNodes\(first: 100, after: \$after\)/);
+        assert.match(query, /\blastReceivedAt\b/);
         assert.match(query, /\bregionCode\b/);
         return new Promise((resolve) =>
             requests.push({ ...variables, signal: init.signal, resolve }),
@@ -108,6 +112,8 @@ afterEach(async () => {
     delete globalThis.location;
     mock.restoreAll();
     nodeRegistryStore.setState(nodeRegistryStore.getInitialState(), true);
+    useLastReceivedByKey.setState(new Map(), true);
+    liveReceptions.setState(liveReceptions.getInitialState(), true);
     liveActivityStore.setState(liveActivityStore.getInitialState(), true);
     sockets.length = requests.length = 0;
 });
@@ -173,6 +179,65 @@ test("makes each page available and indexes repeated entries by node ID, not pub
     );
     assert.equal(getMeshNode("a").name, "Updated name");
     assert.equal(getMeshNode("missing"), undefined);
+});
+
+test("repeated registry hints preserve the map index until a node changes", async () => {
+    const socket = begin();
+    await socket.acknowledge();
+    const relay = { ...node("a"), location: { latitude: 55, longitude: 24 } };
+    await page(0, [relay]);
+    const before = nodeRegistryStore.getState().nodesById;
+    socket.publish(relay);
+    assert.equal(nodeRegistryStore.getState().nodesById, before);
+    socket.publish({ ...relay, location: { latitude: 55, longitude: 25 } });
+    assert.equal(getMeshNode("a").location.longitude, 25);
+    assert.equal(before.get("a").location.longitude, 24);
+});
+
+test("registry and packet arrivals advance independently of node metadata across snapshots", async () => {
+    const socket = begin();
+    await socket.acknowledge();
+    const key = "ab".repeat(32);
+    const relay = node("a", "Relay", key);
+    const first = "2026-11-18T12:00:00Z";
+    const second = "2026-11-18T12:00:00.000001Z";
+    const third = "2026-11-18T12:01:00Z";
+    const last = () => useLastReceivedByKey.getState().get(key);
+    const payload = { __typename: "AdvertPayload", signatureStatus: "VERIFIED", publicKey: key };
+    const receive = (id, arrivedAt, fields) =>
+        retainLiveReception({
+            id,
+            arrivedAt,
+            packet: { __typename: "MeshPacket", payload: { ...payload, ...fields } },
+        });
+    liveActivityStore.getState().setPacketLivePaused(true);
+    receive("early", second, { publicKey: key.toUpperCase() });
+    assert.equal(getMeshNode("a"), undefined);
+    await page(0, [{ ...relay, lastReceivedAt: first }]);
+    assert.equal(last(), second);
+    const index = nodeRegistryStore.getState().nodesById;
+    receive("early", third);
+    receive("late", first);
+    receive("invalid", third, { signatureStatus: "INVALID" });
+    receive("anonymous", third, { __typename: "AnonymousRequestPayload" });
+    receive("partial", third, { publicKey: "ab" });
+    assert.deepEqual([...useLastReceivedByKey.getState()], [[key, second]]);
+    socket.publish({ ...relay, lastReceivedAt: third });
+    assert.equal(last(), third);
+    assert.equal(nodeRegistryStore.getState().nodesById, index);
+    reconnectNodeRegistry();
+    await sockets[1].acknowledge();
+    sockets[1].publish({ ...relay, name: "Moved", lastReceivedAt: null });
+    assert.equal(last(), third);
+    const latest = "2026-11-18T12:03:00Z";
+    await page(1, [{ ...relay, lastReceivedAt: latest }]);
+    assert.equal(last(), latest);
+    assert.equal(getMeshNode("a").name, "Moved");
+    reconnectNodeRegistry();
+    await page(2, [], "more");
+    assert.equal(last(), latest);
+    await page(3, []);
+    assert.equal(last(), undefined);
 });
 
 test("subscription additions and updates win over in-flight pages and ignore live activity pause", async () => {

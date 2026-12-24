@@ -9,7 +9,8 @@ public static class ScopeConfiguration
 {
     public static ImmutableArray<ConfiguredTransportScope> Read(
         IConfiguration configuration,
-        string? fixtureScope = null
+        string? fixtureScope = null,
+        bool lithuaniaChat = false
     )
     {
         var result = ImmutableArray.CreateBuilder<ConfiguredTransportScope>();
@@ -54,6 +55,17 @@ public static class ScopeConfiguration
         if (fixtureScope is not null && names.Add(fixtureScope))
         {
             Add(fixtureScope, PublicKey(fixtureScope));
+        }
+        // International and synthetic lab scopes have no Lithuanian geography outline.
+        if (lithuaniaChat)
+        {
+            foreach (var name in new[] { "#eu", "#lab" })
+            {
+                if (names.Add(name))
+                {
+                    Add(name, PublicKey(name));
+                }
+            }
         }
         if (configuration["GeographyCatalogue"] is { } path)
         {

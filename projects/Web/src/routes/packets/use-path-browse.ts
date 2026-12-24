@@ -9,13 +9,12 @@ export function usePathBrowse(path: string | undefined) {
     const { search, updateSearch } = useInvestigationSearch();
     const location = useLocation();
     const { history } = useRouter();
-    const full = search.evidence === "all";
     const id = search.group;
     // The overview may pin an off-page selection at the end. Only server pages establish order.
-    const page = usePathPages(id, full, path);
+    const page = usePathPages(id, true, path);
     const index = page.items.findIndex((item) => item.id === search.reception);
     const count = useExactPath(
-        { id: id!, ...groupSelection(search), scope: full ? "FULL" : "MATCHING" },
+        { id: id!, ...groupSelection(search), scope: "FULL" },
         path,
         !!path && page.more && index >= 0,
     );
@@ -54,14 +53,13 @@ export function usePathBrowse(path: string | undefined) {
         !page.error && target && (target === previous || target === next) ? target : undefined;
 
     // Warm both URL-bound queries before committing. A partial preview would collapse the inspector.
-    const member = useSelectedReception(adjacent ? id : undefined, full, adjacent);
+    const member = useSelectedReception(adjacent ? id : undefined, true, adjacent);
     const verified =
         member.isSuccess &&
         !member.isStale &&
         member.fetchStatus === "idle" &&
         member.data?.id === adjacent &&
-        member.data?.pathKey === path &&
-        (full || member.data?.matchesSelection);
+        member.data?.pathKey === path;
     const detail = useReceptionDetail(verified ? adjacent : undefined);
     const ready =
         verified &&

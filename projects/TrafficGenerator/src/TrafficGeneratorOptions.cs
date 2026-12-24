@@ -17,7 +17,10 @@ public record TrafficGeneratorOptions
     public int Qos { get; init; } = 1;
     public int DurationSeconds { get; init; } = 120;
     public int MaxReportsPerSecond { get; init; } = 25;
-    internal bool Bounded => Scenario is "Busy" or "Faults" or "Lithuania";
+    public string[] ReceivingRegions { get; init; } = [];
+    internal bool Interactive { get; init; }
+    internal bool Continuous { get; init; }
+    internal bool Bounded => Interactive || Scenario is "Busy" or "Faults" or "Lithuania";
 
     // Keep synthetic network presence off external Worker feeds.
     internal bool LocalBroker =>
@@ -41,9 +44,10 @@ public record TrafficGeneratorOptions
                 or "LongLink"
                 or "Busy"
                 or "Faults"
-        && (Scenario == "Custom" ? !string.IsNullOrWhiteSpace(Inventory) : Inventory is null)
+        && (Scenario != "Custom" || !string.IsNullOrWhiteSpace(Inventory))
         && double.IsFinite(Speed)
         && Speed is >= 0.01 and <= 1000
+        && (!Interactive || IntervalMilliseconds <= 3_600_000)
         && Uri.TryCreate(Endpoint, UriKind.Absolute, out var uri)
         && uri.Scheme is "ws" or "wss"
         && (!SimulatedStatus || uri.IsLoopback)

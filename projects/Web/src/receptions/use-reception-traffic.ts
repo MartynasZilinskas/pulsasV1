@@ -1,11 +1,9 @@
 import { useInfiniteQuery } from "@tanstack/react-query";
 import { useLocation } from "@tanstack/react-router";
-import { useEffect, useMemo, useState } from "react";
-import { useStore } from "zustand";
+import { startTransition, useCallback, useEffect, useMemo, useState } from "react";
 import type { PacketTableRow } from "../components/packets/packet-table";
 import { useInvestigationSearch } from "./investigation-search";
 import { packetDisplayRows, packetTimeline } from "./live-packet-receptions";
-import { liveReceptions } from "./live-receptions";
 import { matchesArrivalRange, matchesPacketFilters } from "./packet-data";
 import { parsePacketSearch } from "./packet-search";
 import {
@@ -13,20 +11,30 @@ import {
     receptionHistoryFilter,
     receptionHistoryOptions,
 } from "./reception-history";
+import { usePacketFeed } from "./use-reception-buffer";
 
 const noMarkers: ReturnType<typeof packetTimeline.getState> = new Map();
 const statusLabels = {
     live: "Live reception started at",
-    paused: "Live reception paused at",
-    resumed: "Live reception resumed at",
     "lost-connection": "Connection lost at",
     "history-gap": "Earlier live receptions not retained",
 };
 
+export function useReceptionTime() {
+    const [referenceTime, setReferenceTime] = useState(() => new Date().toISOString());
+    useEffect(() => {
+        const timer = window.setInterval(() => {
+            startTransition(() => setReferenceTime(new Date().toISOString()));
+        }, 1000);
+        return () => window.clearInterval(timer);
+    }, []);
+    return referenceTime;
+}
+
 export function useReceptionTraffic(enabled = true) {
     const { search } = useInvestigationSearch();
     const submission = useLocation({ select: (location) => location.state.packetSearchSubmission });
-    const [referenceTime, setReferenceTime] = useState(() => new Date().toISOString());
+    const referenceTime = useReceptionTime();
     const { from, to, observerIds, regionCodes, packetTypes, packetSearch } = search;
     const term = useMemo(
         () => (packetSearch ? parsePacketSearch(packetSearch) : undefined),
@@ -34,11 +42,6 @@ export function useReceptionTraffic(enabled = true) {
     );
     const range = useMemo(() => (from && to ? { from, to } : null), [from, to]);
     const bounded = range !== null || term !== undefined;
-    useEffect(() => {
-        const timer = window.setInterval(() => setReferenceTime(new Date().toISOString()), 1000);
-        return () => window.clearInterval(timer);
-    }, []);
-
     const filter = useMemo(
         () => receptionHistoryFilter({ from, to, observerIds, regionCodes, packetTypes }),
         [from, to, observerIds, regionCodes, packetTypes],
@@ -48,8 +51,11 @@ export function useReceptionTraffic(enabled = true) {
         enabled,
     });
     const invalidCursor = isInvalidHistoryCursor(history.error);
-    const live = useStore(liveReceptions, (state) => (enabled ? state : null));
-    const markers = useStore(packetTimeline, (state) => (enabled ? state : noMarkers));
+    const { fetchNextPage, isFetching, error } = history;
+    const loadMore = useCallback(() => {
+        if (!isFetching && !error) void fetchNextPage({ cancelRefetch: false });
+    }, [isFetching, error, fetchNextPage]);
+    const { live, markers } = usePacketFeed(enabled && !bounded);
     const historicalRows = useMemo(
         () => history.data?.pages.flatMap((page) => page.rows) ?? [],
         [history.data],
@@ -58,12 +64,12 @@ export function useReceptionTraffic(enabled = true) {
         () =>
             packetDisplayRows(
                 historicalRows,
-                bounded || !live ? [] : live.receptions,
-                bounded ? noMarkers : markers,
-                !bounded && !!live?.evicted,
+                live?.receptions ?? [],
+                markers ?? noMarkers,
+                !!live?.evicted,
                 (row) => matchesPacketFilters(row, filter),
             ),
-        [historicalRows, live, markers, bounded, filter],
+        [historicalRows, live, markers, filter],
     );
 
     return {
@@ -91,10 +97,7 @@ export function useReceptionTraffic(enabled = true) {
                 void history.fetchNextPage({ cancelRefetch: false });
             else void history.refetch({ cancelRefetch: false });
         },
-        loadMore: () => {
-            if (!history.isFetching && !history.error)
-                void history.fetchNextPage({ cancelRefetch: false });
-        },
+        loadMore,
         resetKey: JSON.stringify({ filter, term, submission: term ? submission : undefined }),
         historyReady: history.data !== undefined,
         statusLabels,

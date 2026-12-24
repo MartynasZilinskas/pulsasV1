@@ -1,12 +1,13 @@
 import { Button } from "@ui-sdk/react/button";
-import { Fragment, useLayoutEffect, useRef, useState } from "react";
-import { ArrivalHint, GroupSummary, PacketRouting } from "../../routes/packets/group-overview";
+import { Fragment, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { GroupSummary } from "../../routes/packets/group-overview";
 import type { PacketOverviewData, ReceptionPreview } from "../../routes/packets/packet-overview";
 import { trafficTimeZone } from "../../routes/packets/packet-traffic-receptions";
+import { PanelSection } from "../ui/panel";
 import { createTimestampFormatter } from "../ui/timestamp-format";
 import { ObserverNodeFact } from "./observer-node-fact";
+import { PacketIdentity } from "./packet-identity";
 import { receptionAgeLabel, type PacketTableRow } from "./packet-table";
-import { PacketTypeBadge } from "./packet-type-badge";
 import { ReceptionObserver, receptionSignal } from "./reception-observer";
 import "./reception-facts.css";
 
@@ -53,7 +54,39 @@ export function ReceptionObserverFacts({
     );
 }
 
-function ReceptionSummary({ row, packet }: { row: PacketTableRow; packet?: Packet | null }) {
+function FactsSection({
+    inspector,
+    title,
+    children,
+    ...props
+}: {
+    inspector: boolean;
+    title: string;
+    children: ReactNode;
+}) {
+    if (inspector)
+        return (
+            <PanelSection {...props} aria-label={title} title={<h4>{title}</h4>}>
+                {children}
+            </PanelSection>
+        );
+    return (
+        <section {...props} className="reception-packet-section" aria-label={title}>
+            <h4>{title}</h4>
+            {children}
+        </section>
+    );
+}
+
+function ReceptionSummary({
+    row,
+    packet,
+    inspector,
+}: {
+    row: PacketTableRow;
+    packet?: Packet | null;
+    inspector: boolean;
+}) {
     const message = useRef<HTMLSpanElement>(null);
     const [expanded, setExpanded] = useState(false);
     const [clipped, setClipped] = useState(false);
@@ -70,12 +103,11 @@ function ReceptionSummary({ row, packet }: { row: PacketTableRow; packet?: Packe
     const facts = packet?.facts;
     const showSummary = !facts?.length || typeof row.summary !== "string";
     return (
-        <section
-            className="reception-packet-section"
-            aria-label="Summary"
+        <FactsSection
+            inspector={inspector}
+            title="Summary"
             data-message-preview={!expanded ? "" : undefined}
         >
-            <h4>Summary</h4>
             {showSummary && <GroupSummary row={row} {...packet?.summary} messageRef={message} />}
             {text && clipped && (
                 <Button
@@ -96,82 +128,76 @@ function ReceptionSummary({ row, packet }: { row: PacketTableRow; packet?: Packe
                     ))}
                 </dl>
             )}
-        </section>
+        </FactsSection>
     );
 }
 
 export function ReceptionFacts({
     row: source,
     reception,
+    inspector = false,
+    loading = false,
     now,
     packet,
+    children,
 }: {
     row: PacketTableRow | ReceptionPreview;
     reception?: Reception;
+    inspector?: boolean;
+    loading?: boolean;
     now?: string;
     packet?: Packet | null;
+    children?: ReactNode;
 }) {
     const row = "summary" in source ? source : undefined;
     const observation = "summary" in source ? reception : source;
     const signal = observation && receptionSignal(observation);
-    const { region, arrivedAt, code } = source;
+    const pending =
+        !reception && inspector ? (
+            <span className="group-meta">
+                <span aria-hidden="true">—</span>
+                <span className="ks-visually-hidden">{loading ? "Loading" : "Unavailable"}</span>
+            </span>
+        ) : undefined;
     return (
         <div className="packet-inspection-facts" data-drawer-no-drag="">
-            <section className="reception-packet-section" aria-label="Exact packet">
-                <div className="packet-identity-line">
-                    <h4>
-                        <code className="packet-reception-code" title={code}>
-                            {code}
-                        </code>
-                    </h4>
-                    {row && (
-                        <PacketTypeBadge
-                            code={row.packetType}
-                            passive={!row.packetType}
-                            fullLabel
-                        />
-                    )}
-                </div>
-                {row && !row.scopeUnavailable && <PacketRouting row={row} />}
-                <dl className="group-arrivals" data-heard={reception?.heardAt ? "" : undefined}>
-                    <dt>Server arrival</dt>
-                    <dd>
-                        <ArrivalHint value={arrivedAt} now={now} label="Server arrival" />
-                    </dd>
-                    {reception?.heardAt && (
-                        <>
-                            <dt>Heard by observer</dt>
-                            <dd>
-                                <ArrivalHint
-                                    value={reception.heardAt}
-                                    now={now}
-                                    label="Heard by observer"
-                                />
-                            </dd>
-                        </>
-                    )}
-                    {signal ? (
-                        <>
-                            <dt>RSSI</dt>
-                            <dd>{signal.rssi}</dd>
-                            <dt>SNR</dt>
-                            <dd>{signal.snr}</dd>
-                        </>
-                    ) : (
-                        <>
-                            <dt>Region</dt>
-                            <dd>{region}</dd>
-                        </>
-                    )}
-                </dl>
-            </section>
-            {row && <ReceptionSummary key={row.id} row={row} packet={packet} />}
-            {observation && (
-                <section className="reception-packet-section" aria-label="Observer">
-                    <h4>Observer</h4>
-                    <ReceptionObserver {...observation} region={region} linkToNode />
-                </section>
+            <PacketIdentity
+                row={source}
+                heardAt={reception?.heardAt}
+                pendingValue={pending}
+                now={now}
+                inspector={inspector}
+            >
+                {signal || inspector ? (
+                    <>
+                        <dt>RSSI</dt>
+                        <dd>{signal?.rssi ?? pending}</dd>
+                        <dt>SNR</dt>
+                        <dd>{signal?.snr ?? pending}</dd>
+                    </>
+                ) : (
+                    <>
+                        <dt>Region</dt>
+                        <dd>{source.region}</dd>
+                    </>
+                )}
+            </PacketIdentity>
+            {row && (
+                <ReceptionSummary key={row.id} row={row} packet={packet} inspector={inspector} />
             )}
+            {(observation || inspector) && (
+                <FactsSection inspector={inspector} title="Observer">
+                    {observation ? (
+                        <ReceptionObserver {...observation} region={source.region} linkToNode />
+                    ) : (
+                        <div className="group-line">
+                            {pending}
+                            <span className="group-reception-region">{source.region}</span>
+                        </div>
+                    )}
+                </FactsSection>
+            )}
+            {children}
         </div>
     );
 }

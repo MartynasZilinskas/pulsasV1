@@ -3,15 +3,6 @@
 import { createLink, Link, Outlet, useMatches } from "@tanstack/react-router";
 import { Button } from "@ui-sdk/react/button";
 import { Menu, MenuContent, MenuItem, MenuItemIcon, MenuTrigger } from "@ui-sdk/react/menu";
-import {
-    Select,
-    SelectContent,
-    SelectItem,
-    SelectItemIndicator,
-    SelectLabel,
-    SelectTrigger,
-    SelectValue,
-} from "@ui-sdk/react/select";
 import type { ComponentProps } from "react";
 import {
     investigationSearchParams,
@@ -20,6 +11,7 @@ import {
 } from "../../receptions/investigation-search";
 import { MeshBrandMark } from "../mesh-brand-mark";
 import { useAppearance } from "../ui/appearance";
+import { HeaderControls } from "./header-controls";
 import { NavigationIcon, type NavigationIconName } from "./navigation-icon";
 import "./app-shell.css";
 
@@ -55,12 +47,6 @@ const sections = [
     icon: NavigationIconName;
     investigation?: string;
 }>;
-
-const appearances = [
-    { value: "system", label: "System" },
-    { value: "light", label: "Light" },
-    { value: "dark", label: "Dark" },
-] satisfies { value: "system" | "light" | "dark"; label: string }[];
 
 export function AppShell() {
     const { appearance, setAppearance } = useAppearance();
@@ -171,62 +157,7 @@ export function AppShell() {
                         </MenuContent>
                     </Menu>
                 </nav>
-                <div className="app-appearance">
-                    <Select<"system" | "light" | "dark">
-                        items={appearances}
-                        value={appearance}
-                        onValueChange={(value) => {
-                            if (value !== null) setAppearance(value);
-                        }}
-                    >
-                        <SelectLabel className="ks-visually-hidden">Appearance</SelectLabel>
-                        <SelectTrigger className="app-appearance-trigger">
-                            <svg
-                                aria-hidden="true"
-                                viewBox="0 0 20 20"
-                                fill="none"
-                                stroke="currentColor"
-                                strokeWidth="1.4"
-                            >
-                                <circle cx="10" cy="10" r="6.5" />
-                                <path
-                                    d="M10 3.5a6.5 6.5 0 0 1 0 13Z"
-                                    fill="currentColor"
-                                    stroke="none"
-                                />
-                            </svg>
-                            <SelectValue />
-                            <svg
-                                className="app-appearance-chevron"
-                                aria-hidden="true"
-                                viewBox="0 0 16 16"
-                                fill="none"
-                                stroke="currentColor"
-                                strokeWidth="1.4"
-                            >
-                                <path d="m4 6 4 4 4-4" />
-                            </svg>
-                        </SelectTrigger>
-                        <SelectContent
-                            className="app-appearance-content"
-                            align="end"
-                            sideOffset={6}
-                            collisionPadding={8}
-                        >
-                            {appearances.map(({ value, label }) => (
-                                <SelectItem
-                                    className="app-appearance-item"
-                                    key={value}
-                                    value={value}
-                                    label={label}
-                                >
-                                    <span>{label}</span>
-                                    <SelectItemIndicator aria-hidden="true">✓</SelectItemIndicator>
-                                </SelectItem>
-                            ))}
-                        </SelectContent>
-                    </Select>
-                </div>
+                <HeaderControls appearance={appearance} setAppearance={setAppearance} />
             </header>
             <main
                 className={`app-content${workspaceSelected ? " app-content-workspace" : ""}`}

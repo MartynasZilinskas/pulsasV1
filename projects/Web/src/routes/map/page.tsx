@@ -1,27 +1,35 @@
 import { Button } from "@ui-sdk/react/button";
-import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "@ui-sdk/react/collapsible";
+import { CollapsiblePanel, CollapsibleTrigger } from "@ui-sdk/react/collapsible";
 import { createResizableController, Resizable, ResizablePanel } from "@ui-sdk/react/resizable";
 import {
+    createContext,
+    memo,
+    use,
     useCallback,
     useEffect,
+    useEffectEvent,
     useLayoutEffect,
     useMemo,
     useRef,
     useState,
     useSyncExternalStore,
+    type ComponentProps,
+    type ReactNode,
 } from "react";
 import { useStore } from "zustand";
 import { MapPreview, type MapPreviewScene } from "../../components/map/map-preview";
-import { nodeRoles, type NodeRole } from "../../components/nodes/node-role";
+import type { LiveFlowSource } from "../../components/map/map-preview-flow";
 import {
     rowHeight as packetRowHeight,
     type PacketTableRow,
 } from "../../components/packets/packet-table";
 import { PacketViewSwitch } from "../../components/packets/packet-view-switch";
+import { PathSession, type Coordinates } from "../../components/packets/path-investigation";
 import { WorkspaceResizeHandle } from "../../components/ui/workspace-resize-handle";
 import { useGeography } from "../../geography";
 import { nodeRegistryStore } from "../../nodes/node-registry";
 import { clearGroup, useInvestigationSearch } from "../../receptions/investigation-search";
+import { hasPrefixWarning, nodeName, nodePrefix, nodeRole } from "../nodes/node-list";
 import { GroupRefresh } from "../packets/group-overview";
 import { usePacketFilterControls } from "../packets/packet-filter-controls";
 import { useReopenGroup } from "../packets/use-group-evidence";
@@ -39,7 +47,10 @@ import {
     useSelectedReceptionRoute,
 } from "./map-data";
 import { PacketTrafficReceptions } from "../packets/packet-traffic-receptions";
+import { MapGeographyControls } from "./map-group-inspector";
+import { MapSidebarLayout } from "./map-sidebar-layout";
 import { useMapGroups } from "./use-map-groups";
+import { subscribeLiveMap } from "./live-map-flow";
 import "../packets/packet-traffic-workspace.css";
 import "./map-page.css";
 
@@ -47,6 +58,67 @@ const compactPackets = "(width < 64rem)";
 const fallbackCenter = [23.9036, 54.8985] as const;
 const visibleContext = { kind: "visible" } as const;
 type LocalMapContext = Extract<ActiveMapContext, { kind: "visible" | "cluster" }>;
+
+const WorkspacePanel = memo(MapActivePanel);
+const WorkspacePreview = memo(MapPreview);
+const WorkspacePacketSwitch = memo(PacketViewSwitch);
+const packetResizeHandle = (
+    <WorkspaceResizeHandle className="map-workspace-resize" aria-label="Resize incoming packets" />
+);
+
+type WorkspaceSidebarProps = Omit<ComponentProps<typeof MapActivePanel>, "hidden"> &
+    Omit<ComponentProps<typeof MapSidebarLayout>, "children"> & { filters: ReactNode };
+
+const WorkspaceSidebar = memo(function WorkspaceSidebar({
+    desktop,
+    open,
+    onOpenChange,
+    filters,
+    ...panel
+}: WorkspaceSidebarProps) {
+    return (
+        <MapSidebarLayout desktop={desktop} open={open} onOpenChange={onOpenChange}>
+            <CollapsibleTrigger
+                className="map-preview-button map-workspace-node-toggle"
+                aria-label={filters ? "Collapse panel" : open ? "Hide nodes" : "Show nodes"}
+            >
+                <svg
+                    aria-hidden="true"
+                    width="20"
+                    height="20"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="1.75"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                >
+                    <path d={open ? "m15 4-8 8 8 8" : "m9 4 8 8-8 8"} />
+                </svg>
+            </CollapsibleTrigger>
+            <CollapsiblePanel
+                className="map-workspace-node-panel"
+                id="map-active-panel"
+                keepMounted
+            >
+                <WorkspacePanel {...panel} hidden={!!filters} />
+                {filters}
+            </CollapsiblePanel>
+        </MapSidebarLayout>
+    );
+});
+
+// Let packet geography refresh inside the controls without re-rendering the map.
+const PacketGeography = createContext<ReactNode>(null);
+const geographySlot = <PacketGeography.Consumer>{(controls) => controls}</PacketGeography.Consumer>;
+
+function WorkspaceMap({ geographyControls, ...props }: ComponentProps<typeof MapPreview>) {
+    return (
+        <PacketGeography value={geographyControls}>
+            <WorkspacePreview {...props} geographyControls={geographyControls && geographySlot} />
+        </PacketGeography>
+    );
+}
 
 function subscribeToPacketWidth(notify: () => void) {
     const query = matchMedia(compactPackets);
@@ -57,6 +129,7 @@ function subscribeToPacketWidth(notify: () => void) {
 export default function MapPage() {
     const { search, updateSearch } = useInvestigationSearch();
     const nodes = useStore(nodeRegistryStore, (state) => state.nodesById);
+    const minimum = useStore(nodeRegistryStore, (state) => state.minimumAdvertPrefixBytes);
     const registryComplete = useStore(
         nodeRegistryStore,
         ({ loadGeneration, loadStatus }) => loadGeneration === 1 && loadStatus === "complete",
@@ -78,19 +151,37 @@ export default function MapPage() {
     );
     const anchorsById = useMemo(() => {
         const located = new Map<string, LocatedMapAnchor>();
-        for (const { id, name, role, publicKey, location } of nodes.values()) {
-            const coordinates = mapCoordinates(location);
+        for (const node of nodes.values()) {
+            const coordinates = mapCoordinates(node.location);
             if (!coordinates) continue;
-            located.set(id, {
-                id,
-                name: name || id,
-                role: role && Object.hasOwn(nodeRoles, role) ? (role as NodeRole) : "NONE",
-                publicKey,
+            located.set(node.id, {
+                id: node.id,
+                name: nodeName(node),
+                role: nodeRole(node),
+                publicKey: node.publicKey,
+                regionCode: node.regionCode,
+                observer: node.actsAsObserver,
+                warning: node.hasAcceptedAdvert && hasPrefixWarning(nodePrefix(node), minimum),
                 coordinates,
             });
         }
         return located;
-    }, [nodes]);
+    }, [nodes, minimum]);
+    const currentAnchors = useEffectEvent(() => anchorsById);
+    const { from, packetSearch, observerIds, packetTypes, regionCodes } = search;
+    const liveFlow = useMemo<LiveFlowSource | undefined>(
+        () =>
+            from || packetSearch
+                ? undefined
+                : (accept, availableSlots) =>
+                      subscribeLiveMap(
+                          { observerIds, packetTypes, regionCodes },
+                          currentAnchors,
+                          accept,
+                          availableSlots,
+                      ),
+        [from, packetSearch, observerIds, packetTypes, regionCodes],
+    );
     const packets = useMapGroups(anchorsById);
     const geography = useGeography();
     const areaId = packets.selectedScope?.startsWith("#")
@@ -128,7 +219,8 @@ export default function MapPage() {
         () => matchMedia(compactPackets).matches,
         () => true,
     );
-    const [nodesOpen, setNodesOpen] = useState(() => matchMedia("(min-width: 48rem)").matches);
+    const [desktop, setDesktop] = useState(() => matchMedia("(min-width: 48rem)").matches);
+    const [nodesOpen, setNodesOpen] = useState(desktop);
     const panelOpen = nodesOpen || filtersOpen;
     const [settingsOpen, setSettingsOpen] = useState(false);
     const [layersOpen, setLayersOpen] = useState(false);
@@ -146,7 +238,8 @@ export default function MapPage() {
         const view = mapView.current;
         const panel = view?.querySelector(".map-workspace-nodes[data-open]");
         if (!view || !panel) return 0;
-        const inset = panel.getBoundingClientRect().right - view.getBoundingClientRect().left;
+        const edge = view.querySelector(".map-sidebar-resize") ?? panel;
+        const inset = edge.getBoundingClientRect().right - view.getBoundingClientRect().left;
         // On phones the inspector covers the map; frame for when it is folded away.
         return view.clientWidth - inset < 128 ? 0 : inset;
     }, []);
@@ -155,9 +248,11 @@ export default function MapPage() {
     const [minimumMapHeight, setMinimumMapHeight] = useState<number | null>(null);
     const [clustered, setClustered] = useState(false);
     const [focusRequest, setFocusRequest] = useState(0);
+    const session = use(PathSession);
     const [requestedFit, setRequestedFit] = useState<{
         id: string;
-        includeMarkers: boolean;
+        includeMarkers?: boolean;
+        points?: readonly Coordinates[];
         getLeftInset: () => number;
     }>();
     const [lastLocatedNode, setLastLocatedNode] = useState<string>();
@@ -179,11 +274,17 @@ export default function MapPage() {
         () => (group ? { id: group, getLeftInset, includeMarkers: true } : undefined),
         [group, getLeftInset],
     );
-    const selection = group ?? reception;
+    const selection = group ?? reception ?? node;
     const activeFit = requestedFit?.id === selection ? requestedFit : undefined;
     const readyToFit =
         evidence.loaded > 0 && !evidence.loading && (registryComplete || registryInterrupted);
     const routeReception = group ? undefined : reception;
+    useLayoutEffect(() => {
+        if (routeReception && session?.reception === routeReception && session.target) {
+            setRequestedFit({ id: routeReception, points: session.target, getLeftInset });
+            session.setTarget();
+        }
+    }, [routeReception, session, getLeftInset]);
     useEffect(() => {
         setRequestedFit((request) => (request?.id === selection ? request : undefined));
     }, [selection]);
@@ -245,13 +346,41 @@ export default function MapPage() {
         if (activeLocalContext.kind === "visible") overlapOrigin.current = null;
     }, [activeLocalContext, localContext]);
 
+    const cancelClusterPick = useCallback(() => {
+        clusterPickRevision.current += 1;
+    }, []);
+
+    const dismissMobileControls = useCallback(() => {
+        if (matchMedia("(max-width: 47.99rem)").matches) {
+            setSettingsOpen(false);
+            setLayersOpen(false);
+        }
+    }, []);
+
+    const changeNodesOpen = useCallback(
+        (open: boolean) => {
+            if (open) dismissMobileControls();
+            setFiltersOpen(false);
+            setNodesOpen(open);
+        },
+        [dismissMobileControls, setFiltersOpen],
+    );
+
+    const changeSidebarOpen = useCallback(
+        (open: boolean) => {
+            cancelClusterPick();
+            changeNodesOpen(open);
+        },
+        [cancelClusterPick, changeNodesOpen],
+    );
+
     useLayoutEffect(() => {
         if (!routeReception && !node && !group) return;
-        clusterPickRevision.current += 1;
+        cancelClusterPick();
         overlapOrigin.current = null;
         setLocalContext(visibleContext);
         changeNodesOpen(true);
-    }, [node, routeReception, group]);
+    }, [node, routeReception, group, cancelClusterPick, changeNodesOpen]);
 
     const presentedGroup = useRef<{ id: string; visible: boolean } | null>(null);
     useLayoutEffect(() => {
@@ -265,17 +394,6 @@ export default function MapPage() {
         }
     }, [group, groupVisible, reopenGroup]);
 
-    function cancelClusterPick() {
-        clusterPickRevision.current += 1;
-    }
-
-    function dismissMobileControls() {
-        if (matchMedia("(max-width: 47.99rem)").matches) {
-            setSettingsOpen(false);
-            setLayersOpen(false);
-        }
-    }
-
     function changeFiltersOpen(open: boolean) {
         cancelClusterPick();
         if (open) dismissMobileControls();
@@ -283,36 +401,37 @@ export default function MapPage() {
         setFiltersOpen(open);
     }
 
-    function changeNodesOpen(open: boolean) {
-        if (open) dismissMobileControls();
-        setFiltersOpen(false);
-        setNodesOpen(open);
-    }
+    const changeSettingsOpen = useCallback(
+        (open: boolean) => {
+            cancelClusterPick();
+            if (open && matchMedia("(max-width: 47.99rem)").matches) changeNodesOpen(false);
+            setSettingsOpen(open);
+        },
+        [cancelClusterPick, changeNodesOpen],
+    );
 
-    function changeSettingsOpen(open: boolean) {
-        cancelClusterPick();
-        if (open && matchMedia("(max-width: 47.99rem)").matches) changeNodesOpen(false);
-        setSettingsOpen(open);
-    }
-
-    function changeLayersOpen(open: boolean) {
-        cancelClusterPick();
-        if (open && matchMedia("(max-width: 47.99rem)").matches) changeNodesOpen(false);
-        setLayersOpen(open);
-    }
+    const changeLayersOpen = useCallback(
+        (open: boolean) => {
+            cancelClusterPick();
+            if (open && matchMedia("(max-width: 47.99rem)").matches) changeNodesOpen(false);
+            setLayersOpen(open);
+        },
+        [cancelClusterPick, changeNodesOpen],
+    );
 
     useLayoutEffect(() => {
         const narrow = matchMedia("(max-width: 47.99rem)");
         const adaptPanels = () => {
+            setDesktop(!narrow.matches);
             if (narrow.matches && (settingsOpen || layersOpen)) changeNodesOpen(false);
         };
         narrow.addEventListener("change", adaptPanels);
         adaptPanels();
         return () => narrow.removeEventListener("change", adaptPanels);
-    }, [settingsOpen, layersOpen]);
+    }, [settingsOpen, layersOpen, changeNodesOpen]);
 
     const measureNodesHeader = useCallback((header: HTMLElement | null) => {
-        const panel = header?.closest<HTMLElement>(".map-workspace-nodes");
+        const panel = header?.closest<HTMLElement>(".map-sidebar-layout");
         if (!header || !panel) return;
         const measure = () => {
             const height = header.getBoundingClientRect().height;
@@ -353,7 +472,8 @@ export default function MapPage() {
                     reason: "resize",
                 });
             }
-            setMinimumPacketsHeight(Math.ceil(chrome + height));
+            const minimum = Math.ceil(chrome + height);
+            if (minimum !== minimumPacketsHeight) setMinimumPacketsHeight(minimum);
         };
         const observer = new ResizeObserver(measure);
         observer.observe(header);
@@ -363,7 +483,7 @@ export default function MapPage() {
         if (row) observer.observe(row);
         measure();
         return () => observer.disconnect();
-    }, [panels, packetsOpen, hasReceptions, traffic.mode]);
+    }, [panels, packetsOpen, hasReceptions, traffic.mode, minimumPacketsHeight]);
 
     useLayoutEffect(() => {
         const view = mapView.current;
@@ -380,47 +500,49 @@ export default function MapPage() {
                 view.getBoundingClientRect().height - controls.getBoundingClientRect().height;
             const railOffset = parseFloat(getComputedStyle(rail).marginBlockStart);
             // Leave one pixel for the browser's integer scroll offset at fractional rail edges.
-            setMinimumMapHeight(
-                Math.ceil(
-                    Math.max(
-                        availableHeight * 0.25,
-                        chromeHeight + railOffset + button.getBoundingClientRect().height + 1,
-                    ),
+            const minimum = Math.ceil(
+                Math.max(
+                    availableHeight * 0.25,
+                    chromeHeight + railOffset + button.getBoundingClientRect().height + 1,
                 ),
             );
+            if (minimum !== minimumMapHeight) setMinimumMapHeight(minimum);
         };
         const observer = new ResizeObserver(measure);
         for (const element of [view, controls, rail, button, group]) observer.observe(element);
         measure();
         return () => observer.disconnect();
-    }, [panelOpen]);
+    }, [panelOpen, minimumMapHeight]);
 
-    function select(id: string) {
+    const select = useCallback(
+        (id: string) => {
+            cancelClusterPick();
+            if (!nodes.has(id)) return;
+            setLocalContext(visibleContext);
+            if (node === id && !reception) setFocusRequest((value) => value + 1);
+            else
+                updateSearch((current) => ({
+                    ...current,
+                    ...clearGroup,
+                    packetMode: groups ? "groups" : "receptions",
+                    node: id,
+                    reception: undefined,
+                }));
+            changeNodesOpen(true);
+            overlapOrigin.current = null;
+        },
+        [cancelClusterPick, nodes, node, reception, updateSearch, groups, changeNodesOpen],
+    );
+
+    const dismissLocalContext = useCallback(() => {
         cancelClusterPick();
-        if (!anchorsById.has(id)) return;
-        setLocalContext(visibleContext);
-        if (node === id && !reception) setFocusRequest((value) => value + 1);
-        else
-            updateSearch((current) => ({
-                ...current,
-                ...clearGroup,
-                packetMode: groups ? "groups" : "receptions",
-                node: id,
-                reception: undefined,
-            }));
-        changeNodesOpen(true);
-        overlapOrigin.current = null;
-    }
-
-    function dismissLocalContext() {
-        cancelClusterPick();
         setLocalContext(visibleContext);
         overlapOrigin.current = null;
-    }
+    }, [cancelClusterPick]);
 
-    function clearSelection() {
+    const clearSelection = useCallback(() => {
         dismissLocalContext();
-        if (reception || node || search.group)
+        if (reception || node || group)
             updateSearch((current) => ({
                 ...current,
                 ...clearGroup,
@@ -428,7 +550,7 @@ export default function MapPage() {
                 node: undefined,
                 reception: undefined,
             }));
-    }
+    }, [dismissLocalContext, reception, node, group, updateSearch, groups]);
 
     function activatePacket(row: PacketTableRow, replace = false) {
         if (switching) return;
@@ -439,23 +561,77 @@ export default function MapPage() {
         changeNodesOpen(true);
     }
 
-    function pick(ids: readonly string[]) {
-        const available = ids.filter((id) => anchorsById.has(id));
-        if (!available.length) return;
-        if (available.length === 1) select(available[0]);
-        else {
-            changeNodesOpen(true);
-            const origin = document.activeElement;
-            overlapOrigin.current = origin instanceof HTMLCanvasElement ? origin : null;
-            setLocalContext({ kind: "cluster", ids: available, pick: ++clusterPick.current });
-        }
-    }
+    const pick = useCallback(
+        (ids: readonly string[]) => {
+            const available = ids.filter((id) => anchorsById.has(id));
+            if (!available.length) return;
+            if (available.length === 1) select(available[0]);
+            else {
+                changeNodesOpen(true);
+                const origin = document.activeElement;
+                overlapOrigin.current = origin instanceof HTMLCanvasElement ? origin : null;
+                setLocalContext({ kind: "cluster", ids: available, pick: ++clusterPick.current });
+            }
+        },
+        [anchorsById, select, changeNodesOpen],
+    );
 
-    function exitOverlap(restoreFocus: boolean) {
-        const origin = overlapOrigin.current;
-        dismissLocalContext();
-        if (restoreFocus && origin?.isConnected) origin.focus();
-    }
+    const exitOverlap = useCallback(
+        (restoreFocus: boolean) => {
+            const origin = overlapOrigin.current;
+            dismissLocalContext();
+            if (restoreFocus && origin?.isConnected) origin.focus();
+        },
+        [dismissLocalContext],
+    );
+
+    const focusNode = useCallback(() => {
+        const point = mapCoordinates(nodeRecord?.location ?? null);
+        if (node && point) setRequestedFit({ id: node, points: [point], getLeftInset });
+    }, [nodeRecord, node, getLeftInset]);
+
+    const prepareAreaFit = useCallback(() => {
+        setSettingsOpen(false);
+        setLayersOpen(false);
+        if (matchMedia("(max-width: 47.99rem)").matches) {
+            changeNodesOpen(false);
+            return 0;
+        }
+        return getLeftInset();
+    }, [changeNodesOpen, getLeftInset]);
+
+    const toggleCluster = useCallback(
+        (enabled: boolean) => {
+            cancelClusterPick();
+            setClustered(enabled);
+        },
+        [cancelClusterPick],
+    );
+
+    const changePacketLayout = useCallback<
+        NonNullable<ComponentProps<typeof Resizable>["onLayoutChange"]>
+    >(
+        (_, { reason }) => {
+            if (reason !== "resize") useDefaultPacketsSize.current = false;
+            const open = !panels.isCollapsed("incoming-packets");
+            if (!open && packetsBody.current?.contains(document.activeElement))
+                packetsToggle.current?.focus();
+            if (open !== packetsOpen) setPacketsOpen(open);
+        },
+        [panels, packetsOpen],
+    );
+
+    const packetInspector =
+        currentActive.kind === "group" || currentActive.kind === "reception"
+            ? {
+                  packets,
+                  onSelectReception: activatePacket,
+                  onFocusPoints: (points: readonly Coordinates[]) => {
+                      if (selection && points.length)
+                          setRequestedFit({ id: selection, points, getLeftInset });
+                  },
+              }
+            : undefined;
 
     return (
         <section
@@ -470,20 +646,14 @@ export default function MapPage() {
                 controller={panels}
                 step={2}
                 largeStep={10}
-                onLayoutChange={(_, { reason }) => {
-                    if (reason !== "resize") useDefaultPacketsSize.current = false;
-                    const open = !panels.isCollapsed("incoming-packets");
-                    if (!open && packetsBody.current?.contains(document.activeElement))
-                        packetsToggle.current?.focus();
-                    setPacketsOpen(open);
-                }}
+                onLayoutChange={changePacketLayout}
             >
                 <ResizablePanel
                     className="map-workspace-view"
                     ref={mapView}
                     minSize={minimumMapHeight === null ? 25 : `${minimumMapHeight}px`}
                 >
-                    <MapPreview
+                    <WorkspaceMap
                         presentation="workspace"
                         sceneId="node-registry"
                         label="Node map"
@@ -493,17 +663,25 @@ export default function MapPage() {
                         onSettingsOpenChange={changeSettingsOpen}
                         layersOpen={layersOpen}
                         onLayersOpenChange={changeLayersOpen}
+                        geographyControls={
+                            group && (
+                                <MapGeographyControls
+                                    key={group}
+                                    packets={packets}
+                                    onOpenInspector={() => changeNodesOpen(true)}
+                                    onOpenLayers={() => changeLayersOpen(true)}
+                                    onFit={() => {
+                                        if (initialGroupFit)
+                                            setRequestedFit({ ...initialGroupFit });
+                                    }}
+                                />
+                            )
+                        }
                         scene={scene}
                         intendedArea={intendedArea}
-                        prepareAreaFit={() => {
-                            setSettingsOpen(false);
-                            setLayersOpen(false);
-                            if (matchMedia("(max-width: 47.99rem)").matches) {
-                                changeNodesOpen(false);
-                                return 0;
-                            }
-                            return getLeftInset();
-                        }}
+                        intendedScope={packets.selectedScope}
+                        prepareAreaFit={prepareAreaFit}
+                        liveFlow={liveFlow}
                         selectedId={locatedNode ?? null}
                         focusRequest={focusRequest}
                         routeFitRequest={activeFit ?? (readyToFit ? initialGroupFit : undefined)}
@@ -511,66 +689,26 @@ export default function MapPage() {
                         onPick={pick}
                         clusterPickRevision={clusterPickRevision}
                         onClearSelection={clearSelection}
-                        onClusterToggle={(enabled) => {
-                            cancelClusterPick();
-                            setClustered(enabled);
-                        }}
+                        onClusterToggle={toggleCluster}
                         onViewportNodesChange={setViewportNodes}
                     />
-                    <Collapsible
-                        className="map-workspace-nodes"
+                    <WorkspaceSidebar
+                        desktop={desktop}
                         open={panelOpen}
-                        onOpenChange={(open) => {
-                            cancelClusterPick();
-                            changeNodesOpen(open);
-                        }}
-                    >
-                        <CollapsibleTrigger
-                            className="map-preview-button map-workspace-node-toggle"
-                            aria-label={
-                                filtersOpen
-                                    ? "Collapse panel"
-                                    : nodesOpen
-                                      ? "Hide nodes"
-                                      : "Show nodes"
-                            }
-                        >
-                            <svg
-                                aria-hidden="true"
-                                width="20"
-                                height="20"
-                                viewBox="0 0 24 24"
-                                fill="none"
-                                stroke="currentColor"
-                                strokeWidth="1.75"
-                                strokeLinecap="round"
-                                strokeLinejoin="round"
-                            >
-                                <path d={panelOpen ? "m15 4-8 8 8 8" : "m9 4 8 8-8 8"} />
-                            </svg>
-                        </CollapsibleTrigger>
-                        <CollapsiblePanel
-                            className="map-workspace-node-panel"
-                            id="map-active-panel"
-                            keepMounted
-                        >
-                            <MapActivePanel
-                                anchors={anchors}
-                                viewportIds={viewportNodes}
-                                active={currentActive}
-                                headerRef={measureNodesHeader}
-                                hidden={filtersOpen}
-                                onSelectNode={select}
-                                packets={packets}
-                                onFit={() => {
-                                    if (initialGroupFit) setRequestedFit({ ...initialGroupFit });
-                                }}
-                                onSelectReception={activatePacket}
-                                onOpenFinder={cancelClusterPick}
-                                onClear={clearSelection}
-                                onExitCluster={exitOverlap}
-                            />
-                            {filtersOpen && (
+                        onOpenChange={changeSidebarOpen}
+                        anchors={anchors}
+                        viewportIds={viewportNodes}
+                        active={currentActive}
+                        headerRef={measureNodesHeader}
+                        onSelectNode={select}
+                        onInspectNeighbor={select}
+                        onFocusNode={focusNode}
+                        packetInspector={packetInspector}
+                        onOpenFinder={cancelClusterPick}
+                        onClear={clearSelection}
+                        onExitCluster={exitOverlap}
+                        filters={
+                            filtersOpen && (
                                 <MapPacketFilters
                                     headerRef={measureNodesHeader}
                                     reset={filters.reset}
@@ -578,14 +716,11 @@ export default function MapPage() {
                                 >
                                     {filters.railFields}
                                 </MapPacketFilters>
-                            )}
-                        </CollapsiblePanel>
-                    </Collapsible>
+                            )
+                        }
+                    />
                 </ResizablePanel>
-                <WorkspaceResizeHandle
-                    className="map-workspace-resize"
-                    aria-label="Resize incoming packets"
-                />
+                {packetResizeHandle}
                 <ResizablePanel
                     className="map-workspace-packets"
                     id="incoming-packets"
@@ -631,7 +766,7 @@ export default function MapPage() {
                         </div>
                         <div className="map-workspace-packet-controls">
                             {filters.toolbar}
-                            <PacketViewSwitch
+                            <WorkspacePacketSwitch
                                 mode={groups ? "groups" : "receptions"}
                                 onModeChange={packets.setMode}
                                 checkStatusId={modeCheck ? "map-mode-message" : undefined}

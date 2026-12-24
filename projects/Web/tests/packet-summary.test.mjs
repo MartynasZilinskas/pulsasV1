@@ -8,7 +8,6 @@ import {
     GroupMapPageDocument,
     GroupMapAssessmentsDocument,
     PacketGroupDocument,
-    PacketGroupsByIdsDocument,
     PacketGroupHistoryDocument,
     PacketGroupHistogramDocument,
     GroupReceptionsDocument,
@@ -21,6 +20,8 @@ import { packetDisplayRows } from "../src/receptions/live-packet-receptions.ts";
 import {
     applyHearing,
     groupRow,
+    liveGroupRows,
+    mergePendingHearings,
     newerGroup,
     reconcileGroups,
 } from "../src/receptions/packet-groups.ts";
@@ -69,6 +70,25 @@ test("live group deltas count only proven new arrivals and leave distinct eviden
     assert.equal(older.group.receptionCount, 101);
     assert.equal(older.arrivedAt, instant("01"));
     assert.equal(older.group.firstReceptionId, "earlier");
+    const pending = applyHearing(
+        older,
+        { ...event, arrivedAt: instant("4"), observer: { id: "another" } },
+        selection,
+    );
+    const authoritative = {
+        ...row,
+        group: { ...row.group, pathCount: 6, full: { ...summary, observerCount: 5 } },
+    };
+    const merged = mergePendingHearings(authoritative, pending);
+    assert.equal(merged.group.pathCount, 6);
+    assert.equal(merged.group.full.observerCount, 5);
+    assert.equal(merged.group.receptionCount, 101);
+    assert.equal(merged.group.fullReceptionCount, 102);
+    assert.equal(merged.group.lastArrivedAt, event.arrivedAt);
+    assert.equal(merged.group.full.lastArrivedAt, instant("4"));
+    assert.equal(merged.arrivedAt, instant("01"));
+    assert.equal(merged.group.full.firstReceptionId, "earlier");
+    assert.deepEqual(mergePendingHearings(merged, pending), merged);
     for (const filter of [
         { filter: { observerIds: ["another"] } },
         { filter: {}, search: { term: "text" } },
@@ -140,7 +160,12 @@ test("legacy reception links and grouped selections use distinct, validated navi
 });
 
 function reception(id, packet) {
-    return { id, arrivedAt: "2026-11-18T12:00:00Z", observer: { id: "reporter" }, packet };
+    return {
+        id,
+        arrivedAt: "2026-11-18T12:00:00Z",
+        observer: { id: "reporter", publicKey: "ab".repeat(32) },
+        packet,
+    };
 }
 
 function packet(payload) {
@@ -148,10 +173,146 @@ function packet(payload) {
         __typename: "MeshPacket",
         shortHash: "012345",
         routeType: "TRANSPORT_FLOOD",
+        pathPrefixWidth: "ONE_BYTE",
         scopeName: "#transport-scope",
         payload,
     };
 }
+
+test("processed hearings fill missing group summaries independently of arrival counts", () => {
+    const arrivedAt = "2026-11-18T12:00:00Z";
+    const counts = {
+        firstArrivedAt: arrivedAt,
+        lastArrivedAt: arrivedAt,
+        firstReceptionId: "first",
+        firstRegionCodes: ["VNO"],
+        regionCount: 1,
+        routeTypes: ["TRANSPORT_FLOOD"],
+        receptionCount: 1,
+        observerCount: 1,
+        pathCount: 1,
+        possibleRepeatCount: 0,
+        unknownPathReceptionCount: 0,
+    };
+    const node = {
+        id: "group",
+        displayAlias: "G-123",
+        payloadType: "ADVERT",
+        payloadVersion: 0,
+        payload: null,
+        summary: counts,
+        full: counts,
+    };
+    const history = groupRow(node);
+    const advert = { __typename: "AdvertPayload", type: 4, name: "Tower", role: "REPEATER" };
+    const decoded = {
+        ...reception("first", packet(advert)),
+        sharedPayloadId: node.id,
+        region: { code: "VNO" },
+    };
+    const selection = { filter: { regionCodes: ["VNO"] } };
+    const show = (rows, events) => liveGroupRows(rows, events, selection, false, false);
+    const [filled] = show([history], [decoded]);
+    assert.deepEqual(filled.summary, { name: "Tower", role: "REPEATER" });
+    assert.equal(filled.group.receptionCount, 1);
+    assert.equal(filled.group.payload, null);
+    assert.equal(history.summary, "Summary unavailable");
+    assert.deepEqual(
+        show([history], [{ ...decoded, region: { code: "KUN" } }])[0].summary,
+        history.summary,
+    );
+    const later = Array.from({ length: 500 }, (_, i) => ({
+        ...decoded,
+        id: `other-${i}`,
+        sharedPayloadId: "another-group",
+        region: { code: "KUN" },
+    }));
+    const [retained] = reconcileGroups([filled], show([history], later));
+    assert.deepEqual(retained.summary, filled.summary);
+    assert.deepEqual(mergePendingHearings(history, retained).summary, filled.summary);
+    assert.equal(reconcileGroups([], [history])[0].summary, history.summary);
+    const fresh = groupRow({ ...node, payload: { ...advert, name: "Updated" } });
+    assert.deepEqual(show([fresh], [decoded])[0].summary, fresh.summary);
+    assert.deepEqual(mergePendingHearings(fresh, retained).summary, fresh.summary);
+    const missing = { ...decoded, id: "earlier", packet: packet(null) };
+    assert.deepEqual(show([], [decoded, missing])[0].summary, filled.summary);
+    const chat = {
+        __typename: "GroupTextPayload",
+        type: 5,
+        chatMessage: { channel: { name: "#lt" }, claimedSenderName: "Ada", text: "Ada: Hello" },
+    };
+    const text = groupRow({ ...node, payloadType: "GROUP_TEXT" });
+    const [message] = show([text], [{ ...decoded, packet: packet(chat) }]);
+    assert.deepEqual(message.summary, { channel: "#lt", sender: "Ada", text: "Hello" });
+});
+
+test("live groups use observed paths and matching hearings without inventing a group code", () => {
+    const first = {
+        ...reception("a", { ...packet(null), displayAlias: "WIRE", pathHops: [{ prefix: "ab" }] }),
+        region: { code: "VNO" },
+        sharedPayloadId: "group",
+    };
+    const second = { ...first, id: "b", observer: { id: "second" } };
+    const other = {
+        ...first,
+        id: "c",
+        region: { code: "KUN" },
+        packet: { ...first.packet, pathHops: [] },
+    };
+    const events = [other, second, first];
+    const selection = { filter: { regionCodes: ["VNO"] } };
+    const rows = liveGroupRows([], events, selection, false, false);
+    assert.equal(rows.length, 1);
+    const [row] = rows;
+    assert.equal(row.id, "group");
+    assert.equal(row.group.provisional, true);
+    assert.equal(row.group.displayAlias, undefined);
+    assert.equal(row.sharedPayloadId, undefined);
+    assert.equal(row.group.firstReceptionId, "a");
+    assert.equal(row.group.observerCount, 2);
+    assert.equal(row.group.receptionCount, 2);
+    assert.equal(row.group.fullReceptionCount, 3);
+    assert.equal(row.group.pathCount, 1);
+    assert.equal(row.group.fullPathCount, 2);
+    const coded = {
+        ...second,
+        packet: { ...second.packet, sharedPayload: { id: "group", displayAlias: "G-123" } },
+    };
+    const [live] = liveGroupRows([], [other, coded, first], selection, false, false);
+    assert.equal(live.group.displayAlias, "G-123");
+    assert.equal(live.code, "G-123");
+    assert.equal(receptionRow(coded).code, "WIRE");
+    const mismatch = { ...coded, sharedPayloadId: "different" };
+    const [uncoded] = liveGroupRows([], [mismatch], selection, false, false);
+    assert.equal(uncoded.group.displayAlias, undefined);
+    const wider = { ...other, id: "d", packet: { ...other.packet, pathPrefixWidth: "TWO_BYTES" } };
+    assert.equal(
+        liveGroupRows([], [wider, other], { filter: {} }, false, false)[0].group.pathCount,
+        2,
+    );
+    assert.deepEqual(
+        liveGroupRows([], events, { filter: { arrivedFrom: first.arrivedAt } }, false, false),
+        [],
+    );
+    assert.deepEqual(liveGroupRows([], [other], selection, false, false), []);
+    assert.deepEqual(
+        liveGroupRows([], events, { filter: {}, search: { term: "x" } }, false, false),
+        [],
+    );
+    const saved = { ...row, group: { ...row.group, provisional: false, displayAlias: "G-1" } };
+    const overlap = liveGroupRows([saved], events, selection, false, false);
+    assert.equal(overlap.length, 1);
+    assert.equal(overlap[0].group.displayAlias, "G-1");
+    assert.equal(overlap[0].group.fullReceptionCount, 3);
+    const standalone = {
+        ...first,
+        id: "earlier",
+        arrivedAt: "2026-11-18T11:00:00Z",
+        sharedPayloadId: null,
+    };
+    assert.deepEqual(liveGroupRows([saved], [standalone], selection, false, true), [saved]);
+    assert.equal(liveGroupRows([saved], [standalone], selection, false, false)[1].id, "earlier");
+});
 
 test("selected summary fields reach the real history and live row mappers", async (t) => {
     const node = reception(
@@ -212,7 +373,6 @@ test("selected summary fields reach the real history and live row mappers", asyn
         GroupMapAssessmentsDocument,
         PacketReceptionOverviewDocument,
         PacketGroupDocument,
-        PacketGroupsByIdsDocument,
         PacketGroupHistoryDocument,
         PacketGroupHistogramDocument,
         GroupReceptionsDocument,
@@ -221,12 +381,42 @@ test("selected summary fields reach the real history and live row mappers", asyn
     ]) {
         assert.deepEqual(validate(schema, document), []);
     }
+    const pathAssessment = {
+        pathKind: "FLOOD_HISTORY",
+        status: "RESOLVED",
+        hops: [
+            {
+                position: 0,
+                prefix: "ab",
+                outcome: "RESOLVED",
+                selectedCandidate: { nodeId: "relay" },
+            },
+        ],
+    };
     const live = await execute({
         schema,
         document: LivePacketReceptionsDocument,
-        rootValue: { meshPacketReceptionProcessed: chat },
+        rootValue: {
+            meshPacketReceptionProcessed: {
+                ...chat,
+                pathAssessment,
+                packet: {
+                    ...chat.packet,
+                    pathHops: [{ prefix: "ab" }],
+                    sharedPayload: { id: "group", displayAlias: "G-123" },
+                },
+            },
+        },
     });
     assert.equal(live.errors, undefined);
+    const received = live.data.meshPacketReceptionProcessed;
+    assert.deepEqual(structuredClone(received.pathAssessment), pathAssessment);
+    assert.equal(received.packet.pathHops[0].prefix, "ab");
+    assert.deepEqual(structuredClone(received.packet.sharedPayload), {
+        id: "group",
+        displayAlias: "G-123",
+    });
+    assert.equal(received.observer.publicKey, chat.observer.publicKey);
     assert.deepEqual(
         packetDisplayRows(
             history.rows,
@@ -309,27 +499,23 @@ test("groups and individual receptions carry the same packet summary destination
             edges: groups.map((node) => ({ node })),
             pageInfo: { hasPreviousPage: false, hasNextPage: false },
         },
-        meshPacketGroupsByIds: groups,
     };
-    for (const document of [PacketGroupHistoryDocument, PacketGroupsByIdsDocument]) {
-        for (const includeSummary of [true, false]) {
-            const result = await execute({
-                schema,
-                document,
-                variableValues: { ids: groups.map((g) => g.id), filter: {}, includeSummary },
-                rootValue,
-            });
-            assert.equal(result.errors, undefined);
-            const rows =
-                result.data.meshPacketGroupsByIds ??
-                result.data.meshPacketGroups.edges.map((edge) => edge.node);
-            const [ad, message] = rows.map((row) => groupRow(row).group.payload);
-            assert.equal(ad.publicKey, includeSummary ? advert.publicKey : undefined);
-            assert.equal(ad.signatureStatus, includeSummary ? "VERIFIED" : undefined);
-            assert.equal(message.chatMessage.id, includeSummary ? "message" : undefined);
-            assert.equal(message.chatMessage.channel.id, includeSummary ? "channel" : undefined);
-            assert.equal(message.chatMessage.channel.name, "#test");
-        }
+    for (const includeSummary of [true, false]) {
+        const result = await execute({
+            schema,
+            document: PacketGroupHistoryDocument,
+            variableValues: { filter: {}, includeSummary },
+            rootValue,
+        });
+        assert.equal(result.errors, undefined);
+        const [ad, message] = result.data.meshPacketGroups.edges.map(
+            ({ node }) => groupRow(node).group.payload,
+        );
+        assert.equal(ad.publicKey, includeSummary ? advert.publicKey : undefined);
+        assert.equal(ad.signatureStatus, includeSummary ? "VERIFIED" : undefined);
+        assert.equal(message.chatMessage.id, includeSummary ? "message" : undefined);
+        assert.equal(message.chatMessage.channel.id, includeSummary ? "channel" : undefined);
+        assert.equal(message.chatMessage.channel.name, "#test");
     }
 });
 

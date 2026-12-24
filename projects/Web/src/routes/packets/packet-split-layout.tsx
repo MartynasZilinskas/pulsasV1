@@ -29,7 +29,7 @@ export function PacketSplitLayout({
 }) {
     const group = useRef<HTMLDivElement>(null);
     const unit = useRef<HTMLSpanElement>(null);
-    const [{ width, rem }, setGeometry] = useState({ width: 1024, rem: 16 });
+    const [{ width, rem, touch }, setGeometry] = useState({ width: 1024, rem: 16, touch: false });
     const [preferred, setPreferred] = useState<{ filters?: number; details?: number }>({});
     const [draft, setDraft] = useState<{ key: string; layout: number[] }>();
 
@@ -37,18 +37,26 @@ export function PacketSplitLayout({
         const root = group.current;
         const probe = unit.current;
         if (!root || !probe) return;
+        const coarse = window.matchMedia("(any-pointer: coarse)");
         const measure = () => {
             const width = root.getBoundingClientRect().width;
             const rem = probe.getBoundingClientRect().width;
+            const touch = coarse.matches;
             setGeometry((current) =>
-                current.width === width && current.rem === rem ? current : { width, rem },
+                current.width === width && current.rem === rem && current.touch === touch
+                    ? current
+                    : { width, rem, touch },
             );
         };
         const observer = new ResizeObserver(measure);
         observer.observe(root);
         observer.observe(probe);
+        coarse.addEventListener("change", measure);
         measure();
-        return () => observer.disconnect();
+        return () => {
+            coarse.removeEventListener("change", measure);
+            observer.disconnect();
+        };
     }, []);
 
     const hasFilters = filters != null;
@@ -59,11 +67,16 @@ export function PacketSplitLayout({
         width - workspaceGripWidth * (Number(hasFilters) + Number(hasDetails)),
     );
     const filterMin = hasFilters ? 14 * rem : 0;
-    const detailMin = hasDetails ? 13.5 * rem : 0;
+    // Reserve five touch targets and a readable title even before drilling into a node.
+    const detailMin = !hasDetails
+        ? 0
+        : touch && !nodeOverview
+          ? Math.max(288, 18 * rem)
+          : 13.5 * rem;
     const filterHeadroom = hasFilters ? 6 * rem : 0;
     const detailHeadroom = hasDetails ? (nodeOverview ? 30.5 : 9.5) * rem : 0;
     // Reserve a 34rem table at standard text size; enlarged text can scroll inside the table.
-    const defaultSideSpace = (Number(hasFilters) + Number(hasDetails)) * 14.5 * rem;
+    const defaultSideSpace = (hasFilters ? 14.5 * rem : 0) + (hasDetails ? detailMin + rem : 0);
     const centerMin = Math.max(0, Math.min(34 * Math.min(rem, 16), available - defaultSideSpace));
     const headroom = Math.max(
         0,
@@ -99,7 +112,7 @@ export function PacketSplitLayout({
         detailMax,
     );
     const percent = (size: number) => (size * 100) / available;
-    const layoutKey = `${width}/${rem}/${hasFilters}/${hasDetails}`;
+    const layoutKey = `${width}/${rem}/${hasFilters}/${detailMin}`;
     const layout =
         draft?.key === layoutKey
             ? draft.layout

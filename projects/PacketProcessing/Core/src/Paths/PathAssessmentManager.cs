@@ -1,5 +1,4 @@
 using System.Collections.Immutable;
-using System.Text.Json;
 using Funcky;
 using Funcky.Monads;
 using Microsoft.EntityFrameworkCore;
@@ -152,7 +151,7 @@ public class PathAssessmentManager(TrackingDbContext database, IClock clock)
                 AssessedAt = assessedAt,
                 PolicyVersion = PolicyVersion,
                 AdmitsNeighbourEvidence = advertiser != Option<string>.None,
-                Result = JsonSerializer.Serialize(result),
+                Result = PathAssessmentSnapshot.Write(result),
             }
         );
 
@@ -207,7 +206,7 @@ public class PathAssessmentManager(TrackingDbContext database, IClock clock)
         CancellationToken cancellationToken
     )
     {
-        var knowledge = await LoadKnowledgeAsync(packet.ContentId, cancellationToken);
+        var knowledge = await LoadKnowledgeAsync(packet, frame, advertiser, cancellationToken);
         var prefixes = Enumerable
             .Range(0, frame.PathCount)
             .Select(i =>
@@ -269,10 +268,27 @@ public class PathAssessmentManager(TrackingDbContext database, IClock clock)
         : PathAssessmentStatus.Unresolved;
 
     private async Task<AssessmentKnowledge> LoadKnowledgeAsync(
-        Guid contentId,
+        ReceptionPacket packet,
+        MeshCorePacket frame,
+        Option<string> advertiser,
         CancellationToken cancellationToken
     )
     {
+        // A stored first hop may use a different width. Filter on the common first
+        // byte, then resolve exact prefixes and collisions against the full catalogue.
+        var pathBytes = Enumerable
+            .Range(0, frame.PathCount)
+            .Select(i => (int)frame.Path[i * frame.PathWidth])
+            .Distinct()
+            .ToArray();
+        var advertiserKey = advertiser.Select(Convert.FromHexString).GetOrElse(Array.Empty<byte>);
+        var targets = packet.HasRecordedAssociation
+            ? pathBytes
+                .Append((int)Convert.FromHexString(packet.ObserverKey)[0])
+                .Distinct()
+                .ToArray()
+            : pathBytes;
+        var contentId = packet.ContentId;
         var catalogue = database
             .MeshNodes.Where(n => n.Role == NodeRole.Repeater)
             .Select(n => new
@@ -290,7 +306,7 @@ public class PathAssessmentManager(TrackingDbContext database, IClock clock)
             from observation in database.NeighbourObservations
             join assessment in database.ReceptionPathAssessments
                 on observation.SourceReceptionId equals assessment.ReceptionId
-            join packet in database.MeshPackets on observation.SourcePacketId equals packet.Id
+            join source in database.MeshPackets on observation.SourcePacketId equals source.Id
             join node in database.MeshNodes on observation.AdvertiserNodeId equals node.Id
             join observer in database.Observers on observation.ObserverId equals observer.Id
             join reception in database.MeshPacketReceptions
@@ -298,7 +314,16 @@ public class PathAssessmentManager(TrackingDbContext database, IClock clock)
             where
                 assessment.AdmitsNeighbourEvidence
                 && reception.Association != PacketAssociation.Unverified
-                && packet.ContentId != contentId
+                && source.ContentId != contentId
+                && (
+                    node.PublicKey == advertiserKey
+                    || (node.Role == NodeRole.Repeater && pathBytes.Contains(node.PublicKey[0]))
+                )
+                && (
+                    observation.FirstHopPrefix == null
+                        ? targets.Contains(observer.PublicKey[0])
+                        : targets.Contains(observation.FirstHopPrefix![0])
+                )
             select new
             {
                 IsCatalogue = false,
@@ -306,7 +331,7 @@ public class PathAssessmentManager(TrackingDbContext database, IClock clock)
                 Key = node.PublicKey,
                 PacketId = (Guid?)observation.SourcePacketId,
                 ReceptionId = (Guid?)observation.SourceReceptionId,
-                ContentId = (Guid?)packet.ContentId,
+                ContentId = (Guid?)source.ContentId,
                 ObserverKey = (byte[]?)observer.PublicKey,
                 Prefix = observation.FirstHopPrefix,
             };

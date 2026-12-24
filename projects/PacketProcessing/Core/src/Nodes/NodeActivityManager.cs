@@ -26,6 +26,23 @@ public class NodeActivityManager(IDbContextFactory<TrackingDbContext> database)
             && row.Packet.Content.VerifiedAdvertKey != null
         );
 
+    public async Task<ImmutableArray<LastReception>> ReadLastReceptionsAsync(
+        IReadOnlyList<string> publicKeys,
+        CancellationToken cancellationToken
+    )
+    {
+        await using var db = await database.CreateDbContextAsync(cancellationToken);
+        var keys = publicKeys.ToArray();
+        return
+        [
+            .. await Adverts(db)
+                .Where(r => keys.Contains(r.Packet!.Content.VerifiedAdvertKey!))
+                .GroupBy(r => r.Packet!.Content.VerifiedAdvertKey!)
+                .Select(g => new LastReception(g.Key, g.Max(r => r.ArrivedAt)))
+                .ToArrayAsync(cancellationToken),
+        ];
+    }
+
     public async Task<ImmutableArray<ReadReceptionResult>> ReadAdvertReceptionsAsync(
         Guid id,
         int limit,

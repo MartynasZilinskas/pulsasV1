@@ -1,17 +1,129 @@
 using System.Diagnostics;
 using System.Text.Json;
+using Funcky.Monads;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
 using Pulsas.MeshCore.Cryptography;
 using Pulsas.MeshCore.Packets;
+using Pulsas.MeshCore.Payloads.GroupText;
 using Pulsas.PacketProcessing.Contracts.Reports;
 using Pulsas.Persistence;
 using Pulsas.TrafficGenerator.Simulation;
+using Pulsas.Worker.ApiService.Configuration;
 using Xunit;
 
 namespace Pulsas.Worker.Tests;
 
 public partial class WorkerPipelineIntegrationTests
 {
+    [Fact]
+    public void Development_catalogue_decodes_the_Lithuania_rotation_and_lab_traffic()
+    {
+        using var settings = (ConfigurationRoot)
+            new ConfigurationBuilder()
+                .AddInMemoryCollection(
+                    new Dictionary<string, string?>
+                    {
+                        ["AspireFixture:LithuaniaChat"] = "true",
+                        ["AspireFixture:PublicHashtag"] = "#test",
+                        ["AspireFixture:PublicScope"] = "#lt",
+                        ["GeographyCatalogue"] = Path.Combine(
+                            FindRepositoryRoot(),
+                            "geography",
+                            "catalogue.json"
+                        ),
+                    }
+                )
+                .Build();
+        var configuration = PacketConfiguration.Read(settings, isDevelopment: true);
+        var matcher = new TransportScopeMatcher(configuration);
+        var expected = new Dictionary<string, string?>
+        {
+            ["Public"] = "#lt",
+            ["#lietuva"] = "#lt",
+            ["#test"] = "#lt",
+            ["#bot"] = "#lt",
+            ["#emergency"] = "#lt",
+            ["#iranga"] = "#lt",
+            ["#hamradio"] = "#lt",
+            ["#eu"] = "#eu",
+            ["#baltics"] = "#eu",
+            ["#wardriving"] = null,
+            ["#testing"] = "#kun",
+            ["#rytu-lietuva"] = "#vno",
+            ["#pietu-lietuva"] = "#kun",
+            ["#vakaru-lietuva"] = "#plq",
+            ["#siaures-lietuva"] = "#sqq",
+            ["#vilnius"] = "#va",
+            ["#kaunas"] = "#ka",
+            ["#klaipeda"] = "#la",
+            ["#siauliai"] = "#sa",
+            ["#panevezys"] = "#pa",
+            ["#utena"] = "#ua",
+            ["#alytus"] = "#aa",
+            ["#marijampole"] = "#ma",
+            ["#taurage"] = "#ta",
+            ["#telsiai"] = "#ea",
+        };
+        Assert.Equal(
+            expected.Keys.Append("#pulsas-lab").Order(),
+            configuration.Channels.Select(c => c.Name).Order()
+        );
+        var lab = configuration.Channels.Single(c => c.Name == "#pulsas-lab");
+        using var labKey = lab.CreateKey();
+        var example = ConversationPackets.Message(6);
+        var labPacket = ConversationPackets.Chat(
+            example.Channel,
+            example.Scope,
+            "Jonas",
+            example.Text,
+            DateTimeOffset.UnixEpoch.AddDays(1),
+            2
+        );
+        Assert.Equal("#lab", matcher.MatchPublicScope(labPacket).ToNullable());
+        Assert.True(
+            GroupTextCodec
+                .Decode(labPacket.Payload.AsSpan(), labKey)
+                .Match(left: _ => false, right: message => message.Text == $"Jonas: {example.Text}")
+        );
+        using var scenario = new NetworkScenario(new());
+        var start = DateTimeOffset.Parse("2026-11-02T10:00:00Z");
+        var packets = scenario
+            .Schedule(start, CancellationToken.None)
+            .Select(r =>
+            {
+                Assert.True(PacketCodec.TryDecode(Convert.FromHexString(r.Raw), out var frame));
+                return frame;
+            })
+            .Where(p => p.PacketType == PacketType.GroupText)
+            .DistinctBy(p => Convert.ToHexString(p.Payload.AsSpan()))
+            .ToArray();
+        var messages = new HashSet<string>();
+        foreach (var channel in configuration.Channels.Where(c => c != lab))
+        {
+            using var key = channel.CreateKey();
+            var chats = packets.Where(p => p.Payload[0] == key.ChannelHash).ToArray();
+            Assert.NotEmpty(chats);
+            foreach (var packet in chats)
+            {
+                var text = GroupTextCodec
+                    .Decode(packet.Payload.AsSpan(), key)
+                    .Match(
+                        left: error =>
+                            throw new InvalidOperationException($"{channel.Name}: {error}"),
+                        right: message => message.Text
+                    );
+                Assert.True(messages.Add(text), text);
+                Assert.Equal(expected[channel.Name], matcher.MatchPublicScope(packet).ToNullable());
+                Assert.Equal(
+                    expected[channel.Name] is null ? RouteType.Flood : RouteType.TransportFlood,
+                    packet.RouteType
+                );
+            }
+        }
+        Assert.Equal(30, messages.Count);
+    }
+
     private static async Task CheckBrowserAsync(
         string root,
         string scratch,
@@ -232,7 +344,7 @@ public partial class WorkerPipelineIntegrationTests
         {
             Assert.Equal(25, receptions.DistinctBy(r => r.ObserverId).Count());
             Assert.Equal(
-                3,
+                30,
                 contents.Count(c => c.Type == PacketType.GroupText && c.ChatMessageId != null)
             );
             using var response = await client.PostAsJsonAsync(

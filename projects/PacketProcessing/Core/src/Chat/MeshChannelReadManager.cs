@@ -66,7 +66,8 @@ public class MeshChannelReadManager(IDbContextFactory<TrackingDbContext> dbFacto
         var keys = ids.ToArray();
         var messages = await ProjectPublicMessages(
                 db,
-                db.ChatMessages.Where(row => keys.Contains(row.Id))
+                db.ChatMessages.Where(row => keys.Contains(row.Id)),
+                keys
             )
             .ToArrayAsync(cancellationToken);
         return [.. messages.Select(row => row.ToMessageRow())];
@@ -145,10 +146,20 @@ public class MeshChannelReadManager(IDbContextFactory<TrackingDbContext> dbFacto
 
     private static IQueryable<MessageEvidence> ProjectPublicMessages(
         TrackingDbContext db,
-        IQueryable<ChatMessage> messages
+        IQueryable<ChatMessage> messages,
+        Guid[]? messageIds = null
     )
     {
         var receptions = db.MeshPacketReceptions.Where(reception => reception.PacketId != null);
+        if (messageIds is not null)
+        {
+            // EF ranks first arrivals in a separate window. Restrict its input too,
+            // otherwise every live chat lookup sorts the entire reception history.
+            receptions = receptions.Where(row =>
+                row.Packet!.Content.ChatMessageId.HasValue
+                && messageIds.Contains(row.Packet.Content.ChatMessageId.Value)
+            );
+        }
         return from message in messages.AsNoTracking()
             where message.Channel.Public && message.Channel.Active
             // The inner top-one join excludes orphans and supplies both the packet and first arrival.

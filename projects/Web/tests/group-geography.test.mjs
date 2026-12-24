@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { groupGeography } from "../src/routes/map/group-geography.ts";
+import { branchColor, pathBranches } from "../src/receptions/path-branches.ts";
 
 const anchors = new Map(
     [..."ABCDOS"].map((id, index) => [
@@ -38,7 +39,7 @@ test("eleven receptions preserve four histories and count six distinct A → B s
         (key, i) => edge(String(i), key),
     );
     const assessments = new Map(rows.map(({ node, pathKey }) => [node.id, route(pathKey)]));
-    const { paths, segments, scene } = groupGeography(rows, assessments, anchors, "AB");
+    const { paths, segments, scene } = groupGeography(rows, assessments, anchors);
     assert.equal(paths.size, 4);
     const support = (id) => segments.find((segment) => segment.id === id)?.support;
     assert.deepEqual(
@@ -48,9 +49,8 @@ test("eleven receptions preserve four histories and count six distinct A → B s
     assert.equal(support("D>O").length, 7);
     assert.equal(support("S>A").length, 9);
     assert.equal(support("S>O"), undefined);
-    assert.equal(scene.paths.find((line) => line.id === "A>C").confidence, "weak");
-    assert.equal(scene.paths.find((line) => line.id === "A>B").confidence, "strong");
-    const isolated = groupGeography(rows, assessments, anchors, "AB", true);
+    assert.ok(scene.paths.every((line) => line.confidence === "strong"));
+    const isolated = groupGeography(rows, assessments, anchors, "AB");
     assert.deepEqual(
         isolated.segments.map((item) => [item.id, item.support.length]),
         [
@@ -59,6 +59,95 @@ test("eleven receptions preserve four histories and count six distinct A → B s
             ["B>O", 2],
         ],
     );
+});
+
+test("selecting a branch keeps its color and hides other paths and their markers", () => {
+    const rows = [edge("1", "ABD"), edge("2", "ACD"), edge("3", "ACD")];
+    const assessments = new Map(rows.map(({ node, pathKey }) => [node.id, route(pathKey)]));
+    const pending = groupGeography(rows, new Map([["2", route("ACD")]]), anchors);
+    const all = groupGeography(rows, assessments, anchors);
+    const left = all.paths.get("ABD").branch;
+    const right = all.paths.get("ACD").branch;
+    assert.ok(left >= 0 && right >= 0 && left !== right);
+    assert.equal(pending.paths.get("ACD").branch, right);
+    const refreshed = pathBranches(
+        ["AB", "ACD", "ABD"],
+        pathBranches(rows.map((row) => row.pathKey)),
+    );
+    assert.equal(refreshed.get("ABD"), left);
+    assert.equal(refreshed.get("ACD"), right);
+    assert.equal(new Set(refreshed.values()).size, 3);
+    const branch = (map, id) => map.scene.paths.find((line) => line.id === id)?.branch;
+    assert.equal(branch(all, "S>A"), -1);
+    assert.equal(branch(all, "D>O"), -1);
+    assert.equal(branch(all, "A>B"), left);
+    assert.equal(branch(all, "B>D"), left);
+    assert.equal(branch(all, "A>C"), right);
+    assert.equal(branch(all, "C>D"), right);
+    assert.equal(all.scene.markers.find((marker) => marker.id === "C").branch, right);
+    assert.equal(all.scene.markers.find((marker) => marker.id === "A").branch, -1);
+    for (const [selected, color] of [
+        ["ABD", left],
+        ["ACD", right],
+    ]) {
+        const focused = groupGeography(rows, assessments, anchors, selected);
+        assert.deepEqual(
+            focused.mappedPaths,
+            new Map([
+                ["ABD", branchColor(left)],
+                ["ACD", branchColor(right)],
+            ]),
+        );
+        assert.equal(branch(focused, "S>A"), color);
+        assert.equal(branch(focused, "D>O"), color);
+        assert.deepEqual(
+            focused.scene.paths.map((line) => line.id),
+            ["S>A", `A>${selected[1]}`, `${selected[1]}>D`, "D>O"],
+        );
+        assert.ok(focused.scene.paths.every((line) => line.branch === color));
+        assert.ok(focused.scene.markers.every((marker) => marker.branch === color));
+        assert.deepEqual(
+            new Set(focused.scene.markers.map((marker) => marker.id)),
+            new Set(`S${selected}O`),
+        );
+    }
+    assert.deepEqual(groupGeography(rows, assessments, anchors, "unloaded").scene, {
+        paths: [],
+        markers: [],
+    });
+});
+
+test("long paths use one color each, including after the first eight branches", () => {
+    const keys = Array.from({ length: 64 }, (_, i) => `path-${i}`);
+    const branches = pathBranches(keys);
+    for (const [width, length] of [
+        [1, 64],
+        [2, 32],
+    ]) {
+        const key = keys[length - 1];
+        const hops = Array.from({ length }, (_, position) => {
+            const prefix = position.toString(16).padStart(2 * width, "0");
+            return { position, prefix, outcome: "RESOLVED", selectedCandidate: { nodeId: prefix } };
+        });
+        const points = new Map(
+            hops.map(({ prefix, position }) => [
+                prefix,
+                {
+                    id: prefix,
+                    publicKey: prefix,
+                    name: prefix,
+                    coordinates: [position, 52],
+                },
+            ]),
+        );
+        const rows = [edge("long", key, { pathHops: hops })];
+        const assessments = new Map([["long", { ...route(""), hops }]]);
+        const { scene, mappedPaths } = groupGeography(rows, assessments, points, key, branches);
+        assert.equal(scene.paths.length, length - 1);
+        assert.equal(scene.markers.length, length);
+        assert.ok([...scene.paths, ...scene.markers].every((item) => item.branch === length - 1));
+        assert.deepEqual(mappedPaths.get(key), branchColor(length - 1));
+    }
 });
 
 test("conflicts retain both resolutions; no bridging or repeated, direct, TRACE or unsupported edges", () => {

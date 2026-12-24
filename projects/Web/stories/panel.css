@@ -21,8 +21,42 @@
     background: var(--ks-paper);
 }
 .panel-story-split {
+    --workspace-grip-width: 0.875rem;
     flex: 1;
     min-block-size: 0;
+}
+.panel-story-inspector {
+    max-block-size: 46rem;
+}
+.panel-story-sections {
+    max-inline-size: 24rem;
+    margin-inline: auto;
+    border: 1px solid var(--ks-rule);
+    font: 0.8125rem/1.4 var(--ks-sans);
+}
+.panel-story-sections table {
+    inline-size: 100%;
+    border-spacing: 0;
+    font-variant-numeric: tabular-nums;
+}
+.panel-story-sections ol {
+    margin: 0;
+    padding-inline-start: 1.25rem;
+}
+.panel-story-sections :is(th, td) {
+    padding: 0 0 0.25rem;
+    text-align: start;
+}
+.panel-story-sections :is(th, td):last-child {
+    text-align: end;
+}
+.panel-story-sections .panel-story-disclosure {
+    min-block-size: 1.5rem;
+}
+@media (any-pointer: coarse) {
+    .panel-story-sections .panel-story-disclosure {
+        min-block-size: 2.75rem;
+    }
 }
 .panel-story-pane {
     display: flex;
@@ -34,33 +68,9 @@
 .panel-story-stack > * {
     border-block-end: 1px solid var(--ks-rule);
 }
-.panel-story-stack .panel-story-scroll {
+.panel-story-stack :is(.panel-story-scroll, .panel-body) {
     max-block-size: 22rem;
 }
-.panel-story-divider {
-    display: grid;
-    inline-size: 0.875rem;
-    place-items: center;
-    border-inline: 1px solid var(--ks-rule);
-    background: var(--ks-chrome);
-    color: var(--ks-muted);
-}
-.panel-story-divider span {
-    inline-size: 3px;
-    block-size: 1.5rem;
-    border-radius: 3px;
-    background: currentColor;
-    pointer-events: none;
-}
-.panel-story-divider:is([data-hovering], :focus-visible) {
-    background: var(--ks-accent-wash);
-    color: var(--ks-accent);
-}
-.panel-story-divider[data-dragging] {
-    background: var(--ks-action);
-    color: var(--ks-on-accent);
-}
-.panel-story-divider:focus-visible,
 .panel-story-scroll:focus-visible {
     outline: 2px solid var(--ks-focus);
     outline-offset: -2px;
@@ -83,7 +93,7 @@
     border-block-end: 1px solid var(--ks-rule);
     overflow-wrap: anywhere;
 }
-.panel-story-list li span,
+.panel-story-list li > span,
 .panel-story-meta {
     color: var(--ks-muted);
     font-size: 0.75rem;
@@ -115,13 +125,8 @@
     font: inherit;
     cursor: pointer;
 }
-.panel-story-icon-button {
-    display: grid;
-    inline-size: 2rem;
-    place-items: center;
-    padding: 0;
-}
-.panel-story-button[aria-pressed="true"] {
+.panel-story-button[aria-pressed="true"],
+.panel-story-list li:target {
     background: var(--ks-accent-wash);
     color: var(--ks-accent);
 }
@@ -188,6 +193,7 @@
 }
 .panel-story-map-title,
 .panel-story-floating {
+    box-sizing: border-box;
     position: relative;
 }
 .panel-story-map-title {
@@ -201,9 +207,6 @@
     border: 1px solid var(--ks-control-edge);
     border-radius: var(--ks-radius);
     box-shadow: 0 4px 18px var(--ks-shadow);
-}
-.panel-story-map-info {
-    padding: 0.75rem;
 }
 .panel-story-map-info p {
     margin: 0;
@@ -240,10 +243,53 @@
 .panel-story-drawer .panel-header {
     padding-block-start: max(0.25rem, env(safe-area-inset-top));
 }
-.panel-story-drawer .panel-story-scroll {
-    padding-block-end: env(safe-area-inset-bottom);
-}
 :is(.panel-story-drawer, .panel-story-drawer-page) .panel-story-button {
     min-block-size: 2.75rem;
     min-inline-size: 2.75rem;
+}
+
+.panel-story-note h3 {
+    margin: 0 0 0.5rem;
+    font-size: 0.9375rem;
+}
+.panel-story-note h3:last-child {
+    margin: 1rem 0 0;
+    padding-block-start: 1rem;
+    border-block-start: 1px solid var(--ks-rule);
+    font-size: 0.8125rem;
+}
+.panel-story-list li:has(.panel-story-open) {
+    padding: 0;
+}
+.panel-story-open,
+.panel-story-disclosure {
+    display: flex;
+    align-items: center;
+    gap: 0.375rem;
+    min-block-size: 2rem;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: var(--ks-accent);
+    font: inherit;
+    text-align: start;
+    cursor: pointer;
+}
+.panel-story-open {
+    justify-content: space-between;
+    padding-block: 0.75rem;
+}
+.panel-story-open span {
+    font-size: 1.125rem;
+    line-height: 1;
+}
+.panel-story-disclosure[aria-expanded="true"] span {
+    rotate: 90deg;
+}
+:is(.panel-story-disclosure, .panel-story-open):hover {
+    text-decoration: underline;
+}
+:is(.panel-story-disclosure, .panel-story-open):focus-visible {
+    outline: 2px solid var(--ks-focus);
+    outline-offset: -2px;
 }

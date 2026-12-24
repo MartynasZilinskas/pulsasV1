@@ -1,6 +1,7 @@
 import { Button } from "@ui-sdk/react/button";
 import {
     Component,
+    memo,
     useCallback,
     useEffect,
     useId,
@@ -23,6 +24,7 @@ import {
 } from "./packet-group-row";
 import { LucideGlyph, type LucideGlyphName } from "../ui/lucide-glyph";
 import { createTimestampFormatter } from "../ui/timestamp-format";
+import { useRowWindow } from "../ui/use-row-window";
 import { PacketSummaryContent, packetSummaryText, type PacketSummary } from "./packet-summary";
 import { PacketTypeBadge, type PacketTypeCode } from "./packet-type-badge";
 import { restorePrependScroll } from "./restore-prepend-scroll";
@@ -49,14 +51,13 @@ export type PacketTableStatusRow = {
     id: string;
     status: "live" | "resumed" | "lost-connection" | "paused" | "history-gap";
     occurredAt?: string;
-    resumedAt?: string;
 };
 
 export const packetFeedStatus = {
     live: { label: "Live packets", icon: "radio", tone: "green" },
-    resumed: { label: "Resumed", icon: "check", tone: "green" },
+    resumed: { label: "Live resumed", icon: "check", tone: "green" },
     "lost-connection": { label: "Lost connection", icon: "circle-dashed", tone: "amber" },
-    paused: { label: "Live receptions paused", icon: "circle-dashed", tone: "amber" },
+    paused: { label: "Live paused", icon: "circle-dashed", tone: "amber" },
     "history-gap": {
         label: "Earlier live receptions not retained",
         icon: "circle-dashed",
@@ -68,6 +69,7 @@ export const packetFeedStatus = {
 >;
 
 const columns = ["Code", "Type", "Transport", "Summary", "Region", "Age"];
+const compactColumns = ["Age", "Type", "Summary"];
 const fittedColumns = [
     ["--transport-content", ".ks-route-badge"],
     ["--paths-content", ".packet-group-paths"],
@@ -191,10 +193,62 @@ export function ReceptionAge({
     );
 }
 
+export function PacketJumpToStart({
+    scroller,
+    onJump,
+}: {
+    scroller: RefObject<HTMLDivElement | null>;
+    onJump: () => void;
+}) {
+    const overlay = useRef<HTMLDivElement>(null);
+    useLayoutEffect(() => {
+        const layer = overlay.current;
+        const root = layer?.parentElement;
+        const summary = root?.querySelector("[data-packet-summary]");
+        if (!root || !layer || !summary) return;
+        // Keep the control over Summary, but within reach when the table scrolls sideways.
+        let left = root.scrollLeft;
+        const align = () => {
+            const cell = summary.getBoundingClientRect();
+            const center = cell.left + cell.width / 2 - root.getBoundingClientRect().left;
+            layer.style.setProperty("--summary-center", `${center}px`);
+        };
+        const onScroll = () => {
+            if (left === root.scrollLeft) return;
+            left = root.scrollLeft;
+            align();
+        };
+        const resize = new ResizeObserver(align);
+        resize.observe(root);
+        resize.observe(summary);
+        root.addEventListener("scroll", onScroll);
+        align();
+        return () => {
+            root.removeEventListener("scroll", onScroll);
+            resize.disconnect();
+        };
+    }, []);
+    return (
+        <div className="packet-jump" ref={overlay}>
+            <Button
+                onClick={() => {
+                    const root = scroller.current!;
+                    root.scrollTop = 0;
+                    root.focus({ preventScroll: true });
+                    onJump();
+                }}
+            >
+                <span aria-hidden="true">↑</span> Jump to start
+            </Button>
+        </div>
+    );
+}
+
 export function PacketTable({
     rows,
     groups = false,
     onProtectedRows,
+    onJumpToStart,
     referenceTime,
     timeZone = "UTC",
     timeZoneLabel = timeZone,
@@ -223,6 +277,7 @@ export function PacketTable({
     rows: readonly (PacketTableRow | PacketTableStatusRow)[];
     groups?: boolean;
     onProtectedRows?: (ids: ReadonlySet<string>) => void;
+    onJumpToStart?: () => void;
     referenceTime: string;
     timeZone?: string;
     timeZoneLabel?: string;
@@ -254,7 +309,7 @@ export function PacketTable({
             ? stackedGroupColumns
             : groupColumns
         : compact
-          ? ["Age", "Type", "Summary"]
+          ? compactColumns
           : columns;
     const unit = groups ? "groups" : "receptions";
     const caption = useId();
@@ -270,7 +325,13 @@ export function PacketTable({
     const previousResetKey = useRef(resetKey);
     const previouslyLoading = useRef(isLoadingMore);
     const committedSelectedId = useRef(selectedId);
-    const [viewport, setViewport] = useState({ top: 0, height: 440 });
+    const { start, end, scrolled, readViewport } = useRowWindow(
+        scroller,
+        rowHeight,
+        overscan,
+        rows.length,
+        440,
+    );
     const [focusedId, setFocusedId] = useState<string | null>(null);
     const timestamp = useMemo(() => createTimestampFormatter(timeZone), [timeZone]);
     const clock = useMemo(
@@ -289,15 +350,7 @@ export function PacketTable({
         [rows],
     );
     const pageProgress = paginationKey ?? packetCount;
-
-    const readViewport = useCallback(() => {
-        const root = scroller.current;
-        if (!root) return;
-        const { scrollTop: top, clientHeight: height } = root;
-        setViewport((previous) =>
-            previous.top === top && previous.height === height ? previous : { top, height },
-        );
-    }, []);
+    const showJump = !!onJumpToStart || scrolled;
 
     const scrollRowIntoView = useCallback((root: HTMLDivElement, index: number) => {
         const headHeight = head.current?.offsetHeight ?? 0;
@@ -343,18 +396,19 @@ export function PacketTable({
         const root = scroller.current;
         if (!root) return;
         const measure = () => {
-            if (groups)
-                setStacked(
+            if (groups) {
+                const narrow =
                     root.clientWidth <
-                        51 * parseFloat(getComputedStyle(document.documentElement).fontSize),
-                );
+                    51 * parseFloat(getComputedStyle(document.documentElement).fontSize);
+                if (narrow !== stacked) setStacked(narrow);
+            }
             readViewport();
         };
         if (groups) measure();
         const resize = new ResizeObserver(measure);
         resize.observe(root);
         return () => resize.disconnect();
-    }, [readViewport, groups]);
+    }, [readViewport, groups, stacked]);
 
     useLayoutEffect(() => {
         if (
@@ -405,14 +459,6 @@ export function PacketTable({
         };
     }, [loadOlder, requestMore, resetKey]);
 
-    const start = Math.min(
-        rows.length,
-        Math.max(0, Math.floor(viewport.top / rowHeight) - overscan),
-    );
-    const end = Math.min(
-        rows.length,
-        Math.ceil((viewport.top + viewport.height) / rowHeight) + overscan,
-    );
     useLayoutEffect(() => {
         const table = head.current?.closest("table");
         if (compact || !table) return;
@@ -511,9 +557,10 @@ export function PacketTable({
         if (event.key === "Tab") {
             const backward = event.shiftKey;
             let from: number;
-            if (!backward && target === scroller.current)
-                from = Math.floor(scroller.current.scrollTop / rowHeight) - 1;
-            else if (backward && target === tailAction.current) from = rows.length;
+            if (!backward && (target === scroller.current || target.closest(".packet-jump"))) {
+                if (target === scroller.current && showJump) return;
+                from = Math.floor((scroller.current?.scrollTop ?? 0) / rowHeight) - 1;
+            } else if (backward && target === tailAction.current) from = rows.length;
             else if (row && target === rowTabStop(row, backward ? "first" : "last"))
                 from = Number(row.dataset.rowIndex);
             else return;
@@ -548,6 +595,27 @@ export function PacketTable({
             </tr>
         );
     let cursor = 0;
+
+    const headings = useMemo(
+        () => (
+            <thead ref={head}>
+                <tr>
+                    {visibleColumns.map((title) => (
+                        <th
+                            scope="col"
+                            key={title}
+                            data-packet-summary={title === "Summary" ? "" : undefined}
+                            aria-sort={title === "First heard" ? "descending" : undefined}
+                            aria-label={title === "Obs" ? "Observers" : undefined}
+                        >
+                            {groups ? <GroupColumnHeading title={title} /> : title}
+                        </th>
+                    ))}
+                </tr>
+            </thead>
+        ),
+        [visibleColumns, groups],
+    );
 
     const table = (
         <div
@@ -592,6 +660,16 @@ export function PacketTable({
                 if (!event.currentTarget.contains(event.relatedTarget)) setFocusedId(null);
             }}
         >
+            {showJump && (
+                <PacketJumpToStart
+                    scroller={scroller}
+                    onJump={() => {
+                        previousScrollTop.current = 0;
+                        readViewport();
+                        onJumpToStart?.();
+                    }}
+                />
+            )}
             <table
                 className="ks-data-table packet-reception-table"
                 data-compact={compact || undefined}
@@ -625,20 +703,7 @@ export function PacketTable({
                         <col className="packet-col-age" />
                     </colgroup>
                 )}
-                <thead ref={head}>
-                    <tr>
-                        {visibleColumns.map((title) => (
-                            <th
-                                scope="col"
-                                key={title}
-                                aria-sort={title === "First heard" ? "descending" : undefined}
-                                aria-label={title === "Obs" ? "Observers" : undefined}
-                            >
-                                {groups ? <GroupColumnHeading title={title} /> : title}
-                            </th>
-                        ))}
-                    </tr>
-                </thead>
+                {headings}
                 <tbody>
                     {indexes.map((index) => {
                         const row = rows[index]!;
@@ -665,8 +730,10 @@ export function PacketTable({
                                 row={row}
                                 index={index}
                                 referenceTime={referenceTime}
-                                groupCells={groups && <GroupCells row={row} stacked={stacked} />}
-                                arrivalLabel={`${timestamp.format(Date.parse(row.arrivedAt))} (${timeZoneLabel})`}
+                                groups={groups}
+                                stacked={stacked}
+                                timestamp={timestamp}
+                                timeZoneLabel={timeZoneLabel}
                                 selected={selectedId === row.id}
                                 onActivate={onActivate}
                                 selectionControls={selectionControls}
@@ -817,10 +884,7 @@ export function PacketFeedStatusContent({
             <LucideGlyph name={icon} />
             <strong>{labelOverride ?? label}</strong>
             {row.status !== "history-gap" && row.occurredAt && (
-                <span className="packet-feed-status-times">
-                    {renderTime(row.occurredAt)}
-                    {row.resumedAt && <> · Resumed at {renderTime(row.resumedAt)}</>}
-                </span>
+                <span className="packet-feed-status-times">{renderTime(row.occurredAt)}</span>
             )}
         </div>
     );
@@ -849,32 +913,35 @@ function passiveRowTarget(row: HTMLTableRowElement, target: EventTarget) {
     return cell?.parentElement === row ? cell : null;
 }
 
+const TableGroupCells = memo(GroupCells);
+
+type CellProps = {
+    row: PacketTableRow;
+    groups: boolean;
+    stacked: boolean;
+    referenceTime: string;
+    timestamp: Intl.DateTimeFormat;
+    timeZoneLabel: string;
+    passiveCells: boolean;
+    compact: boolean;
+};
+
 function PacketTableEntry({
     leading,
-    groupCells,
     row,
     index,
-    referenceTime,
-    arrivalLabel,
     selected,
     onActivate,
     selectionControls,
     opensDialog,
-    passiveCells,
-    compact,
-}: {
+    ...cells
+}: CellProps & {
     leading: ReactNode;
-    groupCells: ReactNode;
-    row: PacketTableRow;
     index: number;
-    referenceTime: string;
-    arrivalLabel: string;
     selected: boolean;
     onActivate?: (row: PacketTableRow) => void;
     selectionControls?: string;
     opensDialog: boolean;
-    passiveCells: boolean;
-    compact: boolean;
 }) {
     const press = useRef<{
         target: HTMLTableRowElement | HTMLTableCellElement;
@@ -885,15 +952,6 @@ function PacketTableEntry({
     const cancelPress = () => {
         press.current = null;
     };
-    const age = (
-        <td>
-            <ReceptionAge
-                arrivedAt={row.arrivedAt}
-                referenceTime={referenceTime}
-                arrivalLabel={arrivalLabel}
-            />
-        </td>
-    );
 
     return (
         <>
@@ -995,49 +1053,78 @@ function PacketTableEntry({
                     })
                 }
             >
-                {groupCells || (
-                    <>
-                        {compact ? (
-                            age
-                        ) : (
-                            <td>
-                                <code className="packet-reception-code" title={row.code}>
-                                    {row.code}
-                                </code>
-                            </td>
-                        )}
-                        <td className="packet-reception-type">
-                            <PacketTypeBadge code={row.packetType} passive={passiveCells} />
-                        </td>
-                        {!compact && (
-                            <td>
-                                <RouteBadge
-                                    route={row.route}
-                                    scope={row.scope}
-                                    unresolvedScopeCode={row.unresolvedScopeCode}
-                                    passive={passiveCells}
-                                />
-                            </td>
-                        )}
-                        <td>
-                            <span
-                                className={`packet-reception-summary${compact || passiveCells || !row.summary ? "" : " packet-reception-copy"}`}
-                                title={packetSummaryText(row.summary) || undefined}
-                            >
-                                <PacketSummaryContent summary={row.summary} />
-                            </span>
-                        </td>
-                        {!compact && (
-                            <td>
-                                <span className="packet-reception-summary" title={row.region}>
-                                    {row.region}
-                                </span>
-                            </td>
-                        )}
-                    </>
-                )}
-                {(!compact || groupCells) && age}
+                <PacketCells row={row} {...cells} />
             </tr>
         </>
     );
 }
+
+// Prepending packets changes row indexes and navigation handlers, not retained cell contents.
+const PacketCells = memo(function PacketCells({
+    row,
+    groups,
+    stacked,
+    referenceTime,
+    timestamp,
+    timeZoneLabel,
+    passiveCells,
+    compact,
+}: CellProps) {
+    const age = (
+        <td>
+            <ReceptionAge
+                arrivedAt={row.arrivedAt}
+                referenceTime={referenceTime}
+                arrivalLabel={`${timestamp.format(Date.parse(row.arrivedAt))} (${timeZoneLabel})`}
+            />
+        </td>
+    );
+    return (
+        <>
+            {groups ? (
+                <TableGroupCells row={row} stacked={stacked} />
+            ) : (
+                <>
+                    {compact ? (
+                        age
+                    ) : (
+                        <td>
+                            <code className="packet-reception-code" title={row.code}>
+                                {row.code}
+                            </code>
+                        </td>
+                    )}
+                    <td className="packet-reception-type">
+                        <PacketTypeBadge code={row.packetType} passive={passiveCells} />
+                    </td>
+                    {!compact && (
+                        <td>
+                            <RouteBadge
+                                route={row.route}
+                                scope={row.scope}
+                                unresolvedScopeCode={row.unresolvedScopeCode}
+                                passive={passiveCells}
+                            />
+                        </td>
+                    )}
+                    <td>
+                        <span
+                            className={`packet-reception-summary${compact || passiveCells || !row.summary ? "" : " packet-reception-copy"}`}
+                            title={packetSummaryText(row.summary) || undefined}
+                        >
+                            <PacketSummaryContent summary={row.summary} />
+                        </span>
+                    </td>
+                    {!compact && (
+                        <td>
+                            <span className="packet-reception-summary" title={row.region}>
+                                {row.region}
+                            </span>
+                        </td>
+                    )}
+                </>
+            )}
+            {(!compact || groups) && age}
+        </>
+    );
+});

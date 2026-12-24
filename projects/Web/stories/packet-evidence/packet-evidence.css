@@ -1,6 +1,28 @@
 .story-packet-evidence {
     max-inline-size: 62rem;
 }
+.story-investigation {
+    max-inline-size: 25rem;
+    border: 1px solid var(--ks-rule);
+    background: var(--ks-paper);
+}
+.story-investigation > * {
+    margin: 0;
+    padding-inline: 0.625rem;
+}
+.story-investigation > h1 {
+    padding-block: 0.625rem;
+    border-block-end: 1px solid var(--ks-rule);
+    font-size: 0.9375rem;
+}
+.story-investigation > p {
+    padding-block: 0.5rem;
+    background: var(--ks-chrome);
+    border-block-start: 1px solid var(--ks-rule);
+    font-size: 0.75rem;
+    color: var(--ks-muted);
+    overflow-wrap: anywhere;
+}
 .story-packet-evidence h1,
 .story-packet-evidence h2,
 .story-packet-evidence h3 {

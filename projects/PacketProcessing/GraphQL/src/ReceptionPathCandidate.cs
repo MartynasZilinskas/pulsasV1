@@ -1,6 +1,7 @@
 using System.Collections.Immutable;
 using HotChocolate.CostAnalysis.Types;
 using Pulsas.PacketProcessing.Contracts.Paths;
+using static Pulsas.PacketProcessing.Contracts.Paths.IReceptionReadManager;
 
 namespace Pulsas.PacketProcessing.GraphQL;
 
@@ -13,13 +14,13 @@ public record ReceptionPathCandidate(
     int SupportCount
 )
 {
-    internal static ReceptionPathCandidate From(PathCandidateAssessment candidate) =>
+    internal static ReceptionPathCandidate From(CandidateSummary candidate) =>
         new(
             candidate.NodeId,
             candidate.PublicKey,
             candidate.Confidence,
             candidate.Selected,
             candidate.Reasons,
-            candidate.Supports.Length
+            candidate.SupportCount
         );
 }

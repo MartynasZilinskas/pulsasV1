@@ -19,7 +19,7 @@ public class PacketConfigurationTests
                 .AddJsonFile(Path.Combine(AppContext.BaseDirectory, "configuration", "chat.json"))
                 .Build();
         var snapshot = PacketConfiguration.Read(configuration);
-        Assert.Equal(20, snapshot.Channels.Length);
+        Assert.Equal(25, snapshot.Channels.Length);
         Assert.Equal(ChannelKind.StandardPublic, snapshot.Channels[0].Kind);
         Assert.Equal("Public", snapshot.Channels[0].Name);
         Assert.All(snapshot.Channels, channel => Assert.True(channel.Public));

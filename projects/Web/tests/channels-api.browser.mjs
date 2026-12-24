@@ -47,8 +47,10 @@ const channel = (id = "public", name = "Public") => ({
     latestMessage: { firstArrivedAt: instant(48) },
 });
 const diagnosticMessage = "Packet text stays text: <img src=x onerror=alert(1)>";
+const messageId = (index) => `feb10000-0000-4000-8000-${String(index).padStart(12, "0")}`;
+const groupId = messageId(1000);
 const message = (index) => ({
-    id: `message-${index}`,
+    id: messageId(index),
     text: index === 47 ? diagnosticMessage : `Arrival message ${index}`,
     claimedSenderName: index === 44 ? null : "Claimed sender",
     sentAt: instant(48 - index),
@@ -58,9 +60,14 @@ const message = (index) => ({
     receptionCount: index === 47 ? 6 : index === 46 ? 1 : 0,
 });
 const reception = (index) => ({
-    id: `reception-${index}`,
-    arrivedAt: instant(index),
-    heardAt: index === 0 ? null : instant(index - 1),
+    __typename: "MeshPacketReception",
+    id: messageId(2000 + index),
+    sharedPayloadId: groupId,
+    region: { code: "KUN" },
+    broker: { name: "Test broker" },
+    pathAssessment: null,
+    arrivedAt: instant(5 - index),
+    heardAt: index === 0 ? null : instant(4 - index),
     rssi: index === 0 ? null : -83,
     snr: index === 0 ? null : 8.5,
     observer:
@@ -71,7 +78,7 @@ const reception = (index) => ({
                   name: `Observer ${index % 2}`,
                   publicKey: "A".repeat(64),
                   matchingNode: {
-                      id: "test-node",
+                      id: messageId(999),
                       publicKey: "A".repeat(64),
                       name: "Roof antenna",
                       role: "RESERVED5",
@@ -90,6 +97,93 @@ const connection = (items, hasNextPage, cursor) => ({
     pageInfo: { hasNextPage, endCursor: hasNextPage ? cursor : null },
 });
 
+function packetEvidence(operation, variables, scenario) {
+    const items = [5, 4, 3, 2, 1, 0].map(reception);
+    scenario.evidenceItems?.(items);
+    if (operation === "PacketReceptionOverview")
+        return { meshPacketReceptionById: items.find((item) => item.id === variables.id) };
+    assert.equal(variables.id, groupId);
+    assert.equal(variables.scope, "FULL");
+    const summary = {
+        firstReceptionId: items[0].id,
+        firstArrivedAt: items[0].arrivedAt,
+        lastArrivedAt: items.at(-1).arrivedAt,
+        receptionCount: 6,
+        pathCount: 1,
+        possibleRepeatCount: 0,
+        unknownPathReceptionCount: 0,
+        regionCount: 1,
+        firstRegionCodes: ["KUN"],
+        observerCount: 2,
+        routeTypes: ["FLOOD", "DIRECT"],
+    };
+    const page = variables.reception
+        ? items.filter((item) => item.id === variables.reception)
+        : variables.after
+          ? items.slice(3)
+          : items.slice(0, 3);
+    if (scenario.duplicates && variables.after) page.unshift(items[2]);
+    return {
+        meshPacketGroupById: {
+            __typename: "MeshPacketGroup",
+            id: groupId,
+            displayAlias: "G-000048",
+            payloadType: "GROUP_TEXT",
+            payloadVersion: 0,
+            payload: {
+                __typename: "GroupTextPayload",
+                type: 5,
+                channelHash: "12",
+                chatMessage: null,
+            },
+            scopeName: items[0].packet.scopeName,
+            summary,
+            full: summary,
+            evidence: {
+                regions: {
+                    edges: [
+                        {
+                            node: { code: "KUN" },
+                            receptionCount: 6,
+                            firstReceptionId: items[0].id,
+                            firstArrivedAt: items[0].arrivedAt,
+                        },
+                    ],
+                    pageInfo: { hasNextPage: false },
+                },
+                paths: connection(
+                    [
+                        {
+                            key: "relays",
+                            receptionCount: 6,
+                            possibleRepeatCount: 0,
+                            path: {
+                                kind: "FLOOD_HISTORY",
+                                prefixWidth: "ONE_BYTE",
+                                prefixes: ["4A", "B7"],
+                            },
+                        },
+                    ],
+                    false,
+                ),
+                receptions: {
+                    edges: page.map((node) => ({
+                        node,
+                        pathKey: "relays",
+                        matchesSelection: true,
+                        matchesWire: false,
+                        possibleRepeat: false,
+                    })),
+                    pageInfo: {
+                        hasNextPage: !variables.after && !variables.reception,
+                        endCursor: "receptions-next",
+                    },
+                },
+            },
+        },
+    };
+}
+
 async function withChannels(options, verify, search = "", scenario = {}) {
     const page = await browser.newPage({
         viewport: { width: 1440, height: 900 },
@@ -98,6 +192,7 @@ async function withChannels(options, verify, search = "", scenario = {}) {
         ...options,
     });
     const errors = [];
+    page.setDefaultTimeout(10000);
     const blocked = [];
     const calls = [];
     const failures = new Set();
@@ -140,6 +235,7 @@ async function withChannels(options, verify, search = "", scenario = {}) {
             blocked.push(target.href);
             return route.abort();
         }
+        if (target.pathname === "/geography/areas.geojson") return route.fulfill({ status: 404 });
         if (target.pathname === "/graphql") {
             const body = request.postDataJSON();
             const query = body.query;
@@ -154,12 +250,24 @@ async function withChannels(options, verify, search = "", scenario = {}) {
                 });
             }
             calls.push(body);
-            assert.match(
-                query,
-                /^query (Channels|ChannelMessages|LinkedMessage|MessageReceptions)\(/,
-                "Only named read queries are mocked",
-            );
             const variables = body.variables ?? {};
+            if (
+                [
+                    "GroupOverview",
+                    "GroupPaths",
+                    "GroupReceptions",
+                    "PacketReceptionOverview",
+                ].includes(body.operationName)
+            ) {
+                if (variables.after && scenario.fail === "receptions-true")
+                    return route.fulfill({ json: { errors: [{ message: "Page unavailable" }] } });
+                return route.fulfill({
+                    json: { data: packetEvidence(body.operationName, variables, scenario) },
+                });
+            }
+            assert.match(query, /^query (Channels|ChannelMessages|LinkedMessage|MessageGroup)\(/);
+            if (!query.startsWith("query MessageGroup("))
+                assert.doesNotMatch(query, /packetPayload/);
             if (query.startsWith("query LinkedMessage(")) {
                 const schema = buildSchema(
                     await readFile(new URL("../graphql/gateway.graphql", import.meta.url), "utf8"),
@@ -214,7 +322,7 @@ async function withChannels(options, verify, search = "", scenario = {}) {
                           : Array.from({ length: after === "history-2" ? 8 : 20 }, (_, index) =>
                                 message((after === "history-2" ? 7 : after ? 27 : 47) - index),
                             );
-                if (scenario.messageText !== undefined && items[0]?.id === "message-47")
+                if (scenario.messageText !== undefined && items[0]?.id === messageId(47))
                     items[0].text = scenario.messageText;
                 scenario.historyItems?.(items, after);
                 if (scenario.duplicates && after) items.unshift(message(28));
@@ -239,26 +347,20 @@ async function withChannels(options, verify, search = "", scenario = {}) {
                               },
                 };
             } else {
-                const items = scenario.emptyEvidence
-                    ? []
-                    : after
-                      ? [reception(2), reception(1), reception(0)]
-                      : [reception(5), reception(4), reception(3)];
-                if (scenario.duplicates && after) items.unshift(reception(3));
-                scenario.evidenceItems?.(items, after);
+                assert.match(query, /packetPayload\s*\{\s*id\s*\}/);
                 data = {
-                    meshChannelMessageById: {
-                        __typename: "MeshChannelMessage",
-                        ...message(47),
-                        receptions: {
-                            ...connection(
-                                items,
-                                !scenario.emptyEvidence && !after,
-                                "receptions-next",
-                            ),
-                            totalCount: scenario.emptyEvidence ? 0 : 6,
-                        },
-                    },
+                    meshChannelMessageById: scenario.emptyEvidence
+                        ? null
+                        : {
+                              __typename: "MeshChannelMessage",
+                              id: scenario.returnedMessage ?? variables.id,
+                              channel: {
+                                  id:
+                                      scenario.channel ??
+                                      new URL(page.url()).searchParams.get("channel"),
+                              },
+                              packetPayload: { id: groupId },
+                          },
                 };
             }
             return route.fulfill({ json: { data } });
@@ -295,10 +397,7 @@ async function withChannels(options, verify, search = "", scenario = {}) {
 }
 
 const timeline = (page) => page.getByLabel("Message timeline", { exact: true });
-const evidence = (page) =>
-    page
-        .getByRole("region", { name: "Packet evidence", exact: true })
-        .or(page.getByRole("dialog", { name: "Packet evidence", exact: true }));
+const evidence = (page) => page.locator("#channel-message-evidence");
 const rows = (page) => page.locator("[data-message-id]");
 const browseChannel = (page, name) =>
     page.getByRole("button", {
@@ -372,10 +471,20 @@ test("a linked older message opens the exact evidence without draining channel h
             await panel.getByText(linked.text, { exact: true }).waitFor();
             await eventually(() =>
                 assert.equal(
-                    calls.find((call) => call.query.startsWith("query MessageReceptions("))
-                        ?.variables.id,
+                    calls.find((call) => call.query.startsWith("query MessageGroup("))?.variables
+                        .id,
                     id,
                 ),
+            );
+            const schema = buildSchema(
+                await readFile(new URL("../graphql/gateway.graphql", import.meta.url), "utf8"),
+            );
+            assert.deepEqual(
+                validate(
+                    schema,
+                    parse(calls.find((call) => call.query.startsWith("query MessageGroup(")).query),
+                ),
+                [],
             );
             await panel.getByText("This message is outside the loaded history.").waitFor();
             assert.ok(
@@ -384,7 +493,7 @@ test("a linked older message opens the exact evidence without draining channel h
                         call.query.startsWith("query ChannelMessages(") && call.variables.after,
                 ),
             );
-            await panel.getByRole("button", { name: "Close packet evidence" }).click();
+            await panel.getByRole("button", { name: "Close group overview" }).click();
             await page.waitForURL(
                 (url) =>
                     !url.searchParams.has("message") &&
@@ -410,10 +519,72 @@ test("a linked message from another channel never opens evidence", async () => {
         async (page, calls) => {
             await evidence(page).getByText("Linked message unavailable").waitFor();
             assert.equal(await page.locator('[data-message-id] [aria-expanded="true"]').count(), 0);
-            assert.ok(!calls.some((call) => call.query.startsWith("query MessageReceptions(")));
+            assert.ok(!calls.some((call) => call.query.startsWith("query MessageGroup(")));
         },
         `?channel=public&message=${id}`,
         { linked },
+    );
+});
+
+test("Channels verifies the selected message, channel and reception before showing evidence", async () => {
+    const link = `?channel=public&message=${messageId(47)}&group=${messageId(888)}&inspect=reception&reception=${messageId(999)}`;
+    for (const mismatch of [{ channel: "field-test" }, { returnedMessage: messageId(46) }]) {
+        await withChannels(
+            {},
+            async (page, calls) => {
+                await evidence(page)
+                    .getByText("No packet group is available for this message.")
+                    .waitFor();
+                assert.ok(!calls.some((call) => call.operationName === "GroupOverview"));
+            },
+            link,
+            mismatch,
+        );
+    }
+    await withChannels(
+        {},
+        async (page, calls) => {
+            const panel = evidence(page);
+            await panel.getByText("Reception unavailable", { exact: true }).waitFor();
+            assert.ok(!calls.some((call) => call.operationName === "PacketReceptionOverview"));
+            assert.equal(
+                calls.find((call) => call.operationName === "GroupOverview").variables.id,
+                groupId,
+            );
+            await panel.getByRole("button", { name: "Back to group overview" }).click();
+            await panel
+                .and(page.getByRole("region", { name: "Packet group overview", exact: true }))
+                .getByRole("button", { name: /Open first reception in KUN/ })
+                .click();
+            await panel.locator(`[data-overview-reception="${reception(5).id}"]`).waitFor();
+            assert.ok(
+                await panel
+                    .and(page.getByRole("region", { name: "Reception details", exact: true }))
+                    .isVisible(),
+            );
+            await page.evaluate(() =>
+                Object.defineProperty(navigator, "clipboard", {
+                    value: {
+                        writeText: async (text) => {
+                            window.copied = text;
+                        },
+                    },
+                }),
+            );
+            await panel.getByRole("button", { name: "Copy link" }).click();
+            assert.equal(await page.evaluate(() => window.copied), page.url());
+            assert.equal(new URL(page.url()).searchParams.has("group"), false);
+            await page.reload();
+            await panel.locator(`[data-overview-reception="${reception(5).id}"]`).waitFor();
+            await messageRow(page, messageId(46)).getByRole("button").click();
+            await panel.getByText(message(46).text, { exact: true }).waitFor();
+            await page.waitForURL((url) => url.searchParams.get("message") === messageId(46));
+            assert.deepEqual(Object.fromEntries(new URL(page.url()).searchParams), {
+                channel: "public",
+                message: messageId(46),
+            });
+        },
+        link,
     );
 });
 
@@ -434,10 +605,11 @@ test("live canonical messages merge with delayed history and preserve the reader
                     await readFile(new URL("../graphql/gateway.graphql", import.meta.url), "utf8"),
                 );
                 assert.deepEqual(validate(schema, parse(op.payload.query)), []);
+                assert.doesNotMatch(op.payload.query, /packetPayload/);
                 assert.equal(await rows(page).count(), 0, "history is still held");
                 addMessage(op, "live-0", "2026-11-20T10:47:00.123002Z");
                 addMessage(op, "live-b", "2026-11-20T10:47:00.123001Z");
-                addMessage(op, "message-47", "2026-11-20T10:47:00.123Z", {
+                addMessage(op, messageId(47), "2026-11-20T10:47:00.123Z", {
                     text: "Canonical overlap from live",
                     receptionCount: 7,
                 });
@@ -452,16 +624,19 @@ test("live canonical messages merge with delayed history and preserve the reader
                 const ids = await rows(page).evaluateAll((items) =>
                     items.map((item) => item.dataset.messageId),
                 );
-                assert.deepEqual(ids.slice(-4), ["message-47", "live-a", "live-b", "live-0"]);
-                assert.match(await messageRow(page, "message-47").innerText(), /Canonical overlap/);
-                const updated = messageRow(page, "message-47");
+                assert.deepEqual(ids.slice(-4), [messageId(47), "live-a", "live-b", "live-0"]);
+                assert.match(
+                    await messageRow(page, messageId(47)).innerText(),
+                    /Canonical overlap/,
+                );
+                const updated = messageRow(page, messageId(47));
                 assert.match(await updated.innerText(), /7 receptions/);
-                addMessage(op, "message-46", instant(46), { receptionCount: 0 });
-                addMessage(op, "message-47", instant(23), { receptionCount: 8 });
+                addMessage(op, messageId(46), instant(46), { receptionCount: 0 });
+                addMessage(op, messageId(47), instant(23), { receptionCount: 8 });
                 await updated.getByText("8 receptions", { exact: true }).waitFor();
                 assert.equal(await updated.count(), 1);
                 assert.ok(
-                    await messageRow(page, "message-46")
+                    await messageRow(page, messageId(46))
                         .getByText("1 reception", { exact: true })
                         .isVisible(),
                 );
@@ -522,20 +697,20 @@ test("scope badges describe the first packet and each exact evidence packet", as
     await withChannels(
         {},
         async (page) => {
-            const row = messageRow(page, "message-47");
+            const row = messageRow(page, messageId(47));
             await row.locator('[data-tone="green"]').getByText("#lt", { exact: true }).waitFor();
             await row.getByRole("button").click();
             const inspector = evidence(page);
+            await inspector.locator('.group-scope[data-tone="green"]').getByText("#lt").waitFor();
+            await inspector.getByRole("button", { name: /Open first reception in KUN/ }).click();
             await inspector
-                .locator('.channel-message-scope[data-tone="green"]')
-                .getByText("#lt", { exact: true })
+                .locator('[data-overview-reception] .group-scope[data-tone="green"]')
+                .getByText("#lt")
                 .waitFor();
-            await inspector
-                .locator('.channel-message-scope[data-tone="amber"]')
-                .getByText("A123", { exact: true })
-                .waitFor();
-            assert.equal(await inspector.locator(".channel-message-scope").count(), 2);
-            assert.equal(await inspector.locator(".channel-packet").count(), 3);
+            await inspector.getByRole("button", { name: "Next", exact: true }).click();
+            await inspector.locator('.group-scope[data-tone="amber"]').getByText("A123").waitFor();
+            await inspector.getByRole("button", { name: "Next", exact: true }).click();
+            await inspector.getByText("No scope", { exact: true }).waitFor();
         },
         "?channel=public",
         {
@@ -568,11 +743,11 @@ test("live rows stay usable while initial history loads, fails and retries", asy
                     return active[0];
                 });
                 for (let index = 47; index < 67; index++) {
-                    addMessage(op, `message-${index}`, instant(index), {
+                    addMessage(op, messageId(index), instant(index), {
                         text: `Live message ${index}`,
                     });
                 }
-                await messageRow(page, "message-47")
+                await messageRow(page, messageId(47))
                     .getByRole("button", { name: /^Inspect message from / })
                     .waitFor({ timeout: 5000 });
                 await page.getByText("Loading message history…", { exact: true }).waitFor();
@@ -612,7 +787,7 @@ test("live rows stay usable while initial history loads, fails and retries", asy
                 });
                 await row.press("Enter");
                 await evidence(page).waitFor();
-                await evidence(page).getByRole("button", { name: "Close packet evidence" }).click();
+                await evidence(page).getByRole("button", { name: "Close group overview" }).click();
                 assert.ok(await row.evaluate((node) => node === document.activeElement));
 
                 await latest.click();
@@ -640,8 +815,8 @@ test("live rows stay usable while initial history loads, fails and retries", asy
 
                 retry.resolve();
                 await waitRows(page, 40);
-                assert.equal(await messageRow(page, "message-47").count(), 1);
-                assert.match(await messageRow(page, "message-47").innerText(), /Live message 47/);
+                assert.equal(await messageRow(page, messageId(47)).count(), 1);
+                assert.match(await messageRow(page, messageId(47)).innerText(), /Live message 47/);
                 assert.deepEqual(await timelinePosition(page), beforeRetry);
                 assert.ok(await timelineHasFocus());
                 assert.equal(retryRequests, 1);
@@ -778,10 +953,10 @@ test("production channel directory uses read-only API data, URL selection and re
         assert.equal(new URL(page.url()).searchParams.get("channel"), "public");
         assert.equal(
             await rows(page).first().getAttribute("data-message-id"),
-            "message-28",
+            messageId(28),
             "First-arrival pages are reversed to chronological order, not sender time",
         );
-        assert.equal(await rows(page).last().getAttribute("data-message-id"), "message-47");
+        assert.equal(await rows(page).last().getAttribute("data-message-id"), messageId(47));
         const latest = rows(page)
             .last()
             .getByRole("button", {
@@ -821,7 +996,7 @@ test("channel and evidence headings show focus outlines only for keyboard naviga
             }));
         const channelHeading = page.getByRole("heading", { name: "Field test", exact: true });
         const evidenceHeading = evidence(page).getByRole("heading", {
-            name: "Packet evidence",
+            name: "Packet group overview",
             exact: true,
         });
 
@@ -833,13 +1008,13 @@ test("channel and evidence headings show focus outlines only for keyboard naviga
             "Pointer channel selection moves focus without a heading outline",
         );
         await rows(page).last().getByRole("button").click();
-        await page.waitForFunction(() => document.activeElement?.id === "channels-evidence-title");
+        await evidenceHeading.and(page.locator(":focus")).waitFor();
         assert.deepEqual(
             await focusState(evidenceHeading),
             { focused: true, focusVisible: false, outlined: false },
             "Pointer message inspection moves focus without a heading outline",
         );
-        await page.getByRole("button", { name: "Close packet evidence", exact: true }).click();
+        await page.getByRole("button", { name: "Close group overview", exact: true }).click();
 
         const publicChannel = browseChannel(page, "Public");
         await publicChannel.focus();
@@ -851,7 +1026,7 @@ test("channel and evidence headings show focus outlines only for keyboard naviga
             "Keyboard channel selection keeps a visible heading focus indicator",
         );
         await rows(page).last().getByRole("button").press("Enter");
-        await page.waitForFunction(() => document.activeElement?.id === "channels-evidence-title");
+        await evidenceHeading.and(page.locator(":focus")).waitFor();
         assert.deepEqual(
             await focusState(evidenceHeading),
             { focused: true, focusVisible: true, outlined: true },
@@ -878,7 +1053,7 @@ for (const viewport of [
                 const id = await button.evaluate((node) => node.closest("li").dataset.messageId);
                 await eventually(() => {
                     const inspections = calls.filter(({ query }) =>
-                        query.includes("query MessageReceptions"),
+                        query.includes("query MessageGroup"),
                     );
                     assert.equal(inspections.at(-1)?.variables.id, id);
                 });
@@ -899,9 +1074,7 @@ for (const viewport of [
             await previous.and(page.locator('[aria-expanded="true"]')).waitFor();
             await page.keyboard.press("Escape");
             await panel.waitFor({ state: "hidden" });
-            await page.waitForFunction(() =>
-                document.activeElement?.closest("[data-message-id='message-46']"),
-            );
+            await previous.and(page.locator(":focus")).waitFor();
         });
     });
 
@@ -916,7 +1089,7 @@ for (const viewport of [
                     const panel = evidence(page);
                     await panel.waitFor();
                     const active = (id) =>
-                        messageRow(page, `message-${id}`).getByRole("button", { expanded: true });
+                        messageRow(page, messageId(id)).getByRole("button", { expanded: true });
                     const historyRequests = () =>
                         calls.filter(({ variables }) => variables.after === "history-1").length;
                     assert.equal(historyRequests(), 0, "Opening evidence does not load history");
@@ -957,8 +1130,8 @@ test("Tab follows the focused message while inline evidence is open", async () =
         {},
         async (page, calls) => {
             await waitRows(page, 2);
-            const first = messageRow(page, "message-46").getByRole("button");
-            const second = messageRow(page, "message-47").getByRole("button");
+            const first = messageRow(page, messageId(46)).getByRole("button");
+            const second = messageRow(page, messageId(47)).getByRole("button");
             const panel = evidence(page);
             await timeline(page).focus();
             await page.keyboard.press("Tab");
@@ -972,9 +1145,9 @@ test("Tab follows the focused message while inline evidence is open", async () =
             assert.equal(await second.getAttribute("aria-expanded"), "true");
             await eventually(() => {
                 const inspections = calls.filter(({ query }) =>
-                    query.includes("query MessageReceptions"),
+                    query.includes("query MessageGroup"),
                 );
-                assert.equal(inspections.at(-1)?.variables.id, "message-47");
+                assert.equal(inspections.at(-1)?.variables.id, messageId(47));
             });
             await page.keyboard.press("Shift+Tab");
             await first.and(page.locator(":focus")).waitFor();
@@ -1050,7 +1223,7 @@ test("wheel, native scrolling, resize and evidence do not drain history", async 
             await page.setViewportSize({ width: 1400, height: 920 });
             await rows(page).last().getByRole("button").click();
             await evidence(page).waitFor();
-            await page.getByRole("button", { name: "Close packet evidence", exact: true }).click();
+            await page.getByRole("button", { name: "Close group overview", exact: true }).click();
             assert.equal(await rows(page).count(), 20);
             await timeline(page).evaluate((node) => {
                 node.scrollTop = 130;
@@ -1120,16 +1293,16 @@ test("sender metadata uses the total reception count before loading any evidence
                 [46, "1 reception"],
                 [45, "0 receptions"],
             ]) {
-                const row = page.locator(`[data-message-id="message-${id}"]`).getByRole("button");
+                const row = messageRow(page, messageId(id)).getByRole("button");
                 assert.ok(await row.getByText(label, { exact: true }).isVisible());
             }
             const history = calls.filter((call) => call.query.startsWith("query ChannelMessages"));
             assert.ok(history.length > 0);
             assert.ok(history.every((call) => /\breceptionCount\b/.test(call.query)));
-            assert.ok(calls.every((call) => !call.query.startsWith("query MessageReceptions")));
+            assert.ok(calls.every((call) => !call.query.startsWith("query MessageGroup")));
             await rows(page).last().getByRole("button").press("Enter");
             await evidence(page)
-                .getByText(/3 loaded of 6 receptions/)
+                .getByRole("button", { name: /Open first reception in KUN, 6 receptions/ })
                 .waitFor();
             assert.ok(
                 await rows(page).last().getByText("6 receptions", { exact: true }).isVisible(),
@@ -1170,7 +1343,7 @@ test("message line breaks and blank lines render in the timeline and packet evid
                 await assertLines(row.locator(".channel-message-text"));
                 if (width === 390) await row.tap();
                 else await row.press("Enter");
-                const text = evidence(page).locator(".channel-evidence-text");
+                const text = evidence(page).locator(".group-message-text");
                 await text.waitFor();
                 await assertLines(text);
                 await noOverflow(page);
@@ -1188,9 +1361,11 @@ test("desktop message evidence is an in-flow inspector with a keyboard and point
             await waitRows(page, 20);
             const opener = rows(page).last().getByRole("button");
             await opener.press("Enter");
-            const panel = page.getByRole("region", { name: "Packet evidence", exact: true });
+            const panel = evidence(page);
             await panel.waitFor();
-            const grip = page.getByRole("separator", { name: /resize.*evidence/i });
+            const grip = page.getByRole("separator", {
+                name: /resize.*(evidence|overview|details|inspector)/i,
+            });
             await grip.waitFor();
             const [initial, thread, handle] = await Promise.all([
                 panel.boundingBox(),
@@ -1222,7 +1397,7 @@ test("desktop message evidence is an in-flow inspector with a keyboard and point
                 handle.width,
                 "The grip reserves the same space throughout resize",
             );
-            await panel.getByRole("button", { name: "Close packet evidence", exact: true }).click();
+            await panel.getByRole("button", { name: "Close group overview", exact: true }).click();
             await panel.waitFor({ state: "hidden" });
             assert.ok(await opener.evaluate((node) => node === document.activeElement));
             assert.equal(await grip.count(), 0);
@@ -1246,23 +1421,23 @@ test("an open message keeps its evidence and conversation when crossing the pack
             const scroller = page.locator(".channels-message-scroll");
             const original = await scroller.elementHandle();
             const opener = rows(page).last().getByRole("button");
-            const inspector = page.getByRole("region", { name: "Packet evidence", exact: true });
-            const drawer = page.getByRole("dialog", { name: "Packet evidence", exact: true });
+            const inspector = evidence(page).and(page.getByRole("region"));
+            const drawer = page.getByRole("dialog", { name: "Packet group overview", exact: true });
             await opener.press("Enter");
             await inspector.getByText(diagnosticMessage, { exact: true }).waitFor();
-            await inspector.getByRole("article").first().waitFor();
+            await inspector.getByRole("table", { name: "First receptions by region" }).waitFor();
             await page.setViewportSize({ width: 1023, height: 844 });
             await drawer.getByText(diagnosticMessage, { exact: true }).waitFor();
             assert.ok(await original.evaluate((node) => node.isConnected && node.clientHeight > 0));
             await page.setViewportSize({ width: 1024, height: 844 });
-            await inspector.getByRole("article").first().waitFor();
+            await inspector.getByRole("table", { name: "First receptions by region" }).waitFor();
             assert.ok(await original.evaluate((node) => node.isConnected && node.clientHeight > 0));
             assert.equal(
                 calls.filter((call) => call.query.includes("meshChannelMessageById")).length,
                 1,
             );
             await inspector
-                .getByRole("button", { name: "Close packet evidence", exact: true })
+                .getByRole("button", { name: "Close group overview", exact: true })
                 .click();
             await inspector.waitFor({ state: "hidden" });
             assert.ok(await opener.evaluate((node) => node === document.activeElement));
@@ -1279,38 +1454,48 @@ test("direct receptions retain exact packet identity, observer clocks and honest
             await waitRows(page, 20);
             const trigger = rows(page).last().getByRole("button");
             await trigger.press("Enter");
-            await evidence(page).getByText("3 loaded of 6 receptions.", { exact: false }).waitFor();
-            const hearing = evidence(page).locator('[data-reception-id="reception-5"]');
-            for (const text of ["Observer 1", "Roof antenna", "Unknown"])
-                await hearing.getByText(text, { exact: true }).waitFor();
-            assert.equal(await page.locator("[data-reception-id]").count(), 3);
-            assert.equal(await evidence(page).getByRole("article").count(), 2);
-            assert.equal(await evidence(page).getByText("Flood", { exact: true }).count(), 1);
-            assert.equal(await evidence(page).getByText("Direct", { exact: true }).count(), 1);
+            const panel = evidence(page);
+            const path = panel.getByRole("button", { name: /^2H 4A B7/i });
+            await path.click();
+            assert.equal(await panel.locator(".group-path-dot").count(), 0);
+            const hearings = panel.locator(".group-reception");
+            await hearings.nth(2).waitFor();
+            assert.equal(await hearings.count(), 3);
+            await hearings.first().getByText("Observer 1", { exact: true }).waitFor();
+            assert.match(await hearings.first().locator(".ks-role-badge").innerText(), /Unknown/);
             assert.ok(
                 await evidence(page)
                     .getByText("Claimed sender · not a verified node identity", { exact: true })
                     .isVisible(),
             );
-            for (const label of ["Sent", "First arrived", "Last arrived"])
+            for (const label of ["Sent", "First heard", "Last heard"])
                 assert.ok(await evidence(page).getByText(label, { exact: true }).isVisible());
-            await evidence(page)
-                .getByRole("button", { name: "More receptions", exact: true })
-                .press("Enter");
-            await page.waitForFunction(
-                () => document.querySelectorAll("[data-reception-id]").length === 6,
-            );
-            await evidence(page).getByText("All receptions loaded", { exact: true }).waitFor();
-            assert.equal(await evidence(page).getByRole("article").count(), 3);
-            assert.ok(
-                await evidence(page).getByText("Unknown observer", { exact: true }).isVisible(),
-            );
-            assert.ok(
-                await evidence(page)
-                    .getByText("Packet decoding failed", { exact: true })
-                    .isVisible(),
-            );
-            assert.equal(await evidence(page).getByRole("link").count(), 0);
+            for (const [label, arrival] of [
+                ["First heard", instant(0)],
+                ["Last heard", instant(5)],
+            ]) {
+                const time = panel.locator(`dt:text-is("${label}") + dd time`);
+                assert.equal(await time.getAttribute("datetime"), arrival);
+                assert.doesNotMatch(await time.innerText(), /Unknown/);
+            }
+            await panel.getByRole("button", { name: /Load more receptions/ }).press("Enter");
+            await hearings.nth(5).waitFor();
+            assert.equal(await hearings.count(), 6);
+            await hearings.first().click();
+            await panel.getByText("A47048", { exact: true }).waitFor();
+            await panel.getByText("Heard by observer", { exact: true }).waitFor();
+            await panel.getByText("-83 dBm", { exact: true }).waitFor();
+            await panel
+                .locator(`a[href="/nodes/${messageId(999)}"]`)
+                .getByText("Observer 1")
+                .waitFor();
+            await panel.getByRole("button", { name: "Back to group overview" }).click();
+            await hearings.nth(2).click();
+            await panel.getByText("A47049", { exact: true }).waitFor();
+            await panel.getByRole("button", { name: "Back to group overview" }).click();
+            await hearings.nth(5).click();
+            await panel.getByText("Packet decoding failed", { exact: true }).waitFor();
+            await panel.getByRole("button", { name: "Back to group overview" }).click();
             await page.keyboard.press("Escape");
             await evidence(page).waitFor({ state: "hidden" });
             assert.ok(await trigger.evaluate((node) => node === document.activeElement));
@@ -1359,13 +1544,16 @@ test("directory, message and evidence failures have bounded recovery", async () 
                         ? "Retry channels"
                         : kind === "messages"
                           ? "Retry messages"
-                          : "Retry receptions";
+                          : "Retry packet group";
                 await page.getByRole("button", { name: label, exact: true }).waitFor();
                 scenario.fail = null;
                 await page.getByRole("button", { name: label, exact: true }).press("Enter");
                 if (kind === "directory") await browseChannel(page, "Public").waitFor();
                 else if (kind === "messages") await waitRows(page, 20);
-                else await evidence(page).getByRole("article").first().waitFor();
+                else
+                    await evidence(page)
+                        .getByRole("table", { name: "First receptions by region" })
+                        .waitFor();
                 await noOverflow(page);
             },
             kind === "directory" ? "" : "?channel=public",
@@ -1406,7 +1594,7 @@ test("empty channels, empty evidence and missing URL channel remain distinct", a
             await browseChannel(page, "Field test").click();
             await waitRows(page, 2);
             await rows(page).last().getByRole("button").click();
-            await page.getByText("No reception evidence available", { exact: true }).waitFor();
+            await page.getByText("No packet group is available for this message.").waitFor();
         },
         "?channel=missing",
         { emptyEvidence: true },
@@ -1449,7 +1637,10 @@ test("mobile evidence opens as a drawer over an unchanged conversation", async (
                 const originalTimeline = await messageTimeline.elementHandle();
                 const previousScroll = await messageTimeline.evaluate((node) => node.scrollTop);
                 await activate(opener);
-                const drawer = page.getByRole("dialog", { name: "Packet evidence", exact: true });
+                const drawer = page.getByRole("dialog", {
+                    name: "Packet group overview",
+                    exact: true,
+                });
                 await drawer.waitFor();
                 await drawer.evaluate((node) =>
                     Promise.allSettled(node.getAnimations().map((animation) => animation.finished)),
@@ -1467,7 +1658,7 @@ test("mobile evidence opens as a drawer over an unchanged conversation", async (
                     ),
                 );
                 const close = drawer.getByRole("button", {
-                    name: "Close packet evidence",
+                    name: "Close group overview",
                     exact: true,
                 });
                 const closeBox = await close.boundingBox();
@@ -1479,14 +1670,16 @@ test("mobile evidence opens as a drawer over an unchanged conversation", async (
                     "Keyboard focus stays in the modal",
                 );
                 if (hasTouch) await close.tap();
-                else await page.keyboard.press("Escape");
+                else {
+                    const copyHint = page.getByRole("tooltip", { name: "Copy link" });
+                    await copyHint.waitFor();
+                    await page.keyboard.press("Escape");
+                    await copyHint.waitFor({ state: "hidden" });
+                    assert.ok(await drawer.isVisible());
+                    await page.keyboard.press("Escape");
+                }
                 await drawer.waitFor({ state: "hidden" });
-                await page.waitForFunction(
-                    () =>
-                        document.activeElement
-                            ?.closest("[data-message-id]")
-                            ?.getAttribute("data-message-id") === "message-47",
-                );
+                await opener.and(page.locator(":focus")).waitFor();
                 assert.equal(
                     await messageTimeline.evaluate((node) => node.scrollTop),
                     previousScroll,
@@ -1559,7 +1752,7 @@ test("mobile drill-down, focus recovery, enlarged text and both themes", async (
                     await evidence(page).waitFor();
                     assert.equal(
                         await page
-                            .getByRole("dialog", { name: "Packet evidence", exact: true })
+                            .getByRole("dialog", { name: "Packet group overview", exact: true })
                             .isVisible(),
                         width < 1024,
                     );
@@ -1569,7 +1762,7 @@ test("mobile drill-down, focus recovery, enlarged text and both themes", async (
                     );
                     await noOverflow(page);
                     await page
-                        .getByRole("button", { name: "Close packet evidence", exact: true })
+                        .getByRole("button", { name: "Close group overview", exact: true })
                         .click();
                     await evidence(page).waitFor({ state: "hidden" });
                     assert.ok(await trigger.evaluate((node) => node === document.activeElement));
@@ -1656,17 +1849,23 @@ test("SDK agent discovers and operates real channel browser controls", async () 
             await evidence(page).getByText(diagnosticMessage, { exact: true }).waitFor();
             assert.equal(
                 await page
-                    .locator('[data-message-id="message-47"]')
+                    .locator(`[data-message-id="${messageId(47)}"]`)
                     .getByRole("button")
                     .getAttribute("aria-expanded"),
                 "true",
             );
             await evidence(page)
-                .getByRole("button", { name: "More receptions", exact: true })
+                .getByRole("button", { name: /Open first reception in KUN/ })
                 .waitFor();
-            assert.equal((await act([{ ref: "More receptions", action: "press" }])).ok, true);
-            await evidence(page).getByText("All receptions loaded", { exact: true }).waitFor();
-            assert.equal((await act([{ ref: "Close packet evidence", action: "press" }])).ok, true);
+            assert.equal(
+                (await act([{ ref: "Open first reception in KUN", action: "press" }])).ok,
+                true,
+            );
+            await evidence(page).getByText("Heard by observer").waitFor();
+            assert.equal(
+                (await act([{ ref: "Close reception details", action: "press" }])).ok,
+                true,
+            );
             await evidence(page).waitFor({ state: "hidden" });
             assert.equal((await act([{ ref: "More channels", action: "press" }])).ok, true);
             await browseChannel(page, "#off-grid").waitFor();
@@ -1692,7 +1891,7 @@ test("SDK agent discovers and operates real channel browser controls", async () 
                 return row && agent.act({ steps: [{ ref: row.ref, action: "press" }] });
             });
             assert.ok(opened?.ok, opened?.error?.message);
-            const drawer = page.getByRole("dialog", { name: "Packet evidence", exact: true });
+            const drawer = page.getByRole("dialog", { name: "Packet group overview", exact: true });
             await drawer.waitFor();
             const closed = await page.evaluate(async () => {
                 const { agent } = await import("/tests/app-agent.mjs");
@@ -1702,13 +1901,13 @@ test("SDK agent discovers and operates real channel browser controls", async () 
                         (entry) =>
                             !entry.offPage &&
                             entry.component === "drawer" &&
-                            entry.label === "Packet evidence",
+                            entry.label === "Packet group overview",
                     );
                 return (
                     drawer &&
                     agent.act({
                         steps: [
-                            { ref: drawer.ref, action: "press", args: ["Close packet evidence"] },
+                            { ref: drawer.ref, action: "press", args: ["Close group overview"] },
                         ],
                     })
                 );
@@ -1781,22 +1980,24 @@ test("partial directory and reception errors preserve loaded evidence and retry 
                 if (kind === "receptions") {
                     await waitRows(page, 20);
                     await rows(page).last().getByRole("button").click();
-                    await evidence(page).getByRole("article").first().waitFor();
+                    await evidence(page)
+                        .getByRole("button", { name: /^2H 4A B7/i })
+                        .click();
                 }
                 await page
                     .getByRole("button", {
-                        name: kind === "directory" ? "More channels" : "More receptions",
+                        name: kind === "directory" ? "More channels" : /Load more receptions/,
                         exact: true,
                     })
                     .click();
                 const retry = page.getByRole("button", {
-                    name: kind === "directory" ? "Retry channels" : "Retry receptions",
+                    name: kind === "directory" ? "Retry channels" : "Retry loading receptions",
                     exact: true,
                 });
                 await retry.waitFor();
                 if (kind === "directory")
                     assert.ok(await browseChannel(page, "Public").isVisible());
-                else assert.equal(await page.locator("[data-reception-id]").count(), 3);
+                else assert.equal(await page.locator(".group-reception").count(), 3);
                 const failedCount = calls.length;
                 await page.setViewportSize({ width: 1400, height: 920 });
                 await settled(page);
@@ -1806,7 +2007,7 @@ test("partial directory and reception errors preserve loaded evidence and retry 
                 if (kind === "directory") await browseChannel(page, "#off-grid").waitFor();
                 else
                     await page.waitForFunction(
-                        () => document.querySelectorAll("[data-reception-id]").length === 6,
+                        () => document.querySelectorAll(".group-reception").length === 6,
                     );
                 await noOverflow(page);
             },
@@ -1840,7 +2041,7 @@ test("unknown channel kind stays distinct and final responsive evidence captures
                 await waitRows(page, 20);
                 await rows(page).last().getByRole("button").click();
                 const panel = evidence(page);
-                await panel.getByRole("article").first().waitFor();
+                await panel.getByRole("table", { name: "First receptions by region" }).waitFor();
                 if (width < 1024) {
                     await page.waitForFunction(() => {
                         const drawer = document.getElementById("channel-message-evidence");
@@ -1869,11 +2070,7 @@ test("unknown channel kind stays distinct and final responsive evidence captures
                     assert.ok(
                         await page.getByRole("region", { name: "Public", exact: true }).isVisible(),
                     );
-                    assert.ok(
-                        await page
-                            .getByRole("region", { name: "Packet evidence", exact: true })
-                            .isVisible(),
-                    );
+                    assert.ok(await panel.and(page.getByRole("region")).isVisible());
                 }
                 await page.screenshot({
                     path: new URL(

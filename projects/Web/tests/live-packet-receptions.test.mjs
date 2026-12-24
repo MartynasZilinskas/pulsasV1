@@ -1,7 +1,11 @@
 import assert from "node:assert/strict";
 import { afterEach, test } from "node:test";
 import { liveActivityStore } from "../src/live-activity.ts";
-import { liveReceptions, retainLiveReception } from "../src/receptions/live-receptions.ts";
+import {
+    liveReceptions,
+    packetFeed,
+    retainLiveReception,
+} from "../src/receptions/live-receptions.ts";
 import {
     packetDisplayRows,
     packetTimeline,
@@ -50,14 +54,138 @@ function connection() {
 }
 
 function display(history = [], matches = () => true) {
-    const { receptions, evicted } = liveReceptions.getState();
+    const { receptions, evicted } = packetFeed.getState();
     return packetDisplayRows(history, receptions, packetTimeline.getState(), evicted, matches);
 }
 
 afterEach(() => {
     liveActivityStore.setState(liveActivityStore.getInitialState());
     liveReceptions.setState(liveReceptions.getInitialState());
+    packetFeed.setState(packetFeed.getInitialState());
     packetTimeline.setState(packetTimeline.getInitialState(), true);
+});
+
+test("packet pause keeps the raw feed running but never replays missed rows", (t) => {
+    t.mock.timers.enable({ apis: ["Date"], now: new Date("2026-11-18T12:00:00Z") });
+    const socket = connection();
+    socket.install();
+    t.after(subscribeToLivePacketReceptions());
+    const { setPacketLivePaused } = liveActivityStore.getState();
+    socket.next("before");
+    setPacketLivePaused(true);
+    socket.next("missed");
+    assert.equal(liveReceptions.getState().receptions[0].id, "missed");
+    assert.equal(liveActivityStore.getState().activityPaused, false);
+    assert.equal(socket.operations[0].disposed, false);
+    assert.equal(packetTimeline.getState().get("before").resumedAt, undefined);
+    t.mock.timers.tick(1000);
+    setPacketLivePaused(false);
+    const [resumed, paused] = display().rows;
+    assert.equal(paused.status, "paused");
+    assert.equal(paused.occurredAt, "2026-11-18T12:00:00.000Z");
+    assert.equal(resumed.status, "resumed");
+    assert.equal(resumed.occurredAt, "2026-11-18T12:00:01.000Z");
+    assert.notEqual(resumed.id, paused.id);
+    assert.equal(socket.operations.length, 1);
+    t.mock.timers.tick(5000);
+    socket.next("after");
+    assert.deepEqual(display().rows[1], resumed);
+    assert.deepEqual(
+        display().rows.map(({ status, id }) => status ?? id),
+        ["after", "resumed", "paused", "before", "live"],
+    );
+});
+
+test("toggling keeps the first pause until a new packet enters the feed", (t) => {
+    t.mock.timers.enable({ apis: ["Date"], now: new Date("2026-11-18T12:00:00Z") });
+    const socket = connection();
+    socket.install();
+    t.after(subscribeToLivePacketReceptions());
+    const { setPacketLivePaused } = liveActivityStore.getState();
+    socket.next("first");
+    setPacketLivePaused(true);
+    const [pause] = display().rows;
+    socket.next("missed");
+    setPacketLivePaused(false);
+    socket.next("first");
+    t.mock.timers.tick(1000);
+    setPacketLivePaused(true);
+    assert.deepEqual(display().rows[0], pause);
+    setPacketLivePaused(false);
+    assert.deepEqual(display().rows[1], pause);
+    socket.next("second");
+    t.mock.timers.tick(1000);
+    setPacketLivePaused(true);
+    const rows = display().rows;
+    assert.deepEqual(
+        rows.map(({ status, id }) => status ?? id),
+        ["paused", "second", "resumed", "paused", "first", "live"],
+    );
+    assert.equal(rows[0].occurredAt, "2026-11-18T12:00:02.000Z");
+    assert.deepEqual(rows[3], pause);
+});
+
+test("resuming offline waits for delivery, not a socket acknowledgment", (t) => {
+    const socket = connection();
+    socket.install();
+    t.after(subscribeToLivePacketReceptions());
+    const { setPacketLivePaused } = liveActivityStore.getState();
+    setPacketLivePaused(true);
+    liveActivityStore.setState({ socketClient: undefined, transportStatus: "disconnected" });
+    setPacketLivePaused(false);
+    assert.equal(display().rows[0].status, "paused");
+    const replacement = connection();
+    replacement.install();
+    assert.equal(display().rows[0].status, "paused");
+    replacement.next("first");
+    assert.deepEqual(
+        display().rows.map(({ status, id }) => status ?? id),
+        ["first", "resumed", "paused"],
+    );
+});
+
+test("a socket replaced during a pause must deliver before resume is shown", (t) => {
+    const socket = connection();
+    socket.install();
+    t.after(subscribeToLivePacketReceptions());
+    const { setPacketLivePaused } = liveActivityStore.getState();
+    setPacketLivePaused(true);
+    const replacement = connection();
+    replacement.install();
+    setPacketLivePaused(false);
+    socket.next("stale");
+    assert.equal(display().rows[0].status, "paused");
+    assert.equal(replacement.operations.length, 1);
+    replacement.next("first");
+    assert.equal(display().rows[1].status, "resumed");
+});
+
+test("manual resume retries a terminated reception operation on a healthy socket", (t) => {
+    const socket = connection();
+    socket.install();
+    t.after(subscribeToLivePacketReceptions());
+    const { setPacketLivePaused } = liveActivityStore.getState();
+    socket.next("before");
+    setPacketLivePaused(true);
+    socket.operations[0].sink.complete();
+    setPacketLivePaused(false);
+    assert.equal(socket.operations.length, 2);
+    assert.equal(display().rows[0].status, "paused");
+    socket.next("after");
+    assert.deepEqual(
+        display().rows.map(({ status, id }) => status ?? id),
+        ["after", "resumed", "paused", "before", "live"],
+    );
+});
+
+test("prepending a live packet reuses retained rows but not a replacement with the same ID", () => {
+    const first = reception(1);
+    const rows = (...items) => packetDisplayRows([], items, new Map(), false, () => true).rows;
+    const [original] = rows(first);
+    assert.equal(rows(reception(2), first)[1], original);
+    const [updated] = rows({ ...first, region: { code: "KUN" } });
+    assert.equal(updated.region, "KUN");
+    assert.equal(original.region, "VNO");
 });
 
 test("keeps 500 newest unique raw receptions and discards evicted marker anchors", (t) => {
@@ -102,7 +230,7 @@ test("keeps 500 newest unique raw receptions and discards evicted marker anchors
     assert.equal(liveReceptions.getState().receptions, receptions);
 });
 
-test("only valid current-operation events confirm delivery and interrupt/resume is one anchored marker", (t) => {
+test("only valid current-operation events confirm delivery and resume at the interruption boundary", (t) => {
     const socket = connection();
     const cleanup = subscribeToLivePacketReceptions();
     t.after(cleanup);
@@ -132,7 +260,7 @@ test("only valid current-operation events confirm delivery and interrupt/resume 
     socket.next("second");
     assert.deepEqual(
         display().rows.map(({ status, id }) => status ?? id),
-        ["second", "paused", "first", "live"],
+        ["second", "resumed", "paused", "first", "live"],
     );
 
     socket.operations[1].sink.complete();
@@ -189,6 +317,43 @@ test("disconnect after duplicate-confirmed resume replaces the pause at the same
     );
 });
 
+test("an unavailable group alias does not drop route evidence or stop the feed", (t) => {
+    const socket = connection();
+    socket.install();
+    t.after(subscribeToLivePacketReceptions());
+    const event = { ...reception("heard"), pathAssessment: { status: "EMPTY", hops: [] } };
+    event.packet.sharedPayload = null;
+    socket.operations[0].sink.next({
+        data: { meshPacketReceptionProcessed: event },
+        errors: [
+            { path: ["meshPacketReceptionProcessed", "packet", "sharedPayload", "displayAlias"] },
+        ],
+    });
+    assert.deepEqual(packetFeed.getState().receptions, [event]);
+    socket.next("next");
+    assert.equal(packetFeed.getState().receptions[0].id, "next");
+});
+
+test("an assessment failure drops only the route, not the live reception or subscription", (t) => {
+    const socket = connection();
+    socket.install();
+    t.after(subscribeToLivePacketReceptions());
+    const event = reception("heard");
+    socket.operations[0].sink.next({
+        data: { meshPacketReceptionProcessed: event },
+        errors: [{ path: ["meshPacketReceptionProcessed", "pathAssessment", "hops"] }],
+    });
+    assert.deepEqual(packetFeed.getState().receptions, [{ ...event, pathAssessment: null }]);
+    socket.next("next");
+    assert.equal(packetFeed.getState().receptions[0].id, "next");
+    socket.operations[0].sink.next({
+        data: { meshPacketReceptionProcessed: reception("invalid") },
+        errors: [{ path: ["meshPacketReceptionProcessed", "packet"] }],
+    });
+    assert.equal(socket.operations[0].disposed, true);
+    assert.equal(packetFeed.getState().receptions[0].id, "next");
+});
+
 test("a failed operation before delivery never claims a start or retries on socket acknowledgment", (t) => {
     const socket = connection();
     t.after(subscribeToLivePacketReceptions());
@@ -222,10 +387,12 @@ test("filtering out marker anchors preserves one interruption between visible li
     const rows = display([], visible).rows;
     assert.deepEqual(
         rows.map(({ status, id }) => status ?? id),
-        ["newer-visible", "paused", "older-visible", "live"],
+        ["newer-visible", "resumed", "paused", "older-visible", "live"],
     );
-    assert.equal(rows[1], packetTimeline.getState().get("newer-hidden-anchor"));
-    assert.ok(rows[1].resumedAt);
+    assert.equal(
+        rows[1].occurredAt,
+        packetTimeline.getState().get("newer-hidden-anchor").resumedAt,
+    );
     assert.deepEqual(
         display([], ({ id }) => id === "newer-visible").rows.map(({ status, id }) => status ?? id),
         ["newer-visible", "live"],

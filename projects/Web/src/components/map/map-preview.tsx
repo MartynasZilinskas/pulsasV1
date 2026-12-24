@@ -1,6 +1,7 @@
 import { Button } from "@ui-sdk/react/button";
 import { Radio, RadioGroup } from "@ui-sdk/react/radio";
-import { MapWorkspaceControls } from "./map-workspace-controls";
+import { Switch, SwitchThumb } from "@ui-sdk/react/switch";
+import { MapWorkspaceControls, type NeighborControl } from "./map-workspace-controls";
 import { MapOverlap } from "./map-overlap-view";
 import { overlapFan, screenOverlaps, type ScreenOverlap } from "./map-overlap";
 import {
@@ -31,10 +32,17 @@ import {
     restrictMapRequest,
     type MapPreviewTheme,
 } from "./map-preview-basemap-style";
-import { playPreviewFlow, type FlowPlayback, type PreviewFlowInput } from "./map-preview-flow";
+import { mountLiveFlow } from "./map-live-flow";
+import {
+    playPreviewFlow,
+    type FlowPlayback,
+    type LiveFlowSource,
+    type PreviewFlowInput,
+} from "./map-preview-flow";
 import {
     ambiguousLayer,
     applyMapPreviewTheme,
+    branchProperties,
     chosenSource,
     clusterLayer,
     empty,
@@ -50,6 +58,7 @@ import {
     labelZoom,
     loadPreviewImages,
     markerLayer,
+    neighborSource,
     offlineStyle,
     pathLayer,
     previewId,
@@ -66,6 +75,7 @@ import {
     type PreviewRoleColors,
 } from "./map-preview-style";
 import { NodeRoleIcon, nodeRoles, type NodeRole } from "../nodes/node-role";
+import { PanelIconButton } from "../ui/panel";
 import "./maplibre-worker";
 import "maplibre-gl/dist/maplibre-gl.css";
 import "./map-preview.css";
@@ -80,13 +90,24 @@ type Marker = {
     prefix?: string;
     presentation?: "node" | "gap";
     confidence?: "strong" | "weak";
+    branch?: number;
     ambiguous?: boolean;
 };
-type Path = { id: string; coordinates: readonly Coordinates[]; confidence?: "strong" | "weak" };
+type Path = {
+    id: string;
+    coordinates: readonly Coordinates[];
+    confidence?: "strong" | "weak";
+    branch?: number;
+};
 
 export type MapPreviewScene = {
     markers: readonly Marker[];
     paths: readonly Path[];
+    neighbors?: readonly {
+        id: string;
+        coordinates: readonly [Coordinates, Coordinates];
+        bidirectional: boolean;
+    }[];
     zoom?: number;
     clustered?: boolean;
 };
@@ -102,20 +123,28 @@ type MapPreviewProps = {
     };
     scene: MapPreviewScene;
     intendedArea?: GeoJSON.Feature<GeoJSON.Polygon | GeoJSON.MultiPolygon, { name: string }>;
+    intendedScope?: string;
     prepareAreaFit?: () => number;
     selectedId: string | null;
     focusRequest: number;
-    routeFitRequest?: { getLeftInset: () => number; includeMarkers?: boolean };
+    routeFitRequest?: {
+        getLeftInset: () => number;
+        includeMarkers?: boolean;
+        points?: readonly Coordinates[];
+    };
     regional?: boolean;
     onPick: (ids: readonly string[]) => void;
     clusterPickRevision?: RefObject<number>;
     onClearSelection?: () => void;
     onClusterToggle?: (clustered: boolean) => void;
+    neighborControl?: NeighborControl;
     onViewportNodesChange?: (ids: readonly string[] | null) => void;
     flow?: PreviewFlowInput;
+    liveFlow?: LiveFlowSource;
     playback?: FlowPlayback | null;
     onFlowFinish?: () => void;
     renderControls?: (ready: boolean) => ReactNode;
+    geographyControls?: ReactNode;
     presentation?: "specimen" | "workspace";
     settingsOpen?: boolean;
     onSettingsOpenChange?: (open: boolean) => void;
@@ -140,6 +169,7 @@ function markerProperties(marker: Marker, roleColors: PreviewRoleColors) {
         presentation: presentation ?? "node",
         ...(role && { roleImage: roleImageId(role), ...roleColors.get(role) }),
         ...(confidence && { confidence, hopLabel: label }),
+        ...(marker.branch !== undefined && branchProperties(marker.branch)),
         ...(presentation === "gap" && { prefix, hopLabel: label }),
         ambiguous: ambiguous ?? false,
     };
@@ -186,6 +216,7 @@ function updateMarkers(
             marker.name !== old.name ||
             marker.role !== old.role ||
             marker.confidence !== old.confidence ||
+            marker.branch !== old.branch ||
             marker.ambiguous !== old.ambiguous ||
             marker.presentation !== old.presentation ||
             marker.prefix !== old.prefix;
@@ -210,10 +241,59 @@ function updateMarkers(
         return source.updateData({ remove, add, update });
 }
 
+function syncMapSize(map: MapLibre) {
+    const container = map.getContainer();
+    const canvas = map.getCanvas();
+    if (
+        canvas.clientHeight !== container.clientHeight ||
+        canvas.clientWidth !== container.clientWidth
+    )
+        map.resize().redraw();
+}
+
+function followPacketDock(map: MapLibre, split: HTMLElement) {
+    const container = map.getContainer();
+    const update = () => {
+        if (split.hasAttribute("data-dragging")) {
+            // Stop overscanning at the Mercator limits, where a taller canvas would move the camera.
+            const { lng } = map.getCenter();
+            const centerY = map.getCanvas().clientHeight / 2;
+            const latitudeLimit = 85.051129;
+            const north = centerY - map.project([lng, latitudeLimit]).y;
+            const south = map.project([lng, -latitudeLimit]).y - centerY;
+            const height = Math.floor(Math.min(split.clientHeight, 2 * north, 2 * south));
+            container.style.setProperty("--map-drag-height", `${height}px`);
+        } else {
+            container.style.removeProperty("--map-drag-height");
+        }
+        // MapLibre throttles its own observer, which can otherwise leave a stale crop on release.
+        syncMapSize(map);
+    };
+    const drag = new MutationObserver(update);
+    drag.observe(split, { attributes: true, attributeFilter: ["data-dragging"] });
+    const size = new ResizeObserver(() => syncMapSize(map));
+    size.observe(container);
+    if (split.hasAttribute("data-dragging")) update();
+    return () => {
+        drag.disconnect();
+        size.disconnect();
+        container.style.removeProperty("--map-drag-height");
+    };
+}
+
 function fitBounds(map: MapLibre, bounds: LngLatBounds, leftInset = 0, duration = 0) {
-    const { clientWidth, clientHeight } = map.getContainer();
-    const margin = Math.min(64, Math.floor(Math.min(clientWidth - leftInset, clientHeight) * 0.22));
-    const padding = { left: leftInset + margin, right: margin, top: margin, bottom: margin };
+    syncMapSize(map);
+    const container = map.getContainer();
+    const width = container.clientWidth;
+    const height = container.parentElement!.clientHeight;
+    const crop = (container.clientHeight - height) / 2;
+    const margin = Math.min(64, Math.floor(Math.min(width - leftInset, height) * 0.22));
+    const padding = {
+        left: leftInset + margin,
+        right: margin,
+        top: margin + crop,
+        bottom: margin + crop,
+    };
     map.fitBounds(bounds, { padding, maxZoom: 14.5, duration, linear: duration > 0 });
 }
 
@@ -256,16 +336,17 @@ function visibleClusters(map: MapLibre) {
     return [...clusters.values()].sort((a, b) => b.count - a.count || a.id - b.id);
 }
 
-function viewportNodeIds(map: MapLibre, markers: readonly Marker[]): string[] {
+function projectViewportNodes(map: MapLibre, markers: readonly Marker[]) {
     const { clientWidth: width, clientHeight: height } = map.getCanvas();
-    const ids = new Set<string>();
+    const offsets = new Map<string, number>();
     // Use advertised positions, not rendered features, so clustering and occlusion don't change membership.
     for (const { id, coordinates, presentation } of markers) {
         if (presentation === "gap") continue;
         const { x, y } = map.project([coordinates[0], coordinates[1]]);
-        if (x >= 0 && y >= 0 && x <= width && y <= height) ids.add(id);
+        if (x >= 0 && y >= 0 && x <= width && y <= height)
+            offsets.set(id, Math.abs(y - height / 2));
     }
-    return [...ids];
+    return offsets;
 }
 
 const fixtureReportLayers = [
@@ -293,13 +374,36 @@ function frameDiagnosticsEnabled() {
     return new URLSearchParams(window.location.search).has("mapDiagnostics");
 }
 
+function measureAreaInsets(banner: HTMLDivElement | null) {
+    const view = banner?.closest<HTMLElement>(".map-workspace-view");
+    if (!view) return;
+    const sidebar = view.querySelector(".map-sidebar-pane");
+    const attribution = view.querySelector(".maplibregl-ctrl-attrib");
+    const measure = () => {
+        const width = sidebar?.getBoundingClientRect().width ?? 0;
+        const height = attribution?.getBoundingClientRect().height ?? 0;
+        view.style.setProperty("--map-sidebar-width", `${width}px`);
+        view.style.setProperty("--map-attribution-height", `${height}px`);
+    };
+    const observer = new ResizeObserver(measure);
+    if (sidebar) observer.observe(sidebar);
+    if (attribution) observer.observe(attribution);
+    measure();
+    return () => {
+        observer.disconnect();
+        view.style.removeProperty("--map-sidebar-width");
+        view.style.removeProperty("--map-attribution-height");
+    };
+}
+
 export function MapPreview({
     sceneId,
     label,
     center,
     initialCamera,
     scene,
-    intendedArea,
+    intendedArea: selectedArea,
+    intendedScope,
     prepareAreaFit,
     selectedId,
     focusRequest,
@@ -309,11 +413,14 @@ export function MapPreview({
     clusterPickRevision,
     onClearSelection,
     onClusterToggle,
+    neighborControl,
     onViewportNodesChange,
     flow,
+    liveFlow,
     playback,
     onFlowFinish,
     renderControls,
+    geographyControls,
     presentation = "specimen",
     settingsOpen,
     onSettingsOpenChange,
@@ -342,9 +449,12 @@ export function MapPreview({
     const lastRouteFit = useRef<typeof routeFitRequest>(undefined);
     const zoomTarget = useRef<number | null>(null);
     const descriptionId = useId();
+    const areaLabelId = useId();
     const [attempt, setAttempt] = useState(0);
     const [localSettingsOpen, setLocalSettingsOpen] = useState(false);
     const [localLayersOpen, setLocalLayersOpen] = useState(false);
+    const [showScopeAreas, setShowScopeAreas] = useState(true);
+    const intendedArea = showScopeAreas ? selectedArea : undefined;
     const [loadedPreview, setLoadedPreview] = useState<{
         map: MapLibre;
         roleColors: PreviewRoleColors;
@@ -505,11 +615,13 @@ export function MapPreview({
         const element = container.current;
         const roleArtwork = artwork.current;
         if (!element || !roleArtwork) return;
+        const split = element.closest<HTMLElement>(".map-workspace-split");
         let map: MapLibre;
         try {
             const view = startingView();
             map = new MapLibre({
                 container: element,
+                trackResize: !split,
                 style: offlineStyle(),
                 center: usesInitialCamera ? [...view.center] : [longitude, latitude],
                 zoom: view.zoom,
@@ -530,6 +642,7 @@ export function MapPreview({
             return;
         }
 
+        const stopFollowingDock = split && followPacketDock(map, split);
         let disposed = false;
         let failed = false;
         const showMapError = () => {
@@ -637,6 +750,7 @@ export function MapPreview({
             zoomTarget.current = null;
             canvas.removeEventListener("keydown", pickCenter);
             canvas.removeEventListener("blur", clearPickMiss);
+            stopFollowingDock?.();
             map.remove();
         };
     }, [attempt, longitude, latitude, presentation, usesInitialCamera, awaitingInitialCenter]);
@@ -1087,9 +1201,13 @@ export function MapPreview({
         void paths
             .setData({
                 type: "FeatureCollection",
-                features: scene.paths.map(({ id, coordinates, confidence }) => ({
+                features: scene.paths.map(({ id, coordinates, confidence, branch }) => ({
                     type: "Feature",
-                    properties: { [previewId]: id, confidence: confidence ?? "strong" },
+                    properties: {
+                        [previewId]: id,
+                        confidence: confidence ?? "strong",
+                        ...(branch !== undefined && branchProperties(branch)),
+                    },
                     geometry: {
                         type: "LineString",
                         coordinates: coordinates.map((point) => [...point]),
@@ -1110,6 +1228,27 @@ export function MapPreview({
                 loadedMap.fire(new MapLibreErrorEvent(error));
         });
     }, [loadedMap, intendedArea]);
+
+    useEffect(() => {
+        const neighbors = loadedMap?.getSource<GeoJSONSource>(neighborSource);
+        if (!loadedMap || !neighbors) return;
+        void neighbors
+            .setData({
+                type: "FeatureCollection",
+                features: (scene.neighbors ?? []).map(({ id, coordinates, bidirectional }) => ({
+                    type: "Feature",
+                    properties: { [previewId]: id, bidirectional },
+                    geometry: {
+                        type: "LineString",
+                        coordinates: coordinates.map((point) => [...point]),
+                    },
+                })),
+            })
+            .catch((error: Error) => {
+                if (loadedMap.getSource(neighborSource) === neighbors)
+                    loadedMap.fire(new MapLibreErrorEvent(error));
+            });
+    }, [loadedMap, scene.neighbors]);
 
     useEffect(() => {
         if (!loadedMap || !roleColors) return;
@@ -1145,12 +1284,16 @@ export function MapPreview({
 
     useEffect(() => {
         if (!loadedMap || !routeFitRequest || lastRouteFit.current === routeFitRequest) return;
-        if (!scene.paths.length && !routeFitRequest.includeMarkers) return;
         const bounds = new LngLatBounds();
-        for (const { coordinates } of scene.paths)
-            for (const point of coordinates) bounds.extend([...point]);
-        for (const { coordinates, confidence, presentation } of scene.markers)
-            if (confidence && presentation !== "gap") bounds.extend([...coordinates]);
+        if (routeFitRequest.points) {
+            for (const point of routeFitRequest.points) bounds.extend([...point]);
+        } else {
+            if (!scene.paths.length && !routeFitRequest.includeMarkers) return;
+            for (const { coordinates } of scene.paths)
+                for (const point of coordinates) bounds.extend([...point]);
+            for (const { coordinates, confidence, presentation } of scene.markers)
+                if (confidence && presentation !== "gap") bounds.extend([...coordinates]);
+        }
         lastRouteFit.current = routeFitRequest;
         if (bounds.isEmpty()) return;
         initialCameraDone.current = true;
@@ -1261,32 +1404,46 @@ export function MapPreview({
             return;
         }
 
+        const stage = loadedMap.getContainer().parentElement!;
         let previous: readonly string[] | undefined;
-        const update = () => {
+        let offsets: ReadonlyMap<string, number> | undefined;
+        const report = () => {
             if (loadedMap.isMoving()) return;
-            const ids = viewportNodeIds(loadedMap, scene.markers);
+            offsets ??= projectViewportNodes(loadedMap, scene.markers);
+            const halfHeight = stage.clientHeight / 2;
+            const ids: string[] = [];
+            for (const [id, offset] of offsets) if (offset <= halfHeight) ids.push(id);
             const last = previous;
             if (last?.length === ids.length && ids.every((id, index) => id === last[index])) return;
             previous = ids;
             reportViewportNodes(ids);
         };
-        // MapLibre emits moveend after a resize when idle, or when the ongoing movement settles.
+        const update = () => {
+            offsets = undefined;
+            report();
+        };
+        // A dock drag changes the crop without changing projected positions.
+        const observer = new ResizeObserver(report);
+        observer.observe(stage);
         loadedMap.on("moveend", update);
         update();
         return () => {
+            observer.disconnect();
             loadedMap.off("moveend", update);
         };
     }, [loadedMap, status, scene.markers, trackViewportNodes]);
 
     useEffect(() => {
-        if (!loadedMap || status !== "ready" || !flow || !playback || document.hidden) return;
+        if (!loadedMap || status !== "ready") return;
+        if (liveFlow) return mountLiveFlow(loadedMap, liveFlow, frameDiagnosticsEnabled());
+        if (!flow || !playback || document.hidden) return;
         const source = loadedMap.getSource<GeoJSONSource>(flowSource);
         if (!source) return;
         return playPreviewFlow(source, flow, playback, finishFlow, (error) => {
             console.error("The packet flow could not play.", error);
             finishFlow();
         });
-    }, [loadedMap, status, flow, playback]);
+    }, [loadedMap, status, flow, playback, liveFlow]);
 
     useEffect(() => {
         if (!loadedMap || !flow || !frameDiagnosticsEnabled()) return;
@@ -1465,6 +1622,7 @@ export function MapPreview({
                 <div className="map-preview-toolbar">{controls}</div>
             ) : (
                 <MapWorkspaceControls
+                    geographyControls={geographyControls}
                     open={settingsOpen ?? localSettingsOpen}
                     onOpenChange={(open) => {
                         if (open) (onLayersOpenChange ?? setLocalLayersOpen)(false);
@@ -1481,6 +1639,9 @@ export function MapPreview({
                     onThemeChange={setTheme}
                     clustered={scene.clustered ?? false}
                     onClusterChange={onClusterToggle}
+                    showScopeAreas={showScopeAreas}
+                    onShowScopeAreasChange={setShowScopeAreas}
+                    neighborControl={neighborControl}
                     ready={ready}
                     canZoomIn={zoom < maxZoom}
                     canZoomOut={zoom > minZoom}
@@ -1513,6 +1674,42 @@ export function MapPreview({
                         +
                     </span>
                 )}
+                {ready && selectedArea && (
+                    <div className="map-intended-area" ref={measureAreaInsets} data-tone="violet">
+                        <output id={areaLabelId}>
+                            <strong title={selectedArea.properties.name}>
+                                {selectedArea.properties.name}
+                            </strong>{" "}
+                            {intendedScope && <code title={intendedScope}>{intendedScope}</code>}
+                        </output>
+                        <Switch
+                            aria-label="Scope areas"
+                            aria-describedby={areaLabelId}
+                            checked={showScopeAreas}
+                            onCheckedChange={setShowScopeAreas}
+                        >
+                            <SwitchThumb />
+                        </Switch>
+                        <PanelIconButton
+                            label="Fit area"
+                            onClick={fitArea}
+                            disabled={!showScopeAreas}
+                        >
+                            <svg
+                                className="ks-glyph"
+                                viewBox="0 0 24 24"
+                                fill="none"
+                                stroke="currentColor"
+                                strokeWidth="2"
+                                strokeLinecap="round"
+                                strokeLinejoin="round"
+                            >
+                                <path d="M8 4H4v4m12-4h4v4M4 16v4h4m12-4v4h-4" />
+                                <rect x="8" y="8" width="8" height="8" rx="1" />
+                            </svg>
+                        </PanelIconButton>
+                    </div>
+                )}
                 <div className="map-preview-status" role="status">
                     {status === "loading" && (
                         <p>{usesInitialCamera ? "Loading map…" : "Loading map example…"}</p>
@@ -1538,19 +1735,8 @@ export function MapPreview({
             </div>
             {(presentation === "specimen" ||
                 basemapStatus === "error" ||
-                (ready && (cameraDebug || intendedArea))) && (
+                (ready && cameraDebug)) && (
                 <div className="map-preview-map-meta">
-                    {ready && intendedArea && (
-                        <div className="map-intended-area" data-tone="violet">
-                            <output>
-                                Intended area: <strong>{intendedArea.properties.name}</strong>
-                                {" · Not reception coverage"}
-                            </output>
-                            <Button className="map-preview-button" onClick={fitArea}>
-                                Fit area
-                            </Button>
-                        </div>
-                    )}
                     {ready && cameraDebug && <code>{cameraDebug}</code>}
                     {(presentation === "specimen" || basemapStatus === "error") && (
                         <p role="status">

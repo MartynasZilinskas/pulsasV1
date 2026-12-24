@@ -701,6 +701,8 @@ public partial class PathAssessmentIntegrationTests
         );
         Assert.Contains("UNION ALL", knowledgeCommand);
         Assert.Contains("reception_path_assessments", knowledgeCommand);
+        Assert.Contains("get_byte(", knowledgeCommand);
+        Assert.Contains("\"FirstHopPrefix\", 0)", knowledgeCommand);
         Assert.Matches("""\."ContentId" <> @""", knowledgeCommand);
         Assert.Equal(
             await ReadContentIdAsync(database, sourceId, token),

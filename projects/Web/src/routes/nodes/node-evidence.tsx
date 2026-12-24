@@ -13,7 +13,7 @@ import { ExplainedBadge } from "../../components/ui/explained-badge";
 import { createTimestampFormatter } from "../../components/ui/timestamp-format";
 import { tooltipHoverDelay } from "../../components/ui/tooltip-delay";
 import { nodeRegistryStore, type MeshNodeRecord } from "../../nodes/node-registry";
-import { trafficTimeZone, trafficTimeZoneLabel } from "../packets/packet-traffic-receptions";
+import { trafficTimeZone } from "../packets/packet-traffic-receptions";
 import type { useNodeDetails } from "./node-details";
 import { NodeHint } from "./node-hint";
 import { nodeName, nodePrefix, nodeRole } from "./node-list";
@@ -39,10 +39,12 @@ function NodeTime({
     value,
     now,
     description,
+    showDate = false,
 }: {
     value: string | null;
-    now?: string;
+    now: string;
     description: string;
+    showDate?: boolean;
 }) {
     const [hint, setHint] = useState<"closed" | "waiting" | "open">("closed");
     function cancelHover() {
@@ -66,9 +68,12 @@ function NodeTime({
     }, [hint]);
     if (!value) return <>Unknown</>;
     const instant = Date.parse(value);
+    if (!Number.isFinite(instant)) return <>Unknown</>;
+    const age = receptionAgeLabel(value, now);
     return (
         <ExplainedBadge
             className="node-time"
+            aria-label={showDate ? undefined : `${description}: ${age}`}
             explanation={`${description}: ${timestamp.format(instant)}`}
             tooltip={{
                 // Grouped SDK tooltips otherwise skip the delay on adjacent timestamps.
@@ -89,8 +94,8 @@ function NodeTime({
             data-drawer-no-drag=""
         >
             <time dateTime={value}>
-                {now && <span>{receptionAgeLabel(value, now)}</span>}
-                <span>{date.format(instant)}</span>
+                <span>{age}</span>
+                {showDate && <span>{date.format(instant)}</span>}
             </time>
         </ExplainedBadge>
     );
@@ -191,7 +196,6 @@ export function NodeActivity({
             <section>
                 <div className="node-section-title">
                     <h3>Activity</h3>
-                    <span>{trafficTimeZoneLabel} time</span>
                 </div>
                 {activityError ? (
                     <div className="node-retry">
@@ -288,6 +292,7 @@ export function NodeActivity({
                                     <span>{regionCode}</span>
                                     <NodeTime
                                         value={lastReceivedAt}
+                                        now={now}
                                         description={`Last received in ${regionCode}`}
                                     />
                                 </div>
@@ -504,6 +509,7 @@ export function NodeObserverInfo({
                                 {placeholder || (
                                     <NodeTime
                                         value={observer?.lastStatusAt ?? null}
+                                        showDate
                                         now={now}
                                         description="Last observer status"
                                     />
@@ -518,6 +524,7 @@ export function NodeObserverInfo({
                                 {placeholder || (
                                     <NodeTime
                                         value={stats?.lastPacketAt ?? null}
+                                        showDate
                                         now={now}
                                         description="Last packet received"
                                     />

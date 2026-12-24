@@ -34,8 +34,17 @@ try {
     const message = page.locator("[data-message-id]").filter({ hasText: "real channel test" });
     await message.waitFor();
     await message.getByRole("button").click();
-    await page.getByRole("heading", { name: "Packet evidence" }).waitFor();
-    await page.getByText("3 loaded of 3 receptions.", { exact: false }).waitFor();
+    await page.getByRole("heading", { name: "Packet group overview" }).waitFor();
+    const observations = page.getByRole("region", { name: "Observations" });
+    for (const [path, count] of [
+        [/^1H 11/, 2],
+        [/^2H 11 22/, 1],
+    ]) {
+        await observations.getByRole("button", { name: path }).click();
+        const receptions = observations.locator(".group-reception");
+        await receptions.nth(count - 1).waitFor();
+        assert.equal(await receptions.count(), count);
+    }
     const successfulReads = await page.evaluate(async () => {
         const response = await fetch("/graphql", {
             method: "POST",
@@ -50,7 +59,6 @@ try {
         true,
         "Browser same-origin Origin passes both proxy and Gateway guards",
     );
-    assert.equal(await page.locator(".channel-reception").count(), 3);
     assert.deepEqual(errors, []);
     assert.deepEqual(blocked, []);
     for (const [path, options, status] of [

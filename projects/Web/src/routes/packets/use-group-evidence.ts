@@ -1,6 +1,6 @@
 import { queryOptions, useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useEffectEvent, useMemo } from "react";
-import { useLocation, useMatches } from "@tanstack/react-router";
+import { createContext, use, useEffect, useEffectEvent, useMemo } from "react";
+import { useLocation } from "@tanstack/react-router";
 import { useStore } from "zustand";
 import { nodeRegistryStore } from "../../nodes/node-registry";
 import type { PacketTableRow } from "../../components/packets/packet-table";
@@ -15,7 +15,7 @@ import {
     type GroupReceptionsQueryVariables,
     type PathPageFragment,
 } from "../../generated/graphql";
-import { investigationRoutes, useInvestigationSearch } from "../../receptions/investigation-search";
+import { useInvestigationSearch } from "../../receptions/investigation-search";
 import {
     advertSignatureWarnings,
     messageBody,
@@ -98,12 +98,6 @@ export function useSubmission() {
     return useLocation({ select: (location) => location.state.packetSearchSubmission });
 }
 
-export function usePacketSummaryEnabled() {
-    return useMatches({
-        select: (matches) => matches.at(-1)?.routeId === investigationRoutes.packets,
-    });
-}
-
 export function overviewOptions(variables: GroupOverviewQueryVariables, submission?: string) {
     return queryOptions({
         queryKey: ["packet-groups", variables.id, submission, "overview", variables],
@@ -177,7 +171,10 @@ export function useSelectedReception(id: string | undefined, full: boolean, rece
     return useQuery({
         queryKey: ["packet-groups", id, useSubmission(), "selected-reception", variables],
         enabled: !!id && !!variables.reception,
-        queryFn: async ({ signal }) => (await readReceptions(variables, signal)).items[0] ?? null,
+        queryFn: async ({ signal }) => {
+            const page = await readReceptions(variables, signal);
+            return page.items.find((item) => item.id === variables.reception) ?? null;
+        },
         retry: false,
         staleTime: Infinity,
     });
@@ -250,9 +247,13 @@ export function usePacketSummary(payload: GroupFieldsFragment["payload"], enable
     };
 }
 
-export function useGroupEvidence(row: PacketTableRow) {
+export const MappedPaths = createContext<
+    ReadonlyMap<string, { light: string; dark: string }> | undefined
+>(undefined);
+
+export function useGroupEvidence(row: PacketTableRow, completeGroup = false) {
     const { search, updateSearch } = useInvestigationSearch();
-    const full = search.evidence === "all";
+    const full = completeGroup || search.evidence === "all";
     const { id } = row;
     const variables: GroupPathsQueryVariables = {
         id,
@@ -264,9 +265,8 @@ export function useGroupEvidence(row: PacketTableRow) {
     const client = useQueryClient();
     const submission = useSubmission();
     const group = row.group!;
-    const includeSummary = usePacketSummaryEnabled();
-    const packetSummary = usePacketSummary(group.payload, includeSummary);
-    const overview = overviewOptions({ ...variables, includeSummary }, submission);
+    const packetSummary = usePacketSummary(group.payload, true);
+    const overview = overviewOptions({ ...variables, includeSummary: true }, submission);
     const initial = async () => evidence(await client.fetchQuery(overview));
     const paths = usePages(["paths", variables], async (after, signal) =>
         after
@@ -347,6 +347,7 @@ export function useGroupEvidence(row: PacketTableRow) {
         paths: {
             ...paths,
             items: pathItems,
+            colors: use(MappedPaths),
             refreshing: paths.refreshing || (offPage && exact.isFetching),
             error: paths.error || selected.isError || (offPage && exact.isError),
             retry: () => {

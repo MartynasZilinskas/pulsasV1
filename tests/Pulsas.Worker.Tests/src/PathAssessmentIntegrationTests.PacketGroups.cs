@@ -626,7 +626,6 @@ public partial class PathAssessmentIntegrationTests
             var operationName in new[]
             {
                 "PacketGroupHistory",
-                "PacketGroupsByIds",
                 "PacketGroup",
                 "GroupOverview",
                 "GroupMapPage",
@@ -641,7 +640,6 @@ public partial class PathAssessmentIntegrationTests
             var variables = new
             {
                 id = operationName == "GroupMapAssessments" ? rx : id,
-                ids = new[] { id, id, Guid.NewGuid() },
                 second = ids[1],
                 pair = true,
                 filter = new { },
@@ -661,12 +659,6 @@ public partial class PathAssessmentIntegrationTests
             );
             var json = await response.Content.ReadFromJsonAsync<JsonElement>(token);
             Assert.False(json.TryGetProperty("errors", out _), $"{operationName}: {json}");
-            if (operationName == "PacketGroupsByIds")
-            {
-                Assert.Single(
-                    json.GetProperty("data").GetProperty("meshPacketGroupsByIds").EnumerateArray()
-                );
-            }
             if (operationName == "GroupReceptions")
             {
                 var match = json.GetProperty("data")

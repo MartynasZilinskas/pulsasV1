@@ -4,6 +4,11 @@
     min-inline-size: calc(23rem + var(--type-width) + var(--transport-width) + var(--paths-width));
     font-variant-numeric: tabular-nums;
 }
+/* Isolate badge and icon raster work during live group updates. Only promote
+   mounted items, leaving cells and their selection borders in the table layer. */
+.packet-reception-table[data-groups] .packet-reception-row :is(.ks-badge, .ks-route-badge, svg) {
+    transform: translateZ(0);
+}
 .packet-reception-table[data-stacked] {
     --type-width: 0px;
 }

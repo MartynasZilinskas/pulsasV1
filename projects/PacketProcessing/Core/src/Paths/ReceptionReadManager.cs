@@ -24,11 +24,6 @@ public class ReceptionReadManager(IDbContextFactory<TrackingDbContext> dbFactory
         IReceptionLiveReadManager
 {
     private const int MaximumAssessmentBytes = 4 * 1024 * 1024;
-    private static readonly JsonSerializerOptions AssessmentReadOptions = new()
-    {
-        RespectRequiredConstructorParameters = true,
-        RespectNullableAnnotations = true,
-    };
 
     internal static readonly Expression<Func<MeshPacketReception, ReadReceptionResult>> Reception =
         row =>
@@ -645,10 +640,7 @@ public class ReceptionReadManager(IDbContextFactory<TrackingDbContext> dbFactory
 
         try
         {
-            var assessment = JsonSerializer.Deserialize<PathAssessmentResult>(
-                json,
-                AssessmentReadOptions
-            ) ?? throw new JsonException("The stored assessment has no result.");
+            var assessment = PathAssessmentSnapshot.Read(json);
             return new(
                 new ReadPathAssessmentResult(stored.AssessedAt, stored.PolicyVersion, assessment)
             );

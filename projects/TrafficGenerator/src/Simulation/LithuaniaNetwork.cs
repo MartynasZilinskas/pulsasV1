@@ -164,6 +164,7 @@ internal static class LithuaniaNetwork
 
     public static IEnumerable<ObserverHearing> Run(
         NetworkPacketGenerator network,
+        LithuaniaChat chat,
         int round,
         Instant at,
         Random random,
@@ -189,7 +190,7 @@ internal static class LithuaniaNetwork
         };
         var offset = 0;
         var hearings = ImmutableArray.CreateBuilder<ObserverHearing>();
-        void Send(string from, MeshCorePacket packet)
+        void Send(string from, MeshCorePacket packet, Func<string, bool>? inScope = null)
         {
             hearings.AddRange(
                 network.Transmit(
@@ -198,6 +199,7 @@ internal static class LithuaniaNetwork
                     at + Duration.FromMilliseconds(offset),
                     random,
                     round,
+                    inScope,
                     cancellationToken
                 )
             );
@@ -227,18 +229,19 @@ internal static class LithuaniaNetwork
                 );
             }
         }
-        if (phase % 4 == 0)
+        foreach (var message in chat.ForRound(phase))
         {
             Send(
-                "Vilnius Field",
+                message.City + " Field",
                 ConversationPackets.Chat(
-                    "#test",
-                    "#lt",
-                    "Vilnius",
-                    "Kas girdi visoje Lietuvoje?",
+                    message.Channel,
+                    message.Scope,
+                    message.City,
+                    message.Text,
                     at.ToDateTimeOffset(),
                     width
-                )
+                ),
+                message.InScope
             );
         }
 

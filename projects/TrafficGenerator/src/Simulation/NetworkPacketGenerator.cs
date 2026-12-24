@@ -240,6 +240,16 @@ public class NetworkPacketGenerator : IDisposable
         Random random,
         int round,
         CancellationToken cancellationToken
+    ) => Transmit(nodeId, initial, at, random, round, null, cancellationToken);
+
+    internal ImmutableArray<ObserverHearing> Transmit(
+        string nodeId,
+        MeshCorePacket initial,
+        Instant at,
+        Random random,
+        int round,
+        Func<string, bool>? inScope,
+        CancellationToken cancellationToken
     )
     {
         ObjectDisposedException.ThrowIf(disposed, this);
@@ -367,6 +377,10 @@ public class NetworkPacketGenerator : IDisposable
             var id = transmission++;
             foreach (var link in Links(nodes[transmitterId]))
             {
+                if (inScope is not null && !inScope(link.NodeId))
+                {
+                    continue;
+                }
                 if (link.Receive(random, round) is not { } signal)
                 {
                     continue;

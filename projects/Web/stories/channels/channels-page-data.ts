@@ -64,6 +64,8 @@ function packet(fixture: ChannelPacketFixture) {
         __typename: "MeshPacket",
         id: fixture.id,
         shortHash: fixture.code,
+        scopeName: fixture.scope?.startsWith("#") ? fixture.scope : null,
+        unresolvedScopeCode: fixture.scope?.startsWith("#") ? null : fixture.scope,
         routeType: routeTypes[fixture.route],
         pathPrefixWidth: prefixWidths[fixture.prefixWidth],
         pathHops: fixture.path?.map((prefix) => ({ prefix })) ?? null,
@@ -95,12 +97,17 @@ const observerKeys = new Map([
 ]);
 
 function receptions(fixture: ChannelMessageFixture) {
-    return [...fixture.packets].reverse().flatMap((item) =>
+    return fixture.packets.flatMap((item) =>
         item.observers.map((name, index) => {
             const publicKey = observerKeys.get(name);
             if (!publicKey) throw new Error(`Unknown fixture observer: ${name}`);
             return {
+                __typename: "MeshPacketReception",
                 id: `${item.id}-${index}`,
+                sharedPayloadId: `group-${fixture.id}`,
+                region: { code: name.startsWith("Kaunas") ? "KUN" : "VNO" },
+                broker: { name: "Story broker" },
+                pathAssessment: null,
                 arrivedAt: item.arrivedAt,
                 heardAt: new Date(Date.parse(item.arrivedAt) - 2000).toISOString(),
                 rssi: -82 - index * 5,
@@ -117,6 +124,7 @@ function fixtureResponse(
     id: unknown,
     after: string | null,
     fixtures: readonly ChannelFixture[],
+    variables: { path?: string; reception?: string },
 ) {
     switch (operation) {
         case "Channels":
@@ -132,18 +140,99 @@ function fixtureResponse(
                     : { __typename: "MeshChannelNotFoundError" },
             };
         }
-        case "MessageReceptions": {
-            const fixture = fixtures
-                .flatMap((item) => item.messages)
-                .find((item) => item.id === id);
-            const items = fixture && receptions(fixture);
+        case "MessageGroup": {
+            const owner = fixtures.find((item) =>
+                item.messages.some((message) => message.id === id),
+            );
             return {
-                meshChannelMessageById: items
+                meshChannelMessageById: owner
                     ? {
                           __typename: "MeshChannelMessage",
-                          receptions: { ...connection(items, after), totalCount: items.length },
+                          id,
+                          channel: { id: owner.id },
+                          packetPayload: { id: `group-${id}` },
                       }
                     : { __typename: "MeshChannelMessageNotFoundError" },
+            };
+        }
+        case "PacketReceptionOverview": {
+            const rows = fixtures.flatMap((item) => item.messages.flatMap(receptions));
+            return { meshPacketReceptionById: rows.find((item) => item.id === id) };
+        }
+        case "GroupOverview":
+        case "GroupReceptions": {
+            const fixture = fixtures
+                .flatMap((item) => item.messages)
+                .find((item) => `group-${item.id}` === id);
+            if (!fixture)
+                return { meshPacketGroupById: { __typename: "MeshPacketGroupNotFoundError" } };
+            const rows = receptions(fixture);
+            const codes = [...new Set(rows.map((row) => row.region.code))];
+            const summary = {
+                firstReceptionId: rows[0].id,
+                firstArrivedAt: rows[0].arrivedAt,
+                lastArrivedAt: rows.at(-1)!.arrivedAt,
+                receptionCount: rows.length,
+                pathCount: fixture.packets.length,
+                observerCount: new Set(rows.map((row) => row.observer.id)).size,
+                regionCount: codes.length,
+                firstRegionCodes: codes,
+                routeTypes: [...new Set(rows.map((row) => row.packet.routeType))],
+                possibleRepeatCount: 0,
+                unknownPathReceptionCount: rows.filter((row) => !row.packet.pathHops).length,
+            };
+            const regionEdges = codes.map((code) => {
+                const matches = rows.filter((row) => row.region.code === code);
+                return {
+                    node: { code },
+                    firstArrivedAt: matches[0].arrivedAt,
+                    firstReceptionId: matches[0].id,
+                    receptionCount: matches.length,
+                };
+            });
+            const paths = fixture.packets.map((item) => ({
+                key: item.id,
+                receptionCount: item.observers.length,
+                possibleRepeatCount: 0,
+                path: item.path && {
+                    prefixes: item.path,
+                    prefixWidth: prefixWidths[item.prefixWidth],
+                    kind: item.route.toLowerCase().includes("direct")
+                        ? "DIRECT_REMAINING_ROUTE"
+                        : "FLOOD_HISTORY",
+                },
+            }));
+            const edges = rows
+                .filter(
+                    (row) =>
+                        (!variables.path || row.packet.id === variables.path) &&
+                        (!variables.reception || row.id === variables.reception),
+                )
+                .map((node) => ({
+                    node,
+                    pathKey: node.packet.id,
+                    matchesSelection: true,
+                    matchesWire: false,
+                    possibleRepeat: false,
+                }));
+            const pageInfo = { hasNextPage: false, endCursor: null };
+            return {
+                meshPacketGroupById: {
+                    __typename: "MeshPacketGroup",
+                    id,
+                    displayAlias: `G-${fixture.packets[0].code}`,
+                    payloadType: "GROUP_TEXT",
+                    payloadVersion: 0,
+                    payload: null,
+                    summary,
+                    full: summary,
+                    scopeName: fixture.packets[0].scope,
+                    evidence: {
+                        paths: connection(paths, null),
+                        regions: { edges: regionEdges, pageInfo },
+                        receptions: { edges, pageInfo },
+                    },
+                },
             };
         }
     }
@@ -166,12 +255,14 @@ export function installChannelsPageData(scenario: Scenario = "ready") {
         if (request.method !== "POST") return new Response(null, { status: 405 });
         const { query, variables } = (await request.json()) as {
             query?: unknown;
-            variables?: { id?: unknown; after?: unknown };
+            variables?: { id?: unknown; after?: unknown; path?: string; reception?: string };
         };
         request.signal.throwIfAborted();
         const operation =
             typeof query === "string"
-                ? /^query (Channels|ChannelMessages|MessageReceptions)\(/.exec(query)?.[1]
+                ? /\bquery (Channels|ChannelMessages|MessageGroup|GroupOverview|GroupReceptions|PacketReceptionOverview)\(/.exec(
+                      query,
+                  )?.[1]
                 : undefined;
         const after = variables?.after ?? null;
         if (!operation || (after !== null && (typeof after !== "string" || !/^\d+$/.test(after))))
@@ -180,7 +271,9 @@ export function installChannelsPageData(scenario: Scenario = "ready") {
             failDirectory = false;
             return new Response(null, { status: 503 });
         }
-        return Response.json({ data: fixtureResponse(operation, variables?.id, after, fixtures) });
+        return Response.json({
+            data: fixtureResponse(operation, variables?.id, after, fixtures, variables ?? {}),
+        });
     };
 
     return () => {

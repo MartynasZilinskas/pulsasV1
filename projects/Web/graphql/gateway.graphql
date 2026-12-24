@@ -338,6 +338,8 @@ type MeshChannelNotFoundError {
 }
 
 type MeshNode {
+  "Latest server arrival of a verified advert from this node, if known."
+  lastReceivedAt: Instant @cost(weight: "10")
   observer: MeshObserver @cost(weight: "10")
   id: ID!
   publicKey: String!
@@ -944,6 +946,8 @@ type ReceptionPathHop {
   prefix: String!
   outcome: PathHopOutcome!
   selectedCandidate: ReceptionPathCandidate
+  "Display default for the hop, not a resolution: prefers strong candidates, then higher support, then public key order."
+  preferredCandidate: ReceptionPathCandidate
 }
 
 type Region {

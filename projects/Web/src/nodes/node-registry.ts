@@ -1,3 +1,4 @@
+import { replaceEqualDeep } from "@tanstack/react-query";
 import { createStore } from "zustand/vanilla";
 import type { RegistryNodeFragment } from "../generated/graphql.ts";
 
@@ -24,9 +25,10 @@ export const nodeRegistryStore = createStore<NodeRegistryState>(() => ({
 }));
 
 export function upsertMeshNode(node: MeshNodeRecord) {
-    nodeRegistryStore.setState(({ nodesById }) => ({
-        nodesById: new Map(nodesById).set(node.id, node),
-    }));
+    const { nodesById } = nodeRegistryStore.getState();
+    const previous = nodesById.get(node.id);
+    if (previous && replaceEqualDeep(previous, node) === previous) return;
+    nodeRegistryStore.setState({ nodesById: new Map(nodesById).set(node.id, node) });
 }
 
 export function applyRegistryPage(

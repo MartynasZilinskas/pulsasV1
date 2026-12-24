@@ -1,6 +1,7 @@
 import type { Meta, StoryObj } from "@storybook/react-vite";
 import { createAgent } from "@ui-sdk/react/agent";
 import { Button } from "@ui-sdk/react/button";
+import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "@ui-sdk/react/collapsible";
 import {
     Drawer,
     DrawerBackdrop,
@@ -9,11 +10,20 @@ import {
     DrawerTitle,
     DrawerTrigger,
 } from "@ui-sdk/react/drawer";
-import { Resizable, ResizableHandle, ResizablePanel } from "@ui-sdk/react/resizable";
+import { Resizable, ResizablePanel } from "@ui-sdk/react/resizable";
 import { useId, useRef, useState, useSyncExternalStore } from "react";
+import { flushSync } from "react-dom";
 import { expect, within } from "storybook/test";
 import { LucideGlyph } from "../src/components/ui/lucide-glyph";
-import { Panel, PanelActionBar, PanelHeader } from "../src/components/ui/panel";
+import {
+    Panel,
+    PanelActionBar,
+    PanelActionGroup,
+    PanelBody,
+    PanelHeader,
+    PanelIconButton,
+} from "../src/components/ui/panel";
+import { WorkspaceResizeHandle } from "../src/components/ui/workspace-resize-handle";
 import "./panel.css";
 
 const fieldNotes = [
@@ -42,12 +52,16 @@ function listenForSidebars(notify: () => void) {
     return () => media.removeEventListener("change", notify);
 }
 
-function DesktopSidebarsExample() {
-    const desktop = useSyncExternalStore(
+function useDesktop() {
+    return useSyncExternalStore(
         listenForSidebars,
         () => matchMedia(sideBySide).matches,
         () => true,
     );
+}
+
+function DesktopSidebarsExample() {
+    const desktop = useDesktop();
     const [reversed, setReversed] = useState(false);
     const [locations, setLocations] = useState(true);
     const collectionsTitle = useId();
@@ -55,13 +69,18 @@ function DesktopSidebarsExample() {
     const collections = (
         <Panel aria-labelledby={collectionsTitle}>
             <PanelHeader title={<h2 id={collectionsTitle}>Collections</h2>} />
-            <ul className="panel-story-scroll panel-story-list" aria-label="Notebook collections">
-                {["South bank", "Old track", "High meadow", "Alder bend"].map((name) => (
-                    <li key={name}>
-                        <strong>{name}</strong>
-                    </li>
-                ))}
-            </ul>
+            <PanelBody scrollable={false} inset={false}>
+                <ul
+                    className="panel-story-scroll panel-story-list"
+                    aria-label="Notebook collections"
+                >
+                    {["South bank", "Old track", "High meadow", "Alder bend"].map((name) => (
+                        <li key={name}>
+                            <strong>{name}</strong>
+                        </li>
+                    ))}
+                </ul>
+            </PanelBody>
         </Panel>
     );
     const notes = (
@@ -70,15 +89,13 @@ function DesktopSidebarsExample() {
                 title={<h2 id={notesTitle}>Field notes</h2>}
                 middle={<span className="panel-story-count">{fieldNotes.length}</span>}
                 trailing={
-                    <Button
-                        className="panel-story-button panel-story-icon-button"
-                        aria-label="Show note locations"
-                        title="Show note locations"
+                    <PanelIconButton
+                        label="Show note locations"
                         aria-pressed={locations}
                         onClick={() => setLocations((value) => !value)}
                     >
                         <LucideGlyph name="layers" />
-                    </Button>
+                    </PanelIconButton>
                 }
             />
             <PanelActionBar>
@@ -92,7 +109,7 @@ function DesktopSidebarsExample() {
                     {reversed ? "Oldest first" : "Newest first"}
                 </span>
             </PanelActionBar>
-            <div className="panel-story-scroll" role="group" aria-label="Note list" tabIndex={0}>
+            <PanelBody inset={false} role="group" aria-label="Note list" tabIndex={0}>
                 <ol className="panel-story-list">
                     {(reversed ? [...fieldNotes].reverse() : fieldNotes).map(
                         ([title, location]) => (
@@ -103,7 +120,7 @@ function DesktopSidebarsExample() {
                         ),
                     )}
                 </ol>
-            </div>
+            </PanelBody>
         </Panel>
     );
     const article = (
@@ -140,21 +157,11 @@ function DesktopSidebarsExample() {
                     >
                         {collections}
                     </ResizablePanel>
-                    <ResizableHandle
-                        className="panel-story-divider"
-                        aria-label="Resize collections"
-                    >
-                        <span aria-hidden="true" />
-                    </ResizableHandle>
+                    <WorkspaceResizeHandle aria-label="Resize collections" />
                     <ResizablePanel className="panel-story-pane" minSize={34}>
                         {article}
                     </ResizablePanel>
-                    <ResizableHandle
-                        className="panel-story-divider"
-                        aria-label="Resize field notes"
-                    >
-                        <span aria-hidden="true" />
-                    </ResizableHandle>
+                    <WorkspaceResizeHandle aria-label="Resize field notes" />
                     <ResizablePanel
                         className="panel-story-pane"
                         defaultSize={25}
@@ -220,7 +227,7 @@ function FloatingPanelExample() {
                         </Button>
                     }
                 />
-                <div className="panel-story-scroll panel-story-map-info">
+                <PanelBody className="panel-story-map-info">
                     <p>Follow the river from the old landing to the footbridge.</p>
                     <dl>
                         <div>
@@ -232,13 +239,13 @@ function FloatingPanelExample() {
                             <dd>Gravel</dd>
                         </div>
                     </dl>
-                </div>
+                </PanelBody>
             </Panel>
         </main>
     );
 }
 
-function MobileDrawerExample() {
+function MobileDrawerExample({ inspector = false }) {
     const trigger = useRef<HTMLButtonElement>(null);
     return (
         <Drawer defaultOpen side="right" modal>
@@ -252,37 +259,288 @@ function MobileDrawerExample() {
             <DrawerBackdrop className="panel-story-backdrop" />
             <DrawerContent
                 className="panel-story-drawer"
-                render={<Panel />}
+                render={<Panel className={inspector ? "panel-inspector" : undefined} />}
                 initialFocus="content"
                 finalFocus={() => trigger.current}
             >
-                <PanelHeader
-                    title={<DrawerTitle>Saved notes</DrawerTitle>}
-                    middle={<span className="panel-story-count">{fieldNotes.length}</span>}
-                    trailing={
-                        <DrawerClose className="panel-story-button" data-drawer-no-drag="">
-                            Close
-                        </DrawerClose>
-                    }
-                />
-                <div
-                    className="panel-story-scroll"
-                    role="group"
-                    aria-label="Saved note list"
-                    tabIndex={0}
-                    data-drawer-no-drag=""
-                >
-                    <ul className="panel-story-list">
-                        {fieldNotes.map(([title, location]) => (
-                            <li key={title}>
-                                <strong>{title}</strong>
-                                <span>{location}</span>
-                            </li>
-                        ))}
-                    </ul>
-                </div>
+                {inspector ? (
+                    <NoteInspector nested drawer />
+                ) : (
+                    <>
+                        <PanelHeader
+                            title={<DrawerTitle>Saved notes</DrawerTitle>}
+                            middle={<span className="panel-story-count">{fieldNotes.length}</span>}
+                            trailing={
+                                <DrawerClose className="panel-story-button" data-drawer-no-drag="">
+                                    Close
+                                </DrawerClose>
+                            }
+                        />
+                        <PanelBody
+                            inset={false}
+                            role="group"
+                            aria-label="Saved note list"
+                            tabIndex={0}
+                            data-drawer-no-drag=""
+                        >
+                            <ul className="panel-story-list">
+                                {fieldNotes.map(([title, location]) => (
+                                    <li key={title}>
+                                        <strong>{title}</strong>
+                                        <span>{location}</span>
+                                    </li>
+                                ))}
+                            </ul>
+                        </PanelBody>
+                    </>
+                )}
             </DrawerContent>
         </Drawer>
+    );
+}
+
+function NoteInspector({
+    nested = false,
+    details = false,
+    loading = false,
+    drawer = false,
+}: {
+    nested?: boolean;
+    details?: boolean;
+    loading?: boolean;
+    drawer?: boolean;
+}) {
+    const [index, setIndex] = useState<number | null>(nested ? 1 : 0);
+    const [hidden, setHidden] = useState(false);
+    const [copied, setCopied] = useState(false);
+    const body = useRef<HTMLDivElement>(null);
+    const heading = useRef<HTMLHeadingElement>(null);
+    const note = index === null ? null : fieldNotes[index];
+    const Title = drawer ? DrawerTitle : "h2";
+
+    function select(next: number | null, focusHeading = false) {
+        setIndex(next);
+        setCopied(false);
+        body.current?.scrollTo(0, 0);
+        if (next === null || focusHeading) heading.current?.focus();
+    }
+
+    if (hidden) {
+        return (
+            <Button
+                autoFocus
+                className="panel-story-button"
+                onClick={() => {
+                    flushSync(() => setHidden(false));
+                    heading.current?.focus();
+                }}
+            >
+                Show {note?.[0]}
+            </Button>
+        );
+    }
+
+    return (
+        <>
+            <PanelHeader
+                leading={
+                    nested &&
+                    note && (
+                        <PanelIconButton
+                            label="Back to saved notes"
+                            data-drawer-no-drag=""
+                            onClick={() => select(null)}
+                        >
+                            ←
+                        </PanelIconButton>
+                    )
+                }
+                title={
+                    <Title ref={heading} tabIndex={-1}>
+                        {note ? "Note overview" : "Saved notes"}
+                    </Title>
+                }
+                trailing={
+                    <>
+                        {note && details && (
+                            <PanelIconButton
+                                label="Full details"
+                                showLabel
+                                render={<a href={`#note-${index}`} />}
+                            >
+                                <LucideGlyph name="arrow-up-right" size={16} />
+                            </PanelIconButton>
+                        )}
+                        {note && (
+                            <PanelIconButton
+                                label="Copy link"
+                                tooltip={copied ? "Link copied" : undefined}
+                                data-drawer-no-drag=""
+                                onClick={() => setCopied(true)}
+                            >
+                                {copied ? (
+                                    <LucideGlyph name="check" size={16} />
+                                ) : (
+                                    <svg
+                                        width="16"
+                                        height="16"
+                                        viewBox="0 0 16 16"
+                                        fill="none"
+                                        stroke="currentColor"
+                                        strokeWidth="1.4"
+                                        strokeLinecap="round"
+                                    >
+                                        <path d="M6 10l4-4M7 5l2-2a3 3 0 0 1 4 4l-2 2m-2 2-2 2a3 3 0 0 1-4-4l2-2" />
+                                    </svg>
+                                )}
+                            </PanelIconButton>
+                        )}
+                        <span className="ks-visually-hidden" role="status">
+                            {copied && "Link copied"}
+                        </span>
+                        {!drawer && note && (
+                            <PanelIconButton
+                                label="Hide"
+                                tooltip="Hide and keep selection"
+                                onClick={() => setHidden(true)}
+                            >
+                                −
+                            </PanelIconButton>
+                        )}
+                        {(drawer || note) && (
+                            <PanelIconButton
+                                label="Close"
+                                tooltip={drawer ? "Close drawer" : "Close and clear selection"}
+                                render={drawer ? <DrawerClose data-drawer-no-drag="" /> : undefined}
+                                onClick={drawer ? undefined : () => select(null)}
+                            >
+                                ×
+                            </PanelIconButton>
+                        )}
+                    </>
+                }
+            />
+            {index !== null && (
+                <PanelActionBar data-drawer-no-drag="">
+                    <PanelActionGroup aria-label="Browse notes">
+                        <PanelIconButton
+                            label="Previous note"
+                            disabled={index === 0 || loading}
+                            onClick={() => select(index - 1)}
+                        >
+                            ↑
+                        </PanelIconButton>
+                        <PanelIconButton
+                            label="Next note"
+                            disabled={index === fieldNotes.length - 1 || loading}
+                            aria-busy={loading || undefined}
+                            tooltip={loading ? "Loading next note" : undefined}
+                            onClick={() => select(index + 1)}
+                        >
+                            {loading ? <LucideGlyph name="circle-dashed" /> : "↓"}
+                        </PanelIconButton>
+                    </PanelActionGroup>
+                </PanelActionBar>
+            )}
+            <PanelBody
+                ref={body}
+                role="group"
+                aria-label="Notebook content"
+                tabIndex={0}
+                data-drawer-no-drag=""
+            >
+                {note && (
+                    <div className="panel-story-note">
+                        <span className="panel-story-meta">{note[1]}</span>
+                        <h3>{note[0]}</h3>
+                        {loading && <p role="status">Loading next note…</p>}
+                        {drawer && <p className="panel-story-meta">Copy feedback is simulated.</p>}
+                        <Collapsible>
+                            <CollapsibleTrigger className="panel-story-disclosure">
+                                <span aria-hidden="true">▸</span> Entry reference
+                            </CollapsibleTrigger>
+                            <CollapsiblePanel>
+                                <code>
+                                    field-notebook/alder-river/saved/{note[0].replaceAll(" ", "-")}
+                                </code>
+                            </CollapsiblePanel>
+                        </Collapsible>
+                        <h3>Other notes</h3>
+                    </div>
+                )}
+                <ul className="panel-story-list">
+                    {fieldNotes.map(
+                        ([name], i) =>
+                            i !== index && (
+                                <li key={name}>
+                                    <Button
+                                        className="panel-story-open"
+                                        onClick={() => select(i, true)}
+                                    >
+                                        {name} <span aria-hidden="true">›</span>
+                                    </Button>
+                                </li>
+                            ),
+                    )}
+                </ul>
+            </PanelBody>
+        </>
+    );
+}
+
+function InspectorWorkspace({
+    width = "24rem",
+    ...props
+}: React.ComponentProps<typeof NoteInspector> & { width?: `${number}rem` }) {
+    const desktop = useDesktop();
+    const inspector = (
+        <Panel className="panel-inspector" aria-label="Note inspector">
+            <NoteInspector {...props} />
+        </Panel>
+    );
+    const entries = (
+        <Panel aria-label="Notebook entries">
+            <PanelHeader title={<h2>Notebook entries</h2>} />
+            <PanelBody inset={false} role="group" aria-label="All notes" tabIndex={0}>
+                <ol className="panel-story-list">
+                    {fieldNotes.map(([title, location], i) => (
+                        <li key={title} id={`note-${i}`} tabIndex={-1}>
+                            <strong>{title}</strong>
+                            <span>{location}</span>
+                        </li>
+                    ))}
+                </ol>
+            </PanelBody>
+        </Panel>
+    );
+    return (
+        <main className="panel-story-desktop">
+            <div className="panel-story-intro">
+                <h1>Field notebook</h1>
+                <p>Copy feedback is simulated. No links are written to the clipboard.</p>
+            </div>
+            {desktop ? (
+                <Resizable className="panel-story-split panel-story-inspector">
+                    <ResizablePanel className="panel-story-pane" minSize="16rem">
+                        {entries}
+                    </ResizablePanel>
+                    <WorkspaceResizeHandle aria-label="Resize note inspector" />
+                    <ResizablePanel
+                        className="panel-story-pane"
+                        defaultSize={width}
+                        minSize="15rem"
+                        maxSize="36rem"
+                    >
+                        {inspector}
+                    </ResizablePanel>
+                </Resizable>
+            ) : (
+                <div className="panel-story-stack">
+                    {inspector}
+                    {entries}
+                </div>
+            )}
+        </main>
     );
 }
 
@@ -294,7 +552,7 @@ const meta = {
         docs: {
             description: {
                 component:
-                    "Panel and its header and action bar provide structure and shared chrome. Choose one body scroll owner. Resize, placement, dismissal and focus stay with the host.",
+                    "Inspectors keep Back, the title and item actions in PanelHeader. Use PanelActionBar only to browse related items. PanelBody scrolls by default; pass scrollable={false} for a child scroller and inset={false} for edge-to-edge content. The host owns focus, selection, resizing and routes. Copy feedback is simulated in these stories.",
             },
         },
         viewport: {
@@ -348,4 +606,78 @@ export const FloatingPanel: Story = {
 export const MobileDrawer: Story = {
     globals: { viewport: { value: "phone", isRotated: false } },
     render: () => <MobileDrawerExample />,
+};
+
+export const HeaderOnly: Story = {
+    render: () => (
+        <Panel aria-label="Collections" className="panel-story-floating">
+            <PanelHeader title={<h2>Collections</h2>} />
+            <PanelBody>South bank · Old track · High meadow · Alder bend</PanelBody>
+        </Panel>
+    ),
+};
+
+export const NavigationAndCopy: Story = {
+    globals: { viewport: { value: "desktop", isRotated: false } },
+    render: () => <InspectorWorkspace />,
+    play: async ({ canvasElement, userEvent }) => {
+        const canvas = within(canvasElement);
+        const active = agent.snapshot().filter((entry) => !entry.offPage);
+        for (const entry of active) await expect(entry.label, entry.component).toBeTruthy();
+        await expect(active.map((entry) => entry.label)).toEqual(
+            expect.arrayContaining(["Hide", "Close", "Previous note", "Next note", "Copy link"]),
+        );
+        const previous = canvas.getByRole("button", { name: "Previous note" });
+        await expect(previous).toHaveAttribute("aria-disabled", "true");
+        const next = canvas.getByRole("button", { name: "Next note" });
+        const body = canvas.getByRole("group", { name: "Notebook content" });
+        const top = next.getBoundingClientRect().top;
+        body.scrollTop = body.scrollHeight;
+        await expect(body.scrollTop).toBeGreaterThan(0);
+        await expect(next.getBoundingClientRect().top).toBe(top);
+        const result = await agent.act({ steps: [{ ref: "Next note", action: "press" }] });
+        await expect(result.ok, result.error?.message).toBe(true);
+        await expect(body.scrollTop).toBe(0);
+        await expect(within(body).getByRole("heading", { name: fieldNotes[1][0] })).toBeVisible();
+        await userEvent.click(canvas.getByRole("button", { name: "Copy link" }));
+        await expect(canvas.getByRole("status")).toHaveTextContent("Link copied");
+        await userEvent.click(previous);
+        await expect(canvas.getByRole("status")).toBeEmptyDOMElement();
+        await userEvent.click(canvas.getByRole("button", { name: "Hide" }));
+        await expect(
+            canvas.getByRole("button", { name: `Show ${fieldNotes[0][0]}` }),
+        ).toHaveFocus();
+        await userEvent.keyboard("{Enter}");
+        await expect(canvas.getByRole("heading", { name: "Note overview" })).toHaveFocus();
+    },
+};
+
+export const NarrowNestedNavigation: Story = {
+    globals: { viewport: { value: "desktop", isRotated: false } },
+    render: () => <InspectorWorkspace nested details width="15rem" />,
+    play: async ({ canvasElement, userEvent }) => {
+        const canvas = within(canvasElement);
+        const inspector = canvas.getByRole("region", { name: "Note inspector" });
+        await expect(inspector.scrollWidth).toBe(inspector.clientWidth);
+        const full = canvas.getByRole("link", { name: "Full details" });
+        await expect(full).toHaveAttribute("href", "#note-1");
+        await userEvent.click(canvas.getByRole("button", { name: "Back to saved notes" }));
+        await expect(canvas.getByRole("heading", { name: "Saved notes" })).toHaveFocus();
+        await userEvent.click(canvas.getByRole("button", { name: fieldNotes[1][0] }));
+        await expect(canvas.getByRole("heading", { name: "Note overview" })).toHaveFocus();
+    },
+};
+
+export const WideFullDetailsAndCopy: Story = {
+    globals: { viewport: { value: "desktop", isRotated: false } },
+    render: () => <InspectorWorkspace details width="36rem" />,
+};
+
+export const LoadingNextNote: Story = {
+    render: () => <InspectorWorkspace loading />,
+};
+
+export const InspectorDrawer: Story = {
+    globals: { viewport: { value: "phone", isRotated: false } },
+    render: () => <MobileDrawerExample inspector />,
 };

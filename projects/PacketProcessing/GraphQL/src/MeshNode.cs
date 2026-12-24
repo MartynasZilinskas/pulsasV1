@@ -1,4 +1,5 @@
 using HotChocolate.CostAnalysis.Types;
+using NodaTime;
 using static Pulsas.PacketProcessing.Contracts.Nodes.INodeRegistryReadManager;
 
 namespace Pulsas.PacketProcessing.GraphQL;
@@ -25,6 +26,13 @@ public class MeshNode(RegistryNode row)
         "Whether metadata from a signature-verified advert has been accepted for this node."
     )]
     public bool HasAcceptedAdvert => row.HasAcceptedAdvert;
+
+    [GraphQLDescription("Latest server arrival of a verified advert from this node, if known.")]
+    [Cost(10)]
+    public async Task<Instant?> GetLastReceivedAtAsync(
+        LastReceptionByPublicKeyDataLoader receptions,
+        CancellationToken cancellationToken
+    ) => (await receptions.LoadAsync(PublicKey, cancellationToken))?.ArrivedAt;
 
     [Cost(10)]
     public Task<Observer?> GetObserverAsync(

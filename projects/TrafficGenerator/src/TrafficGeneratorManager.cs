@@ -1,9 +1,12 @@
 using System.Collections.Immutable;
+using System.Text.Json;
+using Funcky.Monads;
 using Microsoft.Extensions.Options;
 using MQTTnet;
 using MQTTnet.Formatter;
 using MQTTnet.Protocol;
 using Pulsas.TrafficGenerator.Simulation;
+using static Pulsas.TrafficGenerator.ITrafficGeneratorManager;
 
 namespace Pulsas.TrafficGenerator;
 
@@ -21,7 +24,8 @@ public class TrafficGeneratorManager(
         Seed: options.Value.Seed
     );
     private CancellationTokenSource? runCancellation;
-    private Task run = Task.CompletedTask;
+    private Task<TrafficStatus>? run;
+    private TrafficGeneratorOptions? lastRun;
     private bool shuttingDown;
 
     public TrafficStatus Status
@@ -45,27 +49,12 @@ public class TrafficGeneratorManager(
                 throw new InvalidOperationException("Traffic generator is shutting down.");
             }
 
-            if (!run.IsCompleted)
+            if (run is { IsCompleted: false })
             {
                 return Status;
             }
 
-            runCancellation?.Dispose();
-            runCancellation = new();
-            var token = runCancellation.Token;
-            var initial = new TrafficStatus(
-                "Running",
-                Guid.NewGuid(),
-                Scenario: options.Value.Scenario,
-                Seed: options.Value.Seed
-            );
-            lock (statusLock)
-            {
-                status = initial;
-            }
-
-            run = Task.Run(() => PublishAsync(token), CancellationToken.None);
-            return Status;
+            return Launch(options.Value, null);
         }
         finally
         {
@@ -73,21 +62,151 @@ public class TrafficGeneratorManager(
         }
     }
 
+    public Task<Either<RunError, TrafficStatus>> RunAsync(
+        RunScenario request,
+        CancellationToken cancellationToken
+    ) =>
+        StartSelectedAsync(
+            options.Value with
+            {
+                Scenario = request.Scenario,
+                Rounds = request.Rounds,
+                IntervalMilliseconds = request.IntervalMilliseconds,
+                Speed = request.Speed,
+                MaxReportsPerSecond = request.MaxReportsPerSecond,
+                Seed = request.Seed,
+                Continuous = request.Continuous,
+                Interactive = true,
+                StartAt = null,
+                Inventory = request.Scenario == "Custom" ? options.Value.Inventory : null,
+            },
+            cancellationToken
+        );
+
+    public Task<Either<RunError, TrafficStatus>> ReplayAsync(CancellationToken cancellationToken) =>
+        StartSelectedAsync(null, cancellationToken);
+
+    private async Task<Either<RunError, TrafficStatus>> StartSelectedAsync(
+        TrafficGeneratorOptions? selected,
+        CancellationToken cancellationToken
+    )
+    {
+        await lifecycle.WaitAsync(cancellationToken);
+        try
+        {
+            if (!options.Value.LocalBroker)
+            {
+                return Either<RunError, TrafficStatus>.Left(RunError.LocalBrokerRequired);
+            }
+            if (shuttingDown)
+            {
+                return Either<RunError, TrafficStatus>.Left(RunError.ShuttingDown);
+            }
+            if (run is { IsCompleted: false })
+            {
+                return Either<RunError, TrafficStatus>.Left(RunError.AlreadyRunning);
+            }
+            if ((selected ?? lastRun) is not { } config)
+            {
+                return Either<RunError, TrafficStatus>.Left(RunError.NothingToReplay);
+            }
+            if (!config.IsValid())
+            {
+                return Either<RunError, TrafficStatus>.Left(RunError.InvalidSettings);
+            }
+            if (
+                config.Scenario == "Kaunas"
+                && (
+                    !KaunasFixture.SupportsRunPacing(config)
+                    || config.Interactive && config.Speed != 1
+                )
+            )
+            {
+                return Either<RunError, TrafficStatus>.Left(RunError.InvalidKaunasPacing);
+            }
+
+            var regions = config.ReceivingRegions;
+            if (
+                regions.Length > 0
+                && (
+                    config.Scenario is "Regional" or "Partition" or "LongLink" or "Lithuania"
+                        ? !RegionalNetwork.Regions.All(regions.Contains)
+                        : !regions.Contains(config.Region)
+                )
+            )
+            {
+                return Either<RunError, TrafficStatus>.Left(RunError.MissingWorkerRegion);
+            }
+
+            NetworkScenario? network;
+            try
+            {
+                network = config.Scenario == "Kaunas" ? null : new NetworkScenario(config);
+            }
+            catch (Exception ex)
+                when (config.Scenario == "Custom"
+                    && ex
+                        is IOException
+                            or UnauthorizedAccessException
+                            or JsonException
+                            or ArgumentException
+                            or FormatException
+                            or InvalidDataException
+                )
+            {
+                return Either<RunError, TrafficStatus>.Left(RunError.InvalidInventory);
+            }
+            return Launch(config, network);
+        }
+        finally
+        {
+            lifecycle.Release();
+        }
+    }
+
+    private TrafficStatus Launch(TrafficGeneratorOptions config, NetworkScenario? prepared)
+    {
+        runCancellation?.Dispose();
+        runCancellation = new();
+        var token = runCancellation.Token;
+        lastRun = config;
+        var initial = new TrafficStatus(
+            "Running",
+            Guid.NewGuid(),
+            Scenario: config.Scenario,
+            Seed: config.Seed,
+            Rounds: config.Rounds,
+            Continuous: config.Continuous,
+            IntervalMilliseconds: config.IntervalMilliseconds,
+            Speed: config.Speed,
+            MaxReportsPerSecond: config.Bounded ? config.MaxReportsPerSecond : 0,
+            Connected: client.IsConnected
+        );
+        lock (statusLock)
+        {
+            status = initial;
+        }
+        run = Task.Run(() => PublishAsync(config, prepared, token), CancellationToken.None);
+        return initial;
+    }
+
     public async Task<TrafficStatus> StopAsync(CancellationToken cancellationToken)
     {
         var pending = await CancelAsync(false, cancellationToken);
         // Once accepted, a disconnected HTTP caller must not abandon cleanup.
-        await pending;
-        return Status;
+        return await pending;
     }
 
-    private async Task<Task> CancelAsync(bool shutdown, CancellationToken cancellationToken)
+    private async Task<Task<TrafficStatus>> CancelAsync(
+        bool shutdown,
+        CancellationToken cancellationToken
+    )
     {
         await lifecycle.WaitAsync(cancellationToken);
         try
         {
             shuttingDown |= shutdown;
-            if (!run.IsCompleted)
+            if (run is { IsCompleted: false })
             {
                 lock (statusLock)
                 {
@@ -99,7 +218,7 @@ public class TrafficGeneratorManager(
 
                 runCancellation!.Cancel();
             }
-            return run;
+            return run ?? Task.FromResult(Status);
         }
         finally
         {
@@ -139,9 +258,12 @@ public class TrafficGeneratorManager(
         }
     }
 
-    private async Task PublishAsync(CancellationToken stopToken)
+    private async Task<TrafficStatus> PublishAsync(
+        TrafficGeneratorOptions config,
+        NetworkScenario? network,
+        CancellationToken stopToken
+    )
     {
-        var config = options.Value;
         var statusPrefix =
             config.SimulatedStatus || (config.Scenario != "Kaunas" && !config.LocalBroker)
                 ? "pulsas/simulation"
@@ -158,7 +280,8 @@ public class TrafficGeneratorManager(
         var terminalState = "Completed";
         string? error = null;
         KaunasFixture? fixture = null;
-        NetworkScenario? network = null;
+        long previousOrigins = 0;
+        long previousRounds = 0;
         try
         {
             if (config.Scenario == "Kaunas" && !KaunasFixture.SupportsRunPacing(config))
@@ -173,7 +296,7 @@ public class TrafficGeneratorManager(
             }
             else
             {
-                network = new NetworkScenario(config);
+                network ??= new NetworkScenario(config);
             }
             observers = network?.Observers
                 ?? fixture!.CreateObservers(config.ObserverCount, cancellationToken);
@@ -182,76 +305,121 @@ public class TrafficGeneratorManager(
                 await ConnectAsync(cancellationToken);
             }
 
-            for (var index = 0; index < observers.Length; index++)
+            var random = config.Interactive ? new Random(config.Seed) : Random.Shared;
+            do
             {
-                var observer = observers[index];
-                await PublishReportAsync(
-                    observer,
-                    "status",
-                    ObserverReports.Status(
-                        observer,
-                        network?.InitiallyReporting(index) == false ? "offline" : "online",
-                        DateTimeOffset.UtcNow
-                    ),
-                    cancellationToken
-                );
-            }
-
-            await foreach (
-                var report in network?.RunAsync(TimeProvider.System, cancellationToken)
-                    ?? fixture!.RunAsync(
-                        config,
-                        TimeProvider.System,
-                        Random.Shared,
-                        cancellationToken
-                    )
-            )
-            {
-                var observer = observers[report.ObserverIndex];
-                if (config.Bounded && report.Status is null)
+                var cycleStart = clock.GetTimestamp();
+                for (var index = 0; index < observers.Length; index++)
                 {
-                    if (lastPublish is long previous)
+                    var observer = observers[index];
+                    await PublishReportAsync(
+                        observer,
+                        "status",
+                        ObserverReports.Status(
+                            observer,
+                            network?.InitiallyReporting(index) == false ? "offline" : "online",
+                            DateTimeOffset.UtcNow
+                        ),
+                        cancellationToken
+                    );
+                }
+
+                await foreach (
+                    var report in network?.RunAsync(TimeProvider.System, cancellationToken)
+                        ?? fixture!.RunAsync(config, TimeProvider.System, random, cancellationToken)
+                )
+                {
+                    var observer = observers[report.ObserverIndex];
+                    if (config.Bounded && report.Status is null)
                     {
-                        var wait =
-                            TimeSpan.FromSeconds(1d / config.MaxReportsPerSecond)
-                            - clock.GetElapsedTime(previous);
-                        if (wait > TimeSpan.Zero)
+                        if (lastPublish is long previous)
                         {
-                            await Task.Delay(
-                                (int)Math.Ceiling(wait.TotalMilliseconds),
-                                cancellationToken
-                            );
+                            var wait =
+                                TimeSpan.FromSeconds(1d / config.MaxReportsPerSecond)
+                                - clock.GetElapsedTime(previous);
+                            if (wait > TimeSpan.Zero)
+                            {
+                                await Task.Delay(
+                                    (int)Math.Ceiling(wait.TotalMilliseconds),
+                                    cancellationToken
+                                );
+                            }
+                        }
+                        lastPublish = clock.GetTimestamp();
+                    }
+                    await PublishReportAsync(
+                        observer,
+                        report.Status is null ? "packets" : "status",
+                        report.Status is string state
+                                ? ObserverReports.Status(observer, state, DateTimeOffset.UtcNow)
+                            : config.Scenario == "Faults" ? FaultTraffic.Report(observer, report)
+                            : ObserverReports.Packet(
+                                observer,
+                                report.Raw,
+                                report.Timestamp ?? DateTimeOffset.UtcNow,
+                                report.Rssi,
+                                report.Snr
+                            ),
+                        cancellationToken
+                    );
+
+                    if (report.CompletedRounds is { } completedRounds)
+                    {
+                        lock (statusLock)
+                        {
+                            status = status with
+                            {
+                                CompletedRounds = Math.Max(
+                                    status.CompletedRounds,
+                                    previousRounds + completedRounds
+                                ),
+                            };
                         }
                     }
-                    lastPublish = clock.GetTimestamp();
                 }
-                await PublishReportAsync(
-                    observer,
-                    report.Status is null ? "packets" : "status",
-                    report.Status is string state
-                            ? ObserverReports.Status(observer, state, DateTimeOffset.UtcNow)
-                        : config.Scenario == "Faults" ? FaultTraffic.Report(observer, report)
-                        : ObserverReports.Packet(
-                            observer,
-                            report.Raw,
-                            report.Timestamp ?? DateTimeOffset.UtcNow,
-                            report.Rssi,
-                            report.Snr
-                        ),
-                    cancellationToken
-                );
-
-                if (report.CompletedRounds is { } completedRounds)
+                cancellationToken.ThrowIfCancellationRequested();
+                previousRounds += config.Rounds;
+                lock (statusLock)
                 {
-                    lock (statusLock)
+                    status = status with
                     {
-                        status = status with
-                        {
-                            CompletedRounds = Math.Max(status.CompletedRounds, completedRounds),
-                        };
-                    }
+                        CompletedRounds = previousRounds,
+                        CompletedCycles = status.CompletedCycles + 1,
+                        OriginEvents =
+                            previousOrigins + (network?.OriginEvents ?? fixture!.OriginEvents),
+                    };
                 }
-            }
+                if (!config.Continuous)
+                {
+                    break;
+                }
+
+                // Do not spin on an unheard cycle or emit identical second-resolution timestamps.
+                limit.CancelAfter(Timeout.InfiniteTimeSpan);
+                var cadence = TimeSpan.FromMilliseconds(
+                    Math.Max(1000, config.IntervalMilliseconds / config.Speed)
+                );
+                var remaining = cadence - clock.GetElapsedTime(cycleStart);
+                if (remaining > TimeSpan.Zero)
+                {
+                    await Task.Delay(remaining, cancellationToken);
+                }
+                cancellationToken.ThrowIfCancellationRequested();
+                limit.CancelAfter(TimeSpan.FromSeconds(config.DurationSeconds));
+                if (network is not null)
+                {
+                    var previous = network;
+                    network = previous.NextCycle();
+                    previousOrigins += previous.OriginEvents;
+                    previous.Dispose();
+                }
+                else
+                {
+                    previousOrigins += fixture!.OriginEvents;
+                    fixture.Dispose();
+                    fixture = new KaunasFixture();
+                }
+            } while (true);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -266,7 +434,7 @@ public class TrafficGeneratorManager(
         finally
         {
             // An origin can lose every outgoing link and produce no reports.
-            var origins = network?.OriginEvents ?? fixture?.OriginEvents ?? 0;
+            var origins = previousOrigins + (network?.OriginEvents ?? fixture?.OriginEvents ?? 0);
             network?.Dispose();
             fixture?.Dispose();
             try
@@ -303,11 +471,10 @@ public class TrafficGeneratorManager(
                     Error = error,
                     Failures = error is null ? 0 : 1,
                     OriginEvents = origins,
-                    CompletedRounds =
-                        terminalState == "Completed" ? config.Rounds : status.CompletedRounds,
                 };
             }
         }
+        return Status;
 
         async Task PublishReportAsync(
             ObserverIdentity observer,
@@ -341,7 +508,8 @@ public class TrafficGeneratorManager(
                         ? status with
                         {
                             PublishedPacketReports = status.PublishedPacketReports + 1,
-                            OriginEvents = network?.OriginEvents ?? fixture!.OriginEvents,
+                            OriginEvents =
+                                previousOrigins + (network?.OriginEvents ?? fixture!.OriginEvents),
                         }
                         : status with
                         {

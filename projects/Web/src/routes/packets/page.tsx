@@ -37,7 +37,7 @@ export default function PacketsPage() {
     const groups = mode === "groups";
     const base = usePacketTraffic(groups);
     const traffic = useAnchoredReceptions(base, search, historyNavigation);
-    const grouped = useGroupHistory(search);
+    const grouped = useGroupHistory({ ...search, evidence: "all" });
     const reopenGroup = useReopenGroup(search.group);
     const list = { ...traffic, ...(groups ? grouped.traffic : {}), mode };
     const rows: TrafficList["rows"] = list.rows;
@@ -72,7 +72,7 @@ export default function PacketsPage() {
         if (row && !row.group) lastKnownFacts.current = row;
         else if (lastKnownFacts.current?.id !== search.reception) lastKnownFacts.current = null;
     }, [row, search.reception]);
-    const { setMode, modeCheck, remembered } = usePacketMode(row, grouped.detail);
+    const { setMode, modeCheck, remembered } = usePacketMode(row, grouped.detail, true);
     const pathBrowse = usePathBrowse(
         search.inspect && row?.group ? remembered.data?.pathKey : undefined,
     );
@@ -145,9 +145,17 @@ export default function PacketsPage() {
                         );
                     },
                 }}
-                renderOverview={(row, onHearing, fallback, onFallbackFocusLost, onInspectNode) =>
+                renderOverview={(
+                    row,
+                    onHearing,
+                    fallback,
+                    onFallbackFocusLost,
+                    onInspectNode,
+                    scrollRef,
+                ) =>
                     row.group && !search.inspect ? (
                         <GroupOverview
+                            completeGroup
                             row={row}
                             now={list.referenceTime}
                             refreshing={grouped.detail.isRefetching}
@@ -164,7 +172,7 @@ export default function PacketsPage() {
                                 void navigate({
                                     to: "/map",
                                     state: true,
-                                    search,
+                                    search: { ...search, evidence: "all" },
                                     resetScroll: false,
                                 })
                             }
@@ -181,6 +189,7 @@ export default function PacketsPage() {
                     ) : (
                         <PacketOverview
                             id={row.group ? search.reception! : row.id}
+                            scrollRef={scrollRef}
                             now={list.referenceTime}
                             onInspectNode={onInspectNode}
                             onViewMap={() =>

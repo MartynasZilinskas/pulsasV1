@@ -79,7 +79,7 @@ async function withMap(options, verify, prepare, data = {}) {
                 message.type === "subscribe" &&
                 message.payload.query.includes("meshPacketReceptionProcessed")
             )
-                return;
+                data.onPackets?.(socket, message.id);
             else if (message.type !== "complete")
                 unexpected.push(message.payload?.query ?? message.type);
         });
@@ -91,7 +91,15 @@ async function withMap(options, verify, prepare, data = {}) {
             return route.fulfill(data.geography ? { json: data.geography } : { status: 404 });
         if (target.origin === origin && target.pathname === "/graphql") {
             const { operationName, variables, query } = route.request().postDataJSON();
-            const grouped = data.readGroup?.(operationName, variables);
+            if (operationName === "NodeActivity")
+                return route.fulfill({
+                    json: { data: { meshNodeActivity: data.activity ?? null } },
+                });
+            if (operationName === "NodeAdvertReceptions")
+                return route.fulfill({
+                    json: { data: { meshNodeAdvertReceptions: registryPage([]) } },
+                });
+            const grouped = await data.readGroup?.(operationName, variables);
             if (grouped) return route.fulfill({ json: grouped });
             if (operationName === "PacketHistory" && data.readHistory)
                 return route.fulfill({
@@ -121,7 +129,9 @@ async function withMap(options, verify, prepare, data = {}) {
                     : variables.after
                       ? registryPage(registryNodes.slice(100))
                       : registryPage(registryNodes.slice(0, 100), "next");
-                return route.fulfill({ json: { data: { meshNodes } } });
+                return route.fulfill({
+                    json: { data: { meshNodes, minimumAdvertPrefixBytes: 2 } },
+                });
             }
         }
         if (target.origin !== origin || /^\/(api|graphql)(\/|$)/.test(target.pathname)) {
@@ -194,6 +204,15 @@ const readCamera = (page) =>
     page.evaluate(() => {
         const map = window.workspaceMap;
         return { center: map.getCenter().toArray(), zoom: map.getZoom() };
+    });
+
+const waitForDockRelease = (page) =>
+    page.waitForFunction(() => {
+        const stage = document.querySelector(".map-preview-stage");
+        return (
+            !document.querySelector(".map-workspace-split[data-dragging]") &&
+            Math.abs(stage.clientHeight - stage.querySelector("canvas").clientHeight) <= 1
+        );
     });
 
 const localCenter = coordinates(23.9036, 54.8985);
@@ -370,7 +389,13 @@ test("Map filter panel restores the finder and selection, and yields to packet a
             const node = panel.getByRole("region", { name: "Node overview" });
             await node.waitFor();
             const selectedUrl = page.url();
+            const resize = page.getByRole("separator", { name: "Resize map sidebar" });
+            await resize.press("Home");
+            const narrow = (await panel.boundingBox()).width;
+            assert.ok(await node.evaluate((el) => el.scrollWidth <= el.clientWidth));
             await show.click();
+            assert.equal((await panel.boundingBox()).width, narrow);
+            assert.ok(await panel.evaluate((el) => el.scrollWidth <= el.clientWidth));
             await panel.getByRole("button", { name: /Edit arrival time/i }).click();
             await page.getByRole("dialog", { name: "Arrival time" }).waitFor();
             await page.keyboard.press("Escape");
@@ -379,6 +404,7 @@ test("Map filter panel restores the finder and selection, and yields to packet a
             await panel.getByRole("button", { name: "Close filters" }).click();
             await node.waitFor();
             assert.equal(page.url(), selectedUrl);
+            assert.equal((await panel.boundingBox()).width, narrow);
 
             const row = page.locator("tr[data-reception-id]").first();
             const details = panel.getByRole("region", { name: "Packet overview" });
@@ -404,7 +430,7 @@ test("Map filter panel restores the finder and selection, and yields to packet a
     );
 });
 
-test("Map keeps filter focus when an observer filter excludes the nested path and reception", async () => {
+test("Map keeps filter focus and full evidence when an observer filter excludes the nested reception", async () => {
     const selected = mapReceptions[2];
     const group = selected.sharedPayloadId;
     const other = mapReceptions[4];
@@ -437,16 +463,16 @@ test("Map keeps filter focus when an observer filter excludes the nested path an
             receptionCount: 1,
             path: { ...original.path, prefixes: [] },
         };
-        paths.edges = receptionConnection(filtered ? [short] : [original, short]).edges;
+        assert.equal(variables.scope, "FULL");
+        paths.edges = receptionConnection([original, short]).edges;
         for (const edge of receptions.edges) {
+            edge.matchesSelection = !filtered || edge.node.id === other.id;
             if (edge.node.id !== other.id) continue;
             edge.pathKey = short.key;
             edge.node = { ...other, packet: { ...other.packet, pathHops: [] } };
         }
         receptions.edges = receptions.edges.filter(
-            (edge) =>
-                (!filtered || edge.node.id === other.id) &&
-                (!variables.path || variables.path === edge.pathKey),
+            (edge) => !variables.path || variables.path === edge.pathKey,
         );
         return { data: { meshPacketGroupById: { ...item, evidence } } };
     }
@@ -459,21 +485,16 @@ test("Map keeps filter focus when an observer filter excludes the nested path an
             await page.getByRole("button", { name: "Observer", exact: true }).press("Enter");
             const option = page.getByRole("checkbox", { name: other.observer.name });
             await option.press("Space");
-            await page.waitForURL(({ searchParams }) =>
-                ["path", "reception", "inspect"].every((key) => !searchParams.has(key)),
-            );
+            await page
+                .getByText("Outside current filters or search", { exact: true })
+                .waitFor({ state: "attached" });
+            assert.equal(new URL(page.url()).searchParams.get("reception"), selected.id);
             assert.equal(new URL(page.url()).searchParams.get("group"), group);
             assert.ok(checkedMembership, "the filtered lookup checked the selected reception");
-            await page.getByRole("button", { name: "Back to group", includeHidden: true }).waitFor({
-                state: "detached",
-            });
             assert.ok(await option.isChecked());
             assert.ok(await option.evaluate((el) => document.activeElement === el));
             await page.getByRole("button", { name: "Close filters" }).press("Enter");
-            await page
-                .getByRole("region", { name: "Packet group" })
-                .getByText("No recorded hops")
-                .waitFor();
+            await page.locator(`[data-overview-reception="${selected.id}"]`).waitFor();
             assert.ok(await filters.evaluate((el) => document.activeElement === el));
         },
         undefined,
@@ -510,11 +531,11 @@ test("Map refreshes a returning group once without refitting after Filters, clus
         desktop,
         async (page) => {
             const row = page.locator(`[data-reception-id="${group}"]`);
-            const panel = page.getByRole("region", { name: "Packet group" });
+            const panel = page.locator("[data-overview-group]");
             const filters = page.getByRole("button", { name: "Show filters" });
             const canvas = page.locator(".maplibregl-canvas");
             const check = async (count) => {
-                await panel.getByText(/3\/3 Rx loaded/).waitFor();
+                await page.getByText(/3\/3 Rx loaded/).waitFor({ state: "attached" });
                 await row
                     .locator(".packet-group-observers", { hasText: String(observers) })
                     .waitFor();
@@ -553,13 +574,15 @@ test("Map refreshes a returning group once without refitting after Filters, clus
             await check(4);
             assert.deepEqual(await readCamera(page), camera);
             await panel.locator(".group-path").click();
-            await panel.getByText("Isolate path").waitFor();
+            await page.getByRole("button", { name: "Map layers", exact: true }).click();
+            const showAll = page.getByRole("button", { name: "Show all paths" });
+            await showAll.waitFor();
             await check(4);
             await filters.click();
             observers = 1;
             await row.press("Enter");
             await check(5);
-            assert.ok(await panel.getByText("Isolate path").isVisible());
+            assert.ok(await showAll.isVisible());
             assert.deepEqual(await readCamera(page), camera);
         },
         exposeWorkspaceMap,
@@ -577,10 +600,601 @@ test("Map refreshes a returning group once without refitting after Filters, clus
     );
 });
 
-test("Map groups preserve segment provenance, bounded coverage, selection and camera across live updates", async () => {
-    const relayNodes = [..."ABCD"].map((name, index) =>
-        node(index + 1, name, coordinates(23 + index * 0.1, 54 + index * 0.1)),
+function packetSender(socket, id) {
+    return (node) =>
+        socket.send(
+            JSON.stringify({
+                type: "next",
+                id,
+                payload: { data: { meshPacketReceptionProcessed: node } },
+            }),
+        );
+}
+
+test("Map keeps receiving packets through a pan, dock resize and zoom", async () => {
+    let send;
+    let sequence = 0;
+    await withMap(
+        { ...desktop, reducedMotion: "no-preference" },
+        async (page) => {
+            await page
+                .getByRole("button", { name: "Live updates" })
+                .getByText("Live", { exact: true })
+                .waitFor();
+            const grip = page.getByRole("separator", { name: "Resize incoming packets" });
+            const start = await grip.boundingBox();
+            const longitude = await page.evaluate(() => window.workspaceMap.getCenter().lng);
+            const drag = async (x, y, dx, dy, whileDragging) => {
+                await page.mouse.move(x, y);
+                await page.mouse.down();
+                for (let step = 1; step <= 12; step++) {
+                    send({ ...mapReceptions[0], id: nodeId(++sequence + 30000) });
+                    await page.mouse.move(x + (dx * step) / 12, y + (dy * step) / 12);
+                    if (step === 6 || step === 12) await whileDragging?.(step);
+                }
+                await page.mouse.up();
+                await page.locator(`[data-reception-id="${nodeId(sequence + 30000)}"]`).waitFor();
+            };
+            await drag(700, 300, 180, 0);
+            await page.waitForFunction(
+                (lng) =>
+                    !window.workspaceMap.isMoving() && window.workspaceMap.getCenter().lng < lng,
+                longitude,
+            );
+            const camera = await readCamera(page);
+            const stage = page.locator(".map-preview-stage");
+            const canvas = page.locator(".maplibregl-canvas");
+            await addMapCredits(page);
+            const credits = page.locator(".maplibregl-ctrl-attrib");
+            await credits.waitFor();
+            const edgeRelay = page.getByRole("option", { name: /Edge relay/ });
+            await edgeRelay.waitFor();
+            let midDragHeight;
+            await drag(
+                start.x + start.width / 2,
+                start.y + start.height / 2,
+                0,
+                -120,
+                async (step) => {
+                    await page
+                        .locator(`[data-reception-id="${nodeId(sequence + 30000)}"]`)
+                        .waitFor();
+                    assert.ok(Math.abs((await grip.boundingBox()).y - start.y + 10 * step) < 2);
+                    const frame = await stage.boundingBox();
+                    const surface = await canvas.boundingBox();
+                    const attribution = await credits.boundingBox();
+                    assert.ok(attribution.y + attribution.height <= frame.y + frame.height + 1);
+                    assert.ok(surface.height >= frame.height - 1);
+                    assert.ok(
+                        Math.abs(surface.y + surface.height / 2 - frame.y - frame.height / 2) < 1,
+                    );
+                    midDragHeight ??= surface.height;
+                    assert.equal(surface.height, midDragHeight, "dragging reuses the map canvas");
+                    if (step === 12) await edgeRelay.waitFor({ state: "detached" });
+                },
+            );
+            assert.ok(Math.abs((await grip.boundingBox()).y - start.y + 120) < 2);
+            await waitForDockRelease(page);
+            await edgeRelay.waitFor({ state: "detached" });
+            assert.deepEqual(await readCamera(page), camera);
+            const zoom = await page.evaluate(() => window.workspaceMap.getZoom());
+            await page.getByRole("button", { name: "Zoom in", exact: true }).click();
+            send({ ...mapReceptions[0], id: nodeId(31000) });
+            await page.waitForFunction((z) => window.workspaceMap.getZoom() > z + 0.9, zoom);
+            await page.locator(`[data-reception-id="${nodeId(31000)}"]`).waitFor();
+        },
+        exposeWorkspaceMap,
+        {
+            center: localCenter,
+            readPage: () =>
+                registryPage([
+                    localRelay,
+                    node(
+                        2,
+                        "Edge relay",
+                        coordinates(localCenter.longitude, localCenter.latitude + 0.064),
+                    ),
+                ]),
+            onPackets(socket, id) {
+                send = packetSender(socket, id);
+            },
+        },
     );
+});
+
+test("Fit all nodes frames the visible map above the packet drawer during and after a drag", async () => {
+    const nodes = [node(1, "North", coordinates(24, 56)), node(2, "South", coordinates(24, 54))];
+    await withMap(
+        desktop,
+        async (page) => {
+            await waitForMarkers(
+                page,
+                nodes.map(({ id }) => id),
+            );
+            const handle = page.getByRole("separator", { name: "Resize incoming packets" });
+            const grip = await handle.boundingBox();
+            const x = grip.x + grip.width / 2;
+            const y = grip.y + grip.height / 2;
+            const assertFramed = async () => {
+                const { top, bottom, height } = await page.evaluate((nodes) => {
+                    const map = window.workspaceMap;
+                    const stage = document
+                        .querySelector(".map-preview-stage")
+                        .getBoundingClientRect();
+                    const offset = map.getCanvas().getBoundingClientRect().top - stage.top;
+                    const [north, south] = nodes.map(
+                        ({ location }) =>
+                            offset + map.project([location.longitude, location.latitude]).y,
+                    );
+                    return { top: north, bottom: stage.height - south, height: stage.height };
+                }, nodes);
+                assert.ok(
+                    top > 15 && bottom > 15,
+                    `marker clearance: ${top}px top, ${bottom}px bottom`,
+                );
+                assert.ok(top + bottom < height / 2, "fit uses the visible height");
+            };
+            await page.mouse.move(x, y);
+            await page.mouse.down();
+            await page.mouse.move(x, y - 280, { steps: 8 });
+            assert.ok(Math.abs((await handle.boundingBox()).y - grip.y + 280) < 2);
+            const result = await page.evaluate(async () => {
+                const { agent } = await import("/tests/app-agent.mjs");
+                return agent.act({ steps: [{ ref: "Fit all nodes", action: "press" }] });
+            });
+            assert.ok(result.ok, result.error?.message);
+            assert.equal(await page.locator(".map-workspace-split[data-dragging]").count(), 1);
+            await assertFramed();
+            const duringDrag = await readCamera(page);
+            await page.mouse.move(x, y - 440, { steps: 4 });
+            await page.mouse.up();
+            await page.getByRole("button", { name: "Fit all nodes", exact: true }).click();
+            await waitForDockRelease(page);
+            assert.ok((await readCamera(page)).zoom < duringDrag.zoom);
+            await assertFramed();
+            const fitted = await readCamera(page);
+            const resized = await handle.boundingBox();
+            await page.mouse.move(x, resized.y + resized.height / 2);
+            await page.mouse.down();
+            await page.mouse.move(x, y, { steps: 6 });
+            assert.ok((await handle.boundingBox()).y > resized.y + 400);
+            await page.keyboard.press("Escape");
+            await waitForDockRelease(page);
+            await page.mouse.up();
+            assert.ok(Math.abs((await handle.boundingBox()).y - resized.y) < 2);
+            assert.deepEqual(await readCamera(page), fitted);
+            await assertFramed();
+        },
+        async (page) => {
+            await enableMapAgent(page);
+            await exposeWorkspaceMap(page);
+        },
+        { center: localCenter, readPage: () => registryPage(nodes) },
+    );
+});
+
+test("enlarging the packet drawer near the north edge of the map does not shift the camera", async () => {
+    await withMap(
+        desktop,
+        async (page) => {
+            await page.evaluate(() => {
+                window.workspaceMap.jumpTo({ center: [24, 74], zoom: 2 });
+            });
+            const before = await readCamera(page);
+            const grip = await page
+                .getByRole("separator", { name: "Resize incoming packets" })
+                .boundingBox();
+            const x = grip.x + grip.width / 2;
+            await page.mouse.move(x, grip.y + grip.height / 2);
+            await page.mouse.down();
+            await page.mouse.move(x, grip.y - 120, { steps: 6 });
+            assert.deepEqual(await readCamera(page), before);
+            await page.mouse.up();
+            await waitForDockRelease(page);
+            assert.deepEqual(await readCamera(page), before);
+        },
+        exposeWorkspaceMap,
+        { center: localCenter, readPage: () => registryPage([localRelay]) },
+    );
+});
+
+test("Live draws only new packet routes, clears on pause and reports socket loss", async () => {
+    let send, socket;
+    const incoming = (n) => {
+        const route = mapReceptions[4];
+        return {
+            ...route,
+            id: nodeId(n),
+            pathAssessment: {
+                ...route.pathAssessment,
+                hops: route.pathAssessment.hops.map((hop, i) => ({
+                    ...hop,
+                    outcome: n === 205 && i === 2 ? "AMBIGUOUS" : "RESOLVED",
+                    selectedCandidate: { nodeId: nodeId([1, 37, 70][i]) },
+                })),
+            },
+        };
+    };
+    await withMap(
+        { ...desktop, reducedMotion: "no-preference" },
+        async (page) => {
+            const toggle = page.getByRole("button", { name: "Live updates" });
+            await toggle.getByText("Live", { exact: true }).waitFor();
+            const overlay = page.locator("canvas[data-live-flow]");
+            await overlay.waitFor();
+            const routes = () => page.evaluate(() => [...new Set(window.flow.map((f) => f.route))]);
+            const waitForHead = (id) =>
+                page.waitForFunction(
+                    (route) => window.flow.find((f) => f.route === route && f.kind === "head"),
+                    `${id}:0`,
+                );
+            const cleared = () => page.waitForFunction(() => window.flow.length === 0);
+            await page.evaluate(() => {
+                window.flow = [];
+                document.addEventListener("map-live-flow-rendered", ({ detail }) => {
+                    window.flow = detail;
+                });
+                const source = window.workspaceMap.getSource("preview-flow");
+                const write = source.setData.bind(source);
+                window.flowWrites = 0;
+                source.setData = (...args) => {
+                    window.flowWrites++;
+                    return write(...args);
+                };
+            });
+            send({ ...mapReceptions[0], id: nodeId(206) });
+            send({ ...mapReceptions[1], id: nodeId(207) });
+            send({ ...incoming(208), region: { code: "VNO" } });
+            send(incoming(201));
+            const head = await waitForHead(nodeId(201));
+            await page.waitForFunction(
+                ({ route, cx }) =>
+                    window.flow.some((f) => f.route === route && f.kind === "head" && f.cx !== cx),
+                head,
+            );
+            send({ ...incoming(204), pathAssessment: null });
+            await toggle.click();
+            await page.getByRole("button", { name: /^Live updates/, pressed: false }).waitFor();
+            await cleared();
+            send(incoming(202));
+            const raw = await page.evaluateHandle(
+                async () => (await import("/src/receptions/live-receptions.ts")).liveReceptions,
+            );
+            await page.waitForFunction(({ raw, id }) => raw.getState().receptions[0]?.id === id, {
+                raw,
+                id: nodeId(202),
+            });
+            await toggle.click();
+            await page.locator('[data-feed-status="resumed"]').waitFor();
+            await page.locator('[data-feed-status="paused"]').waitFor();
+            send(incoming(203));
+            await waitForHead(nodeId(203));
+            assert.deepEqual(await routes(), [`${nodeId(203)}:0`]);
+            assert.equal(await page.locator(`[data-reception-id="${nodeId(202)}"]`).count(), 0);
+            // Fill the renderer while the first packet is still travelling to Helsinki.
+            for (let i = 0; i < 6; i++) send(incoming(210 + i));
+            await page.waitForFunction((id) => {
+                const target = window.workspaceMap.project([24.95, 60.17]);
+                return window.flow.some(
+                    ({ route, kind, cx, cy }) =>
+                        route === `${id}:0` &&
+                        kind === "arrival" &&
+                        Math.hypot(cx - target.x, cy - target.y) < 1,
+                );
+            }, nodeId(203));
+            const travelling = await routes();
+            assert.equal(travelling.length, 6);
+            assert.ok(!travelling.includes(`${nodeId(215)}:0`));
+            send(incoming(216));
+            await page.waitForFunction(({ raw, id }) => raw.getState().receptions[0]?.id === id, {
+                raw,
+                id: nodeId(216),
+            });
+            await page.emulateMedia({ reducedMotion: "reduce" });
+            await cleared();
+            send(incoming(205));
+            await page.waitForFunction(() => window.flow.some((f) => f.kind === "trail"));
+            assert.deepEqual(await routes(), [`${nodeId(205)}:0`]);
+            assert.deepEqual(await page.evaluate(() => window.flow.map((f) => f.kind)), [
+                "trail",
+                "arrival",
+            ]);
+            await page.evaluate(() => {
+                window.workspaceMap.jumpTo({ center: [23, 55], zoom: 7 });
+            });
+            await page.setViewportSize({ width: 1300, height: 900 });
+            await page.waitForFunction(() => {
+                const map = window.workspaceMap;
+                const canvas = map.getCanvas();
+                const overlay = document.querySelector("canvas[data-live-flow]");
+                const target = map.project([23.9, 54.9]);
+                const ring = window.flow.find((f) => f.kind === "arrival");
+                return (
+                    ring &&
+                    overlay.width === canvas.width &&
+                    overlay.height === canvas.height &&
+                    Math.hypot(ring.cx - target.x, ring.cy - target.y) < 1
+                );
+            });
+            const painted = () =>
+                overlay.evaluate((canvas) =>
+                    canvas
+                        .getContext("2d")
+                        .getImageData(0, 0, canvas.width, canvas.height)
+                        .data.some((value) => value !== 0),
+                );
+            assert.equal(await painted(), true);
+            // Zoom in until the start of the route is far outside the viewport.
+            // Bound actual raster work, not the diagnostic route geometry.
+            await overlay.evaluate((canvas) => {
+                const ctx = canvas.getContext("2d");
+                window.trailPoints = [];
+                for (const name of ["moveTo", "lineTo"]) {
+                    const draw = ctx[name].bind(ctx);
+                    ctx[name] = (x, y) => {
+                        window.trailPoints.push([x, y]);
+                        draw(x, y);
+                    };
+                }
+                window.workspaceMap.jumpTo({ center: [23.9, 54.9], zoom: 13 });
+            });
+            await page.waitForFunction(() => window.trailPoints.length >= 2);
+            assert.ok(
+                await overlay.evaluate((canvas) =>
+                    window.trailPoints.every(
+                        ([x, y]) =>
+                            x >= -8 &&
+                            x <= canvas.clientWidth + 8 &&
+                            y >= -8 &&
+                            y <= canvas.clientHeight + 8,
+                    ),
+                ),
+            );
+            assert.equal(await painted(), true);
+            await socket.close({ code: 4000, reason: "Interrupted" });
+            await page.getByRole("button", { name: /Live updates.*Disconnected/i }).waitFor();
+            await cleared();
+            assert.equal(await painted(), false);
+            assert.equal(await page.evaluate(() => window.flowWrites), 0);
+        },
+        exposeWorkspaceMap,
+        {
+            search: { regionCodes: JSON.stringify(["KUN"]) },
+            onPackets(connection, id) {
+                socket = connection;
+                send = packetSender(socket, id);
+            },
+        },
+    );
+});
+
+test("Map publishes standalone packets and group hearings together and keeps admitted rows on pause", async (t) => {
+    let send;
+    const reads = [];
+    const group = mapReceptions[2].sharedPayloadId;
+    await withMap(
+        desktop,
+        async (page) => {
+            const row = page.locator(`tr[data-reception-id="${group}"] time`);
+            await row.waitFor();
+            const live = await page.evaluateHandle(async () => {
+                const { liveReceptions } = await import("/src/receptions/live-receptions.ts");
+                return liveReceptions;
+            });
+            const hearing = async (index, standalone = false) => {
+                const { id, arrivedAt } = mapReceptions[index];
+                send(standalone ? mapReceptions[index] : { ...mapReceptions[2], id, arrivedAt });
+                // Poll outside the paused browser clock so a missing event times out.
+                await t.waitFor(async () =>
+                    assert.equal(
+                        await live.evaluate((store) => store.getState().receptions[0]?.id),
+                        id,
+                    ),
+                );
+            };
+            const toggle = page.getByRole("button", { name: /^Live updates/ });
+            await toggle.getByText("Live", { exact: true }).waitFor();
+            await page.clock.pauseAt(new Date("2026-11-20T14:01:00Z"));
+            // First delivery also opens the immediate live-status boundary.
+            await hearing(2);
+            await page.clock.runFor(200);
+            const initial = await row.getAttribute("datetime");
+            const standalone = (index) =>
+                page.locator(`tr[data-reception-id="${mapReceptions[index].id}"]`);
+            await hearing(5, true);
+            await page.clock.runFor(50);
+            assert.equal(await standalone(5).count(), 0);
+            await page.clock.runFor(100);
+            await standalone(5).waitFor();
+            await hearing(7);
+            await hearing(9);
+            await hearing(6, true);
+            await page.clock.runFor(50);
+            assert.equal(await row.getAttribute("datetime"), initial);
+            assert.equal(await standalone(6).count(), 0);
+            await hearing(8);
+            await page.clock.runFor(100);
+            await standalone(6).waitFor();
+            await page
+                .locator(
+                    `tr[data-reception-id="${group}"] time[datetime="${mapReceptions[9].arrivedAt}"]`,
+                )
+                .waitFor();
+            await hearing(11);
+            await hearing(10, true);
+            await toggle.press("Enter");
+            await page.locator('[data-feed-status="paused"]').waitFor();
+            await hearing(12);
+            await hearing(13, true);
+            await page.clock.runFor(200);
+            assert.equal(await row.getAttribute("datetime"), mapReceptions[11].arrivedAt);
+            assert.equal(await standalone(10).count(), 1);
+            assert.equal(await standalone(13).count(), 0);
+            await toggle.press("Enter");
+            await page.locator('[data-feed-status="resumed"]').waitFor();
+            reads.length = 0;
+            // Known groups update locally, even after the former reconciliation interval.
+            for (const index of [14, 16, 17, 18]) {
+                await hearing(index);
+                await page.clock.runFor(800);
+                assert.deepEqual(reads, []);
+                assert.equal(await row.getAttribute("datetime"), mapReceptions[index].arrivedAt);
+            }
+            await hearing(19);
+            await page.clock.runFor(1150);
+            await hearing(15, true);
+            await page.clock.runFor(100);
+            await page.clock.fastForward(31000);
+            await page.clock.runFor(1500);
+            assert.deepEqual(reads, []);
+            assert.equal(await row.getAttribute("datetime"), mapReceptions[19].arrivedAt);
+            await standalone(15).waitFor();
+            assert.equal(await standalone(13).count(), 0);
+        },
+        (page) => page.clock.install({ time: new Date("2026-11-20T14:00:00Z") }),
+        {
+            search: { packetMode: "groups" },
+            center: localCenter,
+            readPage: () => registryPage([localRelay]),
+            readGroup(operation) {
+                reads.push(operation);
+            },
+            onPackets(socket, id) {
+                send = packetSender(socket, id);
+            },
+        },
+    );
+});
+
+test("Map admits new groups locally and fetches evidence only on selection", async () => {
+    const parent = mapReceptionResponse("PacketGroup", {}).meshPacketGroupById;
+    const added = { ...parent, id: nodeId(820), displayAlias: "G-000820" };
+    let send;
+    const reads = [];
+    await withMap(
+        desktop,
+        async (page) => {
+            await page
+                .getByRole("button", { name: /^Live updates/ })
+                .getByText("Live", { exact: true })
+                .waitFor();
+            reads.length = 0;
+            send(mapReceptions[3]);
+            send({
+                ...mapReceptions[2],
+                sharedPayloadId: added.id,
+                packet: { ...mapReceptions[2].packet, displayAlias: "WIRE", sharedPayload: added },
+            });
+            send({ ...mapReceptions[4], sharedPayloadId: added.id });
+            const row = (id) => page.locator(`tr[data-reception-id="${id}"]`);
+            send(mapReceptions[5]);
+            send(mapReceptions[6]);
+            await row(mapReceptions[6].id).waitFor();
+            await row(added.id).getByText(added.displayAlias, { exact: true }).waitFor();
+            assert.equal(
+                await row(added.id).locator(".packet-group-observers").textContent(),
+                "≥2",
+            );
+            assert.equal(await row(added.id).locator(".packet-group-paths").textContent(), "≥1");
+            assert.deepEqual(reads, []);
+            for (const id of [parent.id, added.id, mapReceptions[5].id, mapReceptions[6].id])
+                assert.equal(await row(id).count(), 1);
+            await row(added.id).press("Enter");
+            await row(added.id)
+                .locator(".packet-group-observers")
+                .filter({ hasText: /^3$/ })
+                .waitFor();
+            await row(added.id).getByText(added.displayAlias).waitFor();
+            assert.equal(reads.filter((name) => name === "GroupOverview").length, 1);
+        },
+        undefined,
+        {
+            search: { packetMode: "groups" },
+            center: localCenter,
+            readPage: () => registryPage([localRelay]),
+            readGroup(operation, variables) {
+                reads.push(operation);
+                if (operation === "GroupOverview") {
+                    const data = mapReceptionResponse(operation, variables);
+                    return {
+                        data: { meshPacketGroupById: { ...data.meshPacketGroupById, ...added } },
+                    };
+                }
+            },
+            onPackets(socket, id) {
+                send = packetSender(socket, id);
+            },
+        },
+    );
+});
+
+test("Map group browsing keeps the action bar, facts and sections in place while evidence loads", async () => {
+    const first = mapReceptionResponse("PacketGroup", {}).meshPacketGroupById;
+    const second = { ...first, id: nodeId(810), displayAlias: "G-000003" };
+    const release = Promise.withResolvers();
+    await withMap(
+        { viewport: { width: 1440, height: 600 } },
+        async (page) => {
+            await page.locator(`[data-reception-id="${first.id}"]`).press("Enter");
+            const inspector = page.locator("[data-overview-group]");
+            await inspector.getByRole("button", { name: /KUN, 3 receptions/ }).waitFor();
+            const geometry = () =>
+                inspector.evaluate((element) => {
+                    const top = (selector) =>
+                        element.querySelector(selector)?.getBoundingClientRect().top;
+                    return {
+                        code: top(".packet-identity-line"),
+                        regions: top(".group-regions"),
+                        paths: top(".group-observations"),
+                        scroll: element.scrollTop,
+                    };
+                });
+            await inspector.evaluate((element) => {
+                element.scrollTop = 24;
+            });
+            const before = await geometry();
+            assert.equal(before.scroll, 24);
+            const next = page.getByRole("button", { name: "Next", exact: true });
+            const arrow = await next.boundingBox();
+            try {
+                await next.click();
+                await page.locator(`[data-overview-group="${second.id}"]`).waitFor();
+                assert.deepEqual(await next.boundingBox(), arrow);
+                assert.deepEqual(await geometry(), before, "pending group");
+            } finally {
+                release.resolve();
+            }
+            await inspector.getByRole("button", { name: /KUN, 3 receptions/ }).waitFor();
+            assert.deepEqual(await geometry(), before, "loaded group");
+            await next.press("ArrowUp");
+            await page.locator(`[data-overview-group="${first.id}"]`).waitFor();
+            assert.deepEqual(await geometry(), before, "previous group");
+            await page.getByRole("button", { name: "Back to node list" }).click();
+            await page.getByRole("heading", { name: "Visible nodes", level: 2 }).waitFor();
+            assert.equal(new URL(page.url()).searchParams.has("group"), false);
+        },
+        undefined,
+        {
+            search: { packetMode: "groups" },
+            async readGroup(operation, variables) {
+                if (operation === "PacketGroupHistory")
+                    return { data: { meshPacketGroups: receptionConnection([first, second]) } };
+                if (operation !== "GroupOverview" || variables.id !== second.id) return;
+                await release.promise;
+                const { evidence } = mapReceptionResponse(operation, variables).meshPacketGroupById;
+                return { data: { meshPacketGroupById: { ...second, evidence } } };
+            },
+        },
+    );
+});
+
+test("Map groups preserve segment provenance, bounded coverage, selection and camera across live updates", async () => {
+    const relayNodes = [
+        node(1, "A", coordinates(23, 54.1)),
+        node(2, "B", coordinates(23.2, 54.2)),
+        node(3, "C", coordinates(23.2, 54)),
+        node(4, "D", coordinates(23.4, 54.1)),
+    ];
     const groupId = mapReceptions[2].sharedPayloadId;
     const histories = ["ABD", "ABD", "ABD", "ABD", "ACD", "ACD", "ACD", "AB", "AB", "", ""].map(
         (key, i) => {
@@ -657,21 +1271,108 @@ test("Map groups preserve segment provenance, bounded coverage, selection and ca
         return { data: { meshPacketGroupById: { ...item, evidence } } };
     };
     await withMap(
-        desktop,
+        { ...desktop, colorScheme: "light" },
         async (page) => {
             await assertThreeRowDock(page);
             const row = page.locator(`[data-reception-id="${groupId}"]`);
             await row.press("Enter");
-            const panel = page.locator("[data-overview-group]");
+            const inspector = page.locator("[data-overview-group]");
+            await inspector.getByText("Observations").waitFor();
+            await inspector.getByRole("link", { name: "View in Packets" }).waitFor();
+            assert.equal(
+                await inspector.locator(".map-group-tools, .map-path-geography").count(),
+                0,
+            );
+            const layers = page.getByRole("button", { name: "Map layers", exact: true });
+            await layers.click();
+            const panel = page.getByRole("region", { name: "Packet geography" });
             await panel.getByText("Couldn’t load map evidence.").waitFor();
-            await panel.getByRole("button", { name: "Retry" }).click();
-            await panel.getByText(/7\/7 Rx loaded/).waitFor();
+            await panel.getByRole("button", { name: "Retry loading map evidence" }).click();
+            assert.equal(
+                await inspector.getByRole("radiogroup", { name: "Group evidence" }).count(),
+                0,
+            );
             await page.waitForFunction(() => window.renderedMap.strongPathIds.length === 4);
-            await panel.getByText("All 11").click();
+            const branchColors = () =>
+                page.evaluate(() => {
+                    const lines = window.workspaceMap.queryRenderedFeatures({
+                        layers: ["preview-path", "preview-path-weak"],
+                    });
+                    return Object.fromEntries(
+                        lines.map(({ properties, layer }) => [
+                            properties.previewId,
+                            layer.paint["line-color"],
+                        ]),
+                    );
+                });
+            const ab = `${nodeId(1)}>${nodeId(2)}`;
+            const ac = `${nodeId(1)}>${nodeId(3)}`;
+            const bd = `${nodeId(2)}>${nodeId(4)}`;
+            const cd = `${nodeId(3)}>${nodeId(4)}`;
+            const observations = inspector.locator(".group-path");
+            const firstDot = observations.first().locator(".group-path-dot");
+            assert.equal(await firstDot.getAttribute("aria-hidden"), "true");
+            assert.equal((await firstDot.boundingBox()).width, 7);
+            const dots = () =>
+                observations
+                    .locator(".group-path-dot")
+                    .evaluateAll((nodes) =>
+                        nodes.map((dot) => getComputedStyle(dot).backgroundColor),
+                    );
+            const rgb = ({ r, g, b }) =>
+                `rgb(${[r, g, b].map((v) => Math.round(v * 255)).join(", ")})`;
+            const blank = "rgba(0, 0, 0, 0)";
+            const colors = await branchColors();
+            assert.ok(colors[ab] && colors[ac]);
+            assert.notDeepEqual(colors[ab], colors[ac], "diverging paths use distinct colors");
+            assert.deepEqual(colors[ab], colors[bd]);
+            assert.deepEqual(colors[ac], colors[cd]);
+            await page.getByRole("button", { name: "Map settings", exact: true }).click();
+            for (const theme of ["Dark", "Light"]) {
+                await page.getByRole("radio", { name: theme, exact: true }).click();
+                await page
+                    .locator(`.map-preview[data-map-theme="${theme.toLowerCase()}"]`)
+                    .waitFor();
+                await page.evaluate(async () => {
+                    const map = window.workspaceMap;
+                    const ready = map.once("idle");
+                    map.triggerRepaint();
+                    await ready;
+                });
+                const themed = await branchColors();
+                assert.ok(themed[ab] && themed[ac]);
+                assert.notDeepEqual(themed[ab], themed[ac], `separate branches in ${theme}`);
+                assert.deepEqual(await dots(), [rgb(themed[ab]), rgb(themed[ac]), blank, blank]);
+                if (theme === "Light") assert.deepEqual(themed, colors);
+            }
+            await layers.click();
             await panel.getByText(/Partial map evidence.*7\/11/).waitFor();
             assert.ok(!calls.some((call) => call.after));
             await panel.getByText("Load more map evidence").click();
             await panel.getByText(/11\/11 Rx loaded/).waitFor();
+            await page.waitForFunction(() =>
+                window.workspaceMap
+                    .queryRenderedFeatures({ layers: ["preview-path"] })
+                    .some(({ properties }) => properties.branch === -1),
+            );
+            const loaded = await branchColors();
+            assert.notDeepEqual(loaded[ab], colors[ab], "a newly shared trunk is neutral");
+            assert.deepEqual(loaded[bd], colors[bd]);
+            assert.deepEqual(loaded[ac], colors[ac]);
+            const allDots = await dots();
+            assert.deepEqual(allDots.slice(0, 2), [rgb(loaded[bd]), rgb(loaded[ac])]);
+            assert.notEqual(allDots[2], blank);
+            assert.equal(allDots[3], blank);
+            await observations.nth(1).click();
+            await page.waitForFunction(() => window.renderedMap.pathIds.length === 2);
+            assert.deepEqual(await branchColors(), { [ac]: colors[ac], [cd]: colors[cd] });
+            assert.deepEqual(await dots(), allDots);
+            await observations.first().click();
+            await page.waitForFunction((id) => window.renderedMap.pathIds.includes(id), ab);
+            assert.deepEqual(await branchColors(), { [ab]: colors[ab], [bd]: colors[bd] });
+            await observations.first().click();
+            await page.waitForFunction(() => window.renderedMap.pathIds.length === 4);
+            assert.deepEqual(await branchColors(), loaded);
             await panel.getByText("Segments", { exact: true }).click();
             const segment = panel.getByRole("button", { name: /A → B.*6 Rx/ });
             await segment.press("Enter");
@@ -679,12 +1380,18 @@ test("Map groups preserve segment provenance, bounded coverage, selection and ca
             assert.equal(await supporters.count(), 6);
             await supporters.first().press("Enter");
             await page.locator(`[data-overview-reception="${histories[0].node.id}"]`).waitFor();
-            await page.getByRole("button", { name: "Back to group" }).press("Enter");
+            const packetsLink = page.getByRole("link", { name: "View in Packets" });
+            const destination = new URL(await packetsLink.getAttribute("href"), origin);
+            assert.equal(destination.pathname, "/packets");
+            assert.equal(destination.searchParams.get("group"), groupId);
+            assert.equal(destination.searchParams.get("reception"), histories[0].node.id);
+            assert.equal(destination.searchParams.get("inspect"), "reception");
+            await page.getByRole("button", { name: "Back to group overview" }).press("Enter");
             await supporters.first().waitFor();
             assert.ok(await supporters.first().evaluate((el) => document.activeElement === el));
             await panel.getByText("Paths", { exact: true }).first().click();
-            await panel.getByText("Isolate path").click();
-            await page.waitForFunction(() => window.renderedMap.strongPathIds.length === 2);
+            await page.waitForFunction(() => window.renderedMap.pathIds.length === 2);
+            assert.deepEqual(await branchColors(), { [ab]: colors[ab], [bd]: colors[bd] });
             await page.evaluate(() => window.workspaceMap.jumpTo({ zoom: 3, center: [5, 60] }));
             await panel.getByRole("button", { name: "Fit", exact: true }).click();
             await page.waitForFunction(
@@ -700,28 +1407,15 @@ test("Map groups preserve segment provenance, bounded coverage, selection and ca
                     (await import("/src/receptions/live-receptions.ts")).retainLiveReception(row),
                 { ...mapReceptions[3], id: nodeId(301) },
             );
-            await page.waitForResponse(
-                (response) =>
-                    response.url() === `${origin}/graphql` &&
-                    response.request().postDataJSON()?.operationName === "GroupMapPage" &&
-                    response.request().postDataJSON().variables.after === "rest",
-            );
+            await page.waitForTimeout(1500);
             await panel.getByText(/11\/11 Rx loaded/).waitFor();
             assert.deepEqual(await readCamera(page), camera);
             assert.equal(new URL(page.url()).searchParams.get("path"), "ABD");
-            assert.ok(
-                !calls
-                    .slice(prior)
-                    .some(
-                        (call) =>
-                            call.operation === "PacketGroupHistory" ||
-                            call.operation === "GroupMapAssessments",
-                    ),
-            );
+            assert.deepEqual(calls.slice(prior), []);
             await page.setViewportSize({ width: 390, height: 844 });
-            await panel.getByText("Isolate path").waitFor();
+            await panel.getByRole("button", { name: "Show all paths" }).waitFor();
             assert.ok(await panel.evaluate((el) => el.scrollWidth <= el.clientWidth + 1));
-            await page.getByRole("button", { name: "Hide nodes" }).click();
+            await inspector.waitFor({ state: "hidden" });
             const beforeReopen = calls.length;
             const reopened = page.waitForResponse(
                 (response) =>
@@ -730,22 +1424,27 @@ test("Map groups preserve segment provenance, bounded coverage, selection and ca
             );
             await page.getByRole("button", { name: "Show nodes" }).click();
             await reopened;
-            await panel.getByText("Isolate path").waitFor();
+            await inspector.waitFor();
+            await panel.waitFor({ state: "hidden" });
             assert.equal(
                 calls.slice(beforeReopen).filter((call) => call.operation === "GroupOverview")
                     .length,
                 1,
             );
-            await panel.getByText("No recorded hops", { exact: true }).click();
+            await inspector.getByRole("button", { name: /^Direct\b/ }).click();
             await page.waitForURL(
                 (url) =>
                     url.searchParams.get("path") === "empty" && !url.searchParams.has("reception"),
             );
-            await panel.getByText("Isolate path").click();
-            await page.waitForFunction(() => window.renderedMap.strongPathIds.length === 0);
+            await layers.click();
+            await page.waitForFunction(() => window.renderedMap.pathIds.length === 0);
             await panel.getByText("Segments", { exact: true }).click();
             await panel.getByText("No mappable segments in the loaded evidence.").waitFor();
             await panel.getByText("Show all paths").click();
+            await page.waitForURL(
+                (url) => !url.searchParams.has("path") && !url.searchParams.has("reception"),
+            );
+            await page.waitForFunction(() => window.renderedMap.pathIds.length === 4);
             await segment.waitFor();
             const beforeInsert = calls.length;
             const extra = { ...histories[0], node: { ...histories[0].node, id: nodeId(302) } };
@@ -755,6 +1454,11 @@ test("Map groups preserve segment provenance, bounded coverage, selection and ca
                     (await import("/src/receptions/live-receptions.ts")).retainLiveReception(row),
                 extra.node,
             );
+            await page.waitForTimeout(1500);
+            assert.deepEqual(calls.slice(beforeInsert), []);
+            await panel.getByText(/11\/11 Rx loaded/).waitFor();
+            await page.getByRole("button", { name: "Show nodes" }).click();
+            await layers.click();
             await panel.getByText(/12\/12 Rx loaded/).waitFor();
             assert.deepEqual(
                 calls
@@ -764,14 +1468,25 @@ test("Map groups preserve segment provenance, bounded coverage, selection and ca
                 [[extra.node.id, false]],
             );
             await panel.getByText("Paths", { exact: true }).first().click();
-            await panel.getByText("Matching 7").click();
+            await page.getByRole("button", { name: "Show nodes" }).click();
+            assert.equal(
+                await inspector
+                    .getByRole("button", { name: /^Direct\b/ })
+                    .getAttribute("aria-expanded"),
+                "false",
+            );
+            assert.ok(calls.filter((call) => call.scope).every((call) => call.scope === "FULL"));
             await page.waitForURL(
                 (url) => !url.searchParams.has("path") && !url.searchParams.has("evidence"),
             );
             await page.waitForFunction(() => window.renderedMap.strongPathIds.length > 0);
         },
         exposeWorkspaceMap,
-        { search: { packetMode: "groups" }, readPage: () => registryPage(relayNodes), readGroup },
+        {
+            search: { packetMode: "groups" },
+            readPage: () => registryPage(relayNodes),
+            readGroup,
+        },
     );
 });
 
@@ -828,6 +1543,8 @@ async function checkLowZoomPacketRoute(reducedMotion) {
             }
             assert.equal(await page.locator(".map-overlap-stack").count(), 0);
             const camera = await readCamera(page);
+            if (reducedMotion === "reduce")
+                await page.getByRole("separator", { name: "Resize map sidebar" }).press("End");
             const trackOverlap = () =>
                 page.evaluate((id) => {
                     const map = window.workspaceMap;
@@ -1046,8 +1763,10 @@ test(
                     await page.evaluate(() => {
                         const map = window.workspaceMap;
                         return {
-                            strokeWidth: map.getPaintProperty("preview-path", "line-width"),
-                            haloWidth: map.getPaintProperty("path-halo", "line-width"),
+                            strokeWidth: map.queryRenderedFeatures({ layers: ["preview-path"] })[0]
+                                .layer.paint["line-width"],
+                            haloWidth: map.queryRenderedFeatures({ layers: ["path-halo"] })[0].layer
+                                .paint["line-width"],
                             cap: map.getLayoutProperty("preview-path", "line-cap"),
                         };
                     }),
@@ -1096,7 +1815,15 @@ test(
                 assert.equal(await writes(), 0, "unrelated registry update rewrote the route");
 
                 upsert(middleHop);
-                await page.waitForFunction(() => window.registryUpdates === 2);
+                // The next changed node confirms the socket has delivered the duplicate.
+                upsert(unrelated);
+                await page.waitForFunction(async ({ id, name }) => {
+                    const { features } = await window.workspaceMap.getSource("markers").getData();
+                    return features.some(
+                        ({ properties }) => properties.previewId === id && properties.name === name,
+                    );
+                }, unrelated);
+                assert.equal(await page.evaluate(() => window.registryUpdates), 2);
                 await page.evaluate(
                     () =>
                         new Promise((resolve) =>
@@ -1154,7 +1881,7 @@ test(
                     "Arrow Down fits the new route",
                 );
                 assert.deepEqual(requests, [first.id, second.id]);
-                await page.getByRole("button", { name: "Clear selection" }).click();
+                await page.getByRole("button", { name: "Back to node list" }).click();
                 await waitForRoute(page, [], []);
             },
             exposeWorkspaceMap,
@@ -1305,7 +2032,10 @@ for (const interaction of ["canvas click", "keyboard cluster pick"]) {
                         await page
                             .getByRole("button", { name: "Map settings", exact: true })
                             .click();
-                        await page.getByRole("radio", { name: "On", exact: true }).click();
+                        await page
+                            .getByRole("radiogroup", { name: "Clustering" })
+                            .getByRole("radio", { name: "On", exact: true })
+                            .click();
                         await page.keyboard.press("Escape");
                         await page.waitForFunction(() =>
                             window.renderedMap?.clusterCounts.includes(2),
@@ -1489,7 +2219,10 @@ test(
                         await panel.getByRole("region", { name: "Packet overview" }).waitFor();
                     }
                     await page.getByRole("button", { name: "Map settings", exact: true }).click();
-                    await page.getByRole("radio", { name: "On", exact: true }).click();
+                    await page
+                        .getByRole("radiogroup", { name: "Clustering" })
+                        .getByRole("radio", { name: "On", exact: true })
+                        .click();
                     await page.keyboard.press("Escape");
                     await page.waitForFunction(() => window.renderedMap?.clusterCounts.includes(2));
                     await holdClusterPick(page);
@@ -1506,7 +2239,7 @@ test(
                         await packet.click();
                     } else if (action === "clear") {
                         await panel
-                            .getByRole("button", { name: "Clear selection", exact: true })
+                            .getByRole("button", { name: "Back to node list", exact: true })
                             .click();
                     } else {
                         await panel
@@ -1515,14 +2248,14 @@ test(
                     }
                     const title = {
                         node: "Separate relay",
-                        packet: "Packet overview",
+                        packet: "Reception details",
                         clear: "Visible nodes",
                         finder: "Find node",
                     }[action];
                     const heading = panel.getByRole("heading", {
                         name: title,
                         exact: true,
-                        level: 2,
+                        level: action === "node" || action === "packet" ? 3 : 2,
                     });
                     await heading.waitFor();
                     const camera = await readCamera(page);
@@ -1619,7 +2352,10 @@ test(
                 await search.fill(unlocated.id);
                 await active.getByRole("option", { name: /Initially unlocated/ }).click();
                 const overview = active.getByRole("region", { name: "Node overview" });
-                await overview.getByText("Unknown", { exact: true }).waitFor();
+                await overview
+                    .locator(".node-identity-line .ks-role-badge")
+                    .filter({ hasText: "Unknown" })
+                    .waitFor();
                 await page.waitForFunction(
                     () => !window.workspaceMap.isMoving() && window.workspaceMap.getZoom() >= 13,
                 );
@@ -1648,9 +2384,12 @@ test(
 
                 publish(unlocated);
                 await waitForMarkers(page, [start.id, distant.id, discovered.id]);
-                await overview.getByText("Unavailable", { exact: true }).waitFor();
+                await overview
+                    .locator('dt:text-is("Location") + dd')
+                    .getByText("Unknown")
+                    .waitFor();
                 assert.equal(new URL(page.url()).searchParams.get("node"), unlocated.id);
-                await active.getByRole("button", { name: /Clear selection/ }).click();
+                await active.getByRole("button", { name: "Back to node list" }).click();
                 await active.getByRole("heading", { name: "Visible nodes", level: 2 }).waitFor();
                 await active.getByRole("option", { name: /Discovered relay/ }).waitFor();
                 assert.equal(await overview.count(), 0);
@@ -1785,7 +2524,10 @@ test(
             async (page) => {
                 await waitForMarkers(page, [a.id, b.id]);
                 await page.getByRole("button", { name: "Map settings", exact: true }).click();
-                await page.getByRole("radio", { name: "On", exact: true }).click();
+                await page
+                    .getByRole("radiogroup", { name: "Clustering" })
+                    .getByRole("radio", { name: "On", exact: true })
+                    .click();
                 await page.keyboard.press("Escape");
                 await page.waitForFunction(() => window.renderedMap?.clusterCounts.includes(2));
                 const [socket, id] = await subscribed.promise;
@@ -1885,9 +2627,16 @@ test("node search selects a node by registry UUID on the actual map", async () =
         );
         await finder.getByRole("region", { name: "Node overview", exact: true }).waitFor();
         await finder
-            .getByRole("heading", { name: "Klaipėda 0001", exact: true, level: 2 })
+            .getByRole("heading", { name: "Klaipėda 0001", exact: true, level: 3 })
             .waitFor();
-        await finder.getByRole("button", { name: "Clear selection", exact: true }).click();
+        const facts = finder.locator(".node-facts dt");
+        assert.ok((await facts.allTextContents()).includes("Location"));
+        assert.equal(await facts.filter({ hasText: /Node ID|Coordinates/ }).count(), 0);
+        assert.equal(
+            await finder.getByRole("button", { name: /Hide details|Close node overview/ }).count(),
+            0,
+        );
+        await finder.getByRole("button", { name: "Back to node list", exact: true }).click();
         await page.waitForFunction(
             (id) => !window.renderedMap?.selectedNameplateIds?.includes(id),
             firstNodeId,
@@ -2056,9 +2805,12 @@ test("active-panel actions are accessible ghost icon buttons on desktop and touc
                     "none",
                     "pointer selection does not outline the title",
                 );
-                await panel.getByRole("button", { name: "Clear selection", exact: true }).click();
+                await panel.getByRole("button", { name: "Back to node list", exact: true }).click();
                 const list = panel.getByRole("listbox", { name: "Nodes in view", exact: true });
-                await list.focus();
+                await list.waitFor();
+                assert.ok(
+                    await list.evaluate((element) => element.contains(document.activeElement)),
+                );
                 await page.keyboard.press("Home");
                 await page.keyboard.press("Enter");
                 await panel.getByRole("region", { name: "Node overview", exact: true }).waitFor();
@@ -2130,24 +2882,88 @@ test("workspace starts with individual nodes rather than clusters", async () => 
     }
 });
 
+test("zooming out with a node selected never paints the other nodes' hit areas", async () => {
+    const neighbor = node(2, "Nearby relay", coordinates(24.0336, localCenter.latitude));
+    await withMap(
+        { ...desktop, colorScheme: "dark", reducedMotion: "no-preference" },
+        async (page) => {
+            await waitForMarkers(page, [firstNodeId, neighbor.id]);
+            const point = await page.evaluate(async ({ longitude, latitude }) => {
+                const map = window.workspaceMap;
+                const idle = map.once("idle");
+                map.jumpTo({ center: [longitude, latitude], zoom: 10 });
+                await idle;
+                const box = map.getCanvas().getBoundingClientRect();
+                return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+            }, localCenter);
+            await page.mouse.click(point.x, point.y);
+            await page.waitForFunction(
+                (id) =>
+                    !window.workspaceMap.isMoving() &&
+                    window.renderedMap.selectedNameplateIds.includes(id),
+                firstNodeId,
+            );
+            const frames = await page.evaluate(async ({ longitude, latitude }) => {
+                const map = window.workspaceMap;
+                const gl = map.getCanvas().getContext("webgl2");
+                const pixels = new Uint8Array(16 * 4);
+                const frames = [];
+                // Sample during rendering: the oversized circle disappears before idle.
+                const sample = () => {
+                    const { x, y } = map.project([longitude, latitude]);
+                    gl.readPixels(
+                        Math.round(x),
+                        gl.drawingBufferHeight - Math.round(y),
+                        16,
+                        1,
+                        gl.RGBA,
+                        gl.UNSIGNED_BYTE,
+                        pixels,
+                    );
+                    frames.push({ zoom: map.getZoom(), center: pixels[3], outside: pixels[63] });
+                };
+                map.on("render", sample);
+                for (const zoom of [9.5, 9.01, 8.99, 8.5, 9.01, 8.99]) {
+                    const idle = map.once("idle");
+                    map.jumpTo({ zoom });
+                    await idle;
+                }
+                map.off("render", sample);
+                return frames;
+            }, neighbor.location);
+            assert.ok(frames.some((frame) => frame.zoom < 9 && frame.center > 0));
+            assert.ok(frames.some((frame) => frame.zoom >= 9 && frame.center > 0));
+            assert.deepEqual(
+                frames.filter((frame) => frame.outside > 0),
+                [],
+            );
+            assert.deepEqual(await page.evaluate(() => window.renderedMap.raisedIds), [
+                firstNodeId,
+            ]);
+        },
+        exposeWorkspaceMap,
+        { center: localCenter, readPage: () => registryPage([localRelay, neighbor]) },
+    );
+});
+
 test("dark node dots use subdued role colors and dark outlines, and theme switching restores light markers", async () => {
     await withMap(
         { viewport: { width: 1440, height: 900 }, colorScheme: "dark" },
         async (page) => {
             const paint = () =>
                 page.evaluate(() => ({
-                    fill: window.workspaceMap.getPaintProperty("preview-marker", "circle-color"),
+                    fill: window.workspaceMap.getPaintProperty("preview-dot", "circle-color"),
                     edge: window.workspaceMap.getPaintProperty(
-                        "preview-marker",
+                        "preview-dot",
                         "circle-stroke-color",
                     ),
                     width: window.workspaceMap.getPaintProperty(
-                        "preview-marker",
+                        "preview-dot",
                         "circle-stroke-width",
                     ),
                 }));
             const dark = await paint();
-            assert.equal(dark.edge[2], "#1f1f1f");
+            assert.equal(dark.edge, "#1f1f1f");
             assert.ok(
                 JSON.stringify(dark.fill).includes("interpolate"),
                 "dark dots blend ink with their darker role fill",
@@ -2159,7 +2975,7 @@ test("dark node dots use subdued role colors and dark outlines, and theme switch
                 () => document.querySelector(".map-preview").dataset.mapTheme === "light",
             );
             const light = await paint();
-            assert.equal(light.edge[2], "#fff");
+            assert.equal(light.edge, "#fff");
             assert.equal(JSON.stringify(light.fill).includes("interpolate"), false);
             assert.deepEqual(light.width, dark.width, "theme does not change marker geometry");
             await page.getByRole("radio", { name: "Dark", exact: true }).click();
@@ -2472,6 +3288,192 @@ test("overlapping nodes use a readable finder and return to global search with k
     }
 });
 
+test("visible nodes show public keys, regions and independent observer and prefix indicators", async () => {
+    const advert = (record, actsAsObserver, advertPathPrefixWidth, regionCode) => ({
+        ...record,
+        hasAcceptedAdvert: true,
+        actsAsObserver,
+        advertPathPrefixWidth,
+        regionCode,
+    });
+    const nodes = [
+        advert(node(1, "Room", localCenter, "ROOM_SERVER"), true, "ONE_BYTE", "SQQ"),
+        advert(node(2, "Relay", localCenter), false, "ONE_BYTE", "KUN"),
+        advert(node(3, "Field", localCenter, "CLIENT"), true, "TWO_BYTES", "VNO"),
+        advert(node(4, null, localCenter), false, null, null),
+    ];
+    await withMap(
+        desktop,
+        async (page) => {
+            const list = page.getByRole("listbox", { name: "Nodes in view" });
+            const room = list.getByRole("option", { name: /Room server.*Observer.*Warning/ });
+            await room.getByText("SQQ", { exact: true }).waitFor();
+            assert.equal(await list.locator(".ks-role-badge").count(), 0);
+            const avatar = room.locator(".ks-avatar");
+            await avatar.locator(".ks-avatar-face svg").waitFor();
+            await avatar.locator(".ks-avatar-observer svg").waitFor();
+            await avatar.locator(".ks-avatar-warning svg").waitFor();
+            const key = room.getByText("000000..000001", { exact: true });
+            assert.equal(await key.getAttribute("title"), nodes[0].publicKey);
+            assert.doesNotMatch(await list.textContent(), /00000000-0000-4000-8000-/);
+            assert.ok(!(await room.getAttribute("title"))?.includes(firstNodeId));
+            const relay = list.getByRole("option", { name: /Relay.*Warning/ });
+            await relay.locator(".ks-avatar-warning").waitFor();
+            assert.equal(await relay.locator(".ks-avatar-observer").count(), 0);
+            const field = list.getByRole("option", { name: /Field.*Observer/ });
+            await field.locator(".ks-avatar-observer").waitFor();
+            assert.equal(await field.locator(".ks-avatar-warning").count(), 0);
+            const unnamed = list.getByRole("option", { name: /Unnamed node/ });
+            assert.equal(await unnamed.locator(".ks-map-visible-region").innerText(), "—");
+            assert.equal(await unnamed.locator(".ks-avatar-mark").count(), 0);
+            const grip = page.getByRole("separator", { name: "Resize map sidebar" });
+            for (const bound of ["Home", "End"]) {
+                await grip.press(bound);
+                assert.ok(await list.evaluate((el) => el.scrollWidth <= el.clientWidth));
+                assert.ok(await key.evaluate((el) => el.scrollWidth <= el.clientWidth));
+            }
+        },
+        undefined,
+        { center: localCenter, readPage: () => registryPage(nodes) },
+    );
+});
+
+test("visible nodes advance the registry age on a live verified advert without a metadata change", async () => {
+    const lastReceivedAt = new Date(Date.now() - 7_200_000).toISOString();
+    const relay = {
+        ...node(10, "LT-KM Panerys C14A 🦗", localCenter),
+        regionCode: "KUN",
+        lastReceivedAt,
+    };
+    const observer = node(11, "Station with a name wider than the narrow sidebar", localCenter);
+    const packets = Promise.withResolvers();
+    await withMap(
+        desktop,
+        async (page) => {
+            const list = page.getByRole("listbox", { name: "Nodes in view" });
+            const row = list.getByRole("option", { name: /Panerys/ });
+            const station = list.getByRole("option", { name: /Station/ });
+            const age = row.locator("time");
+            assert.equal(await age.getAttribute("datetime"), lastReceivedAt);
+            assert.match(await age.innerText(), /^2\s*h/);
+            assert.match(await age.getAttribute("title"), /verified advert received/i);
+            const grip = page.getByRole("separator", { name: "Resize map sidebar" });
+            await grip.press("Home");
+            await page.evaluate(() => document.fonts.ready);
+            const truncated = (option) =>
+                option.locator("strong").evaluate((el) => el.scrollWidth > el.clientWidth);
+            assert.equal(await truncated(row), false, "The example name fits beside the age");
+            assert.equal(await truncated(station), true, "Long names still truncate");
+            assert.ok(await list.evaluate((el) => el.scrollWidth <= el.clientWidth));
+            const [region, time] = await Promise.all([
+                row.getByText("KUN", { exact: true }).boundingBox(),
+                age.boundingBox(),
+            ]);
+            assert.ok(time.y >= region.y + region.height);
+            assert.ok(await age.evaluate((el) => el.scrollWidth <= el.clientWidth));
+            const send = await packets.promise;
+            const arrivedAt = new Date(Date.now() - 210_000).toISOString();
+            send({
+                ...mapReceptions[0],
+                id: nodeId(30001),
+                arrivedAt,
+                observer,
+                packet: {
+                    ...mapReceptions[0].packet,
+                    payload: {
+                        __typename: "AdvertPayload",
+                        type: 4,
+                        publicKey: relay.publicKey.toUpperCase(),
+                        signatureStatus: "VERIFIED",
+                    },
+                },
+            });
+            await row.locator(`time[datetime="${arrivedAt}"]`).waitFor();
+            assert.match(await age.innerText(), /^3\s*m/);
+            await station.getByTitle(/verified advert arrival unknown/i).waitFor();
+            assert.equal(await station.locator("time").count(), 0);
+        },
+        undefined,
+        {
+            center: localCenter,
+            readPage: () => registryPage([relay, observer]),
+            onPackets: (socket, id) => packets.resolve(packetSender(socket, id)),
+        },
+    );
+});
+
+test("node overview keeps roles and ages compact in the resized map sidebar", async () => {
+    const relay = {
+        ...node(1, "LT-KM Panerys C14A 🦗", localCenter),
+        advertPathPrefixWidth: "ONE_BYTE",
+        hasAcceptedAdvert: true,
+    };
+    const neighbor = {
+        ...node(2, "LT-KM Vilijampolė FF", localCenter),
+        publicKey: "cde0d3".padEnd(64, "0"),
+        advertPathPrefixWidth: "THREE_BYTES",
+        hasAcceptedAdvert: true,
+    };
+    const ago = (hours) => new Date(Date.now() - hours * 3_600_000).toISOString();
+    const activity = {
+        firstSeenAt: ago(73),
+        lastReceivedAt: ago(2.5),
+        lastAdvertAt: ago(3.5),
+        heardIn: [{ regionCode: "VNO", lastReceivedAt: ago(4.5) }],
+        neighbors: [{ id: neighbor.id, outgoing: 9, incoming: 2, observations: 11 }],
+    };
+    await withMap(
+        desktop,
+        async (page) => {
+            await page.getByRole("option", { name: /Panerys/ }).click();
+            const overview = page.getByRole("region", { name: "Node overview" });
+            const header = overview.locator(".node-identity-line");
+            const row = overview.locator(".node-neighbor");
+            await row.getByText("cde0d3").waitFor();
+            const grip = page.getByRole("separator", { name: "Resize map sidebar" });
+            await grip.press("Home");
+            await page.evaluate(() => document.fonts.ready);
+            for (const line of [header, row]) {
+                const badge = line.locator(".ks-role-badge");
+                await badge.locator("svg").first().waitFor();
+                assert.ok((await badge.boundingBox()).width < 40, "icon-only role");
+                const name = line.locator("bdi, strong").first();
+                const [a, b] = await Promise.all([name.boundingBox(), badge.boundingBox()]);
+                assert.ok(Math.abs(a.y + a.height / 2 - b.y - b.height / 2) < 2);
+                assert.ok(a.x + a.width <= b.x, "name does not overlap the role");
+                assert.ok(await line.evaluate((el) => el.scrollWidth <= el.clientWidth));
+            }
+            assert.ok(
+                await row.locator("strong").evaluate((name) => {
+                    const clipped = name.scrollWidth > name.clientWidth;
+                    return clipped && getComputedStyle(name).textOverflow === "ellipsis";
+                }),
+            );
+            await header.getByRole("button", { name: /Prefix warning/ }).waitFor();
+            await overview.getByRole("button", { name: /Vilijampolė FF.*Repeater.*11/ }).waitFor();
+            const times = overview.locator(".node-activity time, .node-region time");
+            assert.deepEqual(await times.allInnerTexts(), ["3d ago", "2h ago", "3h ago", "4h ago"]);
+            assert.equal(
+                await times.last().getAttribute("datetime"),
+                activity.heardIn[0].lastReceivedAt,
+            );
+            await times.last().hover();
+            await page
+                .getByRole("tooltip")
+                .filter({ hasText: /Last received in VNO: .*GMT/ })
+                .waitFor();
+            await page.keyboard.press("Escape");
+            await grip.press("End");
+            for (const line of [header, row]) {
+                assert.ok((await line.locator(".ks-role-badge").boundingBox()).width > 40);
+                assert.match(await line.innerText(), /Repeater/);
+            }
+        },
+        undefined,
+        { center: localCenter, readPage: () => registryPage([relay, neighbor]), activity },
+    );
+});
+
 test("active panel switches from visible nodes to node overview and back on desktop and touch screens", async () => {
     for (const width of [1440, 390, 320]) {
         await withMap(
@@ -2485,18 +3487,15 @@ test("active panel switches from visible nodes to node overview and back on desk
                 const panel = page.getByRole("region", { name: "What's active", exact: true });
                 const list = panel.getByRole("listbox", { name: "Nodes in view", exact: true });
                 await list.waitFor();
-                const name = await list.getByRole("option").first().innerText();
+                const name = await list.getByRole("option").first().locator("strong").innerText();
                 await list.focus();
                 await page.keyboard.press("Home");
                 await page.keyboard.press("Enter");
                 const overview = panel.getByRole("region", { name: "Node overview", exact: true });
                 await overview.waitFor();
-                assert.equal(
-                    await panel.getByRole("heading", { level: 2 }).innerText(),
-                    name.split("\n")[0],
-                );
+                assert.equal(await panel.locator(".node-identity-line h3 bdi").innerText(), name);
                 assert.equal(await panel.getByRole("listbox").count(), 0);
-                await panel.getByRole("button", { name: "Clear selection", exact: true }).click();
+                await panel.getByRole("button", { name: "Back to node list", exact: true }).click();
                 await list.waitFor();
                 assert.equal(await overview.count(), 0);
                 assert.equal(
@@ -2538,12 +3537,15 @@ test("actual clustered map clicks list the complete cluster and individual map c
             );
             await list.focus();
             await page.keyboard.press("End");
-            const candidateId = await list.evaluate(
+            const candidateKey = await list.evaluate(
                 (element) =>
                     document
                         .getElementById(element.getAttribute("aria-activedescendant"))
-                        ?.querySelector("code")?.textContent,
+                        ?.querySelector("code")?.title,
             );
+            const candidateId = registryNodes.find(
+                ({ publicKey }) => publicKey === candidateKey,
+            )?.id;
             assert.ok(candidateId, "the active cluster candidate is rendered before selecting it");
             await page.keyboard.press("Enter");
             const node = page.getByRole("region", { name: "Node overview", exact: true });
@@ -2571,7 +3573,7 @@ test("actual clustered map clicks list the complete cluster and individual map c
             await node.waitFor();
             assert.equal(page.url(), selectedUrl);
             assert.deepEqual(await readCamera(page), clusterCamera);
-            await page.getByRole("button", { name: "Clear selection", exact: true }).click();
+            await page.getByRole("button", { name: "Back to node list", exact: true }).click();
             await page.waitForURL((url) => !url.searchParams.has("node"));
             await page.getByRole("button", { name: "Map settings", exact: true }).click();
             await page
@@ -2710,8 +3712,8 @@ test("workspace settings preserve map controls and shell theme sync", async () =
             await themes.getByRole("radio", { name: "Light", exact: true }).focus();
             await page.keyboard.press("Escape");
             assert.ok(await settings.evaluate((node) => node === document.activeElement));
-            await page.getByRole("combobox", { name: "Appearance", exact: true }).click();
-            await page.getByRole("option", { name: "Dark", exact: true }).click();
+            await page.getByRole("button", { name: "Personalization", exact: true }).click();
+            await page.getByRole("radio", { name: "Dark", exact: true }).click();
             await page.waitForFunction(
                 () =>
                     document.querySelector(".map-preview")?.getAttribute("data-map-theme") ===
@@ -2794,25 +3796,27 @@ test("settings use an icon rail and concise nonmodal panel that follows the pack
                 const panelControls = await panel.getByRole("radio").evaluateAll((nodes) =>
                     nodes.map((node) => {
                         const bounds = node.getBoundingClientRect();
-                        const group = node.closest('[role="radiogroup"]').getBoundingClientRect();
+                        const group = node.closest('[role="radiogroup"]');
                         return {
                             name: node.textContent,
                             width: bounds.width,
-                            groupWidth: group.width,
+                            groupWidth: group.getBoundingClientRect().width,
+                            choices: group.querySelectorAll('[role="radio"]').length,
                             clipped: node.scrollWidth > node.clientWidth,
                         };
                     }),
                 );
                 assert.ok(
                     panelControls.every(
-                        (control) => control.width >= control.groupWidth * 0.4 && !control.clipped,
+                        ({ width, groupWidth, choices, clipped }) =>
+                            width >= groupWidth * (choices === 3 ? 0.2 : 0.4) && !clipped,
                     ),
                     `panel choices must fill their segments without clipped labels: ${JSON.stringify(panelControls)}`,
                 );
                 assert.equal(await page.getByRole("dialog").count(), 0);
                 assert.equal(
                     (await panel.innerText()).toLowerCase().replace(/\s+/g, " "),
-                    "map settings map theme light dark clustering on off",
+                    "map settings map theme light dark clustering on off scope areas on off neighbors on selected off",
                 );
                 const labelTypography = await panel.locator("legend").evaluateAll((nodes) =>
                     nodes.map((node) => {
@@ -2904,7 +3908,10 @@ test("settings use an icon rail and concise nonmodal panel that follows the pack
                     await body.evaluate((node) => node.scrollHeight > node.clientHeight),
                     "short settings body scrolls internally at enlarged text",
                 );
-                await panel.getByRole("radio", { name: "Off", exact: true }).focus();
+                await panel
+                    .getByRole("radiogroup", { name: "Neighbors" })
+                    .getByRole("radio", { name: "Off", exact: true })
+                    .focus();
                 await page.keyboard.press("Escape");
                 await panel.waitFor({ state: "hidden" });
                 assert.ok(await settings.evaluate((node) => node === document.activeElement));
@@ -3166,13 +4173,109 @@ test("the visible-node list scrolls independently of the map", async () => {
             Number((await count.innerText()).replaceAll(",", "")),
             Number(await list.getByRole("option").first().getAttribute("aria-setsize")),
         );
+        const panel = page.locator(".map-workspace-node-panel");
+        const thumb = panel.locator('[data-slot="scroll-area-thumb"]');
+        const row = list.getByRole("option").first();
+        const before = await row.boundingBox();
+        await list.hover();
+        await panel.locator('[data-slot="scroll-area-scrollbar"][data-visible]').waitFor();
+        assert.deepEqual(await row.boundingBox(), before, "showing the thumb does not move rows");
+        const box = await thumb.boundingBox();
+        const region = await row.locator(".ks-map-visible-region").boundingBox();
+        assert.ok(box.x >= region.x + region.width, "the thumb clears the region and time");
+        assert.ok(box.x + box.width <= before.x + before.width + 1, "thumb overlays the row");
+        const x = box.x + box.width / 2;
+        const y = box.y + box.height / 2;
+        await page.mouse.move(x, y);
+        await page.mouse.down();
+        await page.mouse.move(x + 24, y + 60, { steps: 6 });
+        await page.mouse.up();
+        const dragged = await list.evaluate((node) => node.scrollTop);
+        assert.ok(dragged > 0, "dragging the thumb scrolls the list");
+        assert.deepEqual(await header.boundingBox(), headerBounds, "scrolling does not resize");
         await list.hover();
         await page.mouse.wheel(0, 800);
-        await page.waitForFunction((node) => node.scrollTop > 0, await list.elementHandle());
+        await page.waitForFunction(
+            ([node, top]) => node.scrollTop > top,
+            [await list.elementHandle(), dragged],
+        );
         assert.deepEqual(await header.boundingBox(), headerBounds);
         assert.equal(await page.evaluate(() => window.renderedMap.zoom), initialZoom);
         assert.equal(await page.evaluate(() => scrollY), 0);
     });
+});
+
+test("Map sidebar starts at the Packets width and resizes without moving the map", async () => {
+    await withMap(
+        desktop,
+        async (page) => {
+            const panel = page.locator(".map-workspace-node-panel");
+            const width = async () => (await panel.boundingBox()).width;
+            const handle = page.getByRole("separator", { name: "Resize map sidebar" });
+            const grip = handle.locator("svg");
+            const canvas = page.locator(".maplibregl-canvas");
+            const stage = await canvas.boundingBox();
+            const camera = await readCamera(page);
+            assert.equal(await width(), 320);
+            const list = page.getByRole("listbox", { name: "Nodes in view", exact: true });
+            const bounds = await panel.boundingBox();
+            const lip = await grip.boundingBox();
+            assert.ok(lip.x >= bounds.x + bounds.width - 1, "grip sits outside the panel");
+            assert.ok(Math.abs(lip.y + lip.height / 2 - (bounds.y + bounds.height / 2)) < 1);
+            const packets = page.getByRole("separator", { name: "Resize incoming packets" });
+            const gripSize = (divider) =>
+                divider.evaluate((el) => {
+                    const { width, height } = getComputedStyle(el, "::before");
+                    return [width, height];
+                });
+            assert.deepEqual(await gripSize(handle), (await gripSize(packets)).reverse());
+            const scrollTop = await list.evaluate((node) => node.scrollTop);
+            const drag = async (delta) => {
+                const before = await width();
+                const box = await grip.boundingBox();
+                assert.ok(box.width > 0 && box.height > 0);
+                const x = box.x + box.width / 2;
+                const y = box.y + box.height / 2;
+                await page.mouse.move(x, y);
+                assert.deepEqual(await grip.boundingBox(), box, "hover keeps the grip in place");
+                await page.mouse.down();
+                await page.mouse.move(x + delta, y, { steps: 6 });
+                await page.mouse.up();
+                assert.ok(Math.abs((await width()) - before - delta) < 1);
+            };
+            await drag(96);
+            await drag(-48);
+            assert.equal(await list.evaluate((node) => node.scrollTop), scrollTop);
+            const resized = await width();
+            assert.deepEqual(await canvas.boundingBox(), stage);
+            assert.deepEqual(await readCamera(page), camera);
+
+            const overview = await openOverview(page, mapReceptions[2].id);
+            assert.equal(await width(), resized);
+            await handle.press("ArrowLeft");
+            assert.ok((await width()) < resized);
+            await handle.press("ArrowRight");
+            assert.equal(await width(), resized);
+            await page.getByRole("button", { name: "Hide nodes", exact: true }).click();
+            await handle.waitFor({ state: "hidden" });
+            await page.getByRole("button", { name: "Show nodes", exact: true }).click();
+            await overview.waitFor();
+            assert.equal(await width(), resized);
+            for (const key of ["Home", "End"]) {
+                await handle.press(key);
+                const limit = await width();
+                assert.ok(key === "Home" ? limit < 320 : limit > resized);
+                await handle.press(key === "Home" ? "ArrowLeft" : "ArrowRight");
+                assert.equal(await width(), limit);
+                assert.ok(await overview.evaluate((el) => el.scrollWidth <= el.clientWidth));
+                assert.equal(
+                    new URL(page.url()).searchParams.get("reception"),
+                    mapReceptions[2].id,
+                );
+            }
+        },
+        exposeWorkspaceMap,
+    );
 });
 
 test("active panel fills the map height with spacing and follows packet dock resizing", async () => {
@@ -3196,6 +4299,13 @@ test("active panel fills the map height with spacing and follows packet dock res
                     return panel;
                 };
                 const initial = await geometry();
+                if (width === 320) {
+                    assert.equal(initial.width, 260);
+                    assert.equal(
+                        await page.getByRole("separator", { name: "Resize map sidebar" }).count(),
+                        0,
+                    );
+                }
                 const handle = page.getByRole("separator", {
                     name: "Resize incoming packets",
                     exact: true,
@@ -3217,10 +4327,21 @@ async function mapGeography() {
     return {
         ...JSON.parse(await readFile(file, "utf8")),
         associations: {
-            scopes: { "#kun": "KUN", "#ka": "KA", "#km": "KM", "#vm": "VM" },
+            scopes: { "#lt": "LT", "#kun": "KUN", "#ka": "KA", "#km": "KM", "#vm": "VM" },
             territories: { KUN: "KUN" },
         },
     };
+}
+
+async function checkScopeBanner(page, name, scope) {
+    const banner = page.locator(".map-intended-area");
+    await banner.getByText(name, { exact: true }).waitFor();
+    await banner.getByText(scope, { exact: true }).waitFor();
+    assert.doesNotMatch(await banner.innerText(), /Not reception coverage/);
+    const stage = await page.locator(".map-preview-stage").boundingBox();
+    const box = await banner.boundingBox();
+    assert.ok(box.y > stage.y + stage.height / 2 && box.y + box.height <= stage.y + stage.height);
+    assert.ok(box.x >= stage.x && box.x + box.width <= stage.x + stage.width);
 }
 
 test("Map draws only the selected packet's intended area, independent of where it was heard", async () => {
@@ -3249,14 +4370,23 @@ test("Map draws only the selected packet's intended area, independent of where i
                             : !actual.length;
                     });
                 }, area);
-                if (!area) return fit.waitFor({ state: "hidden" });
-                await page.getByText(`Intended area: ${area} · Not reception coverage`).waitFor();
+                if (!area) return page.locator(".map-intended-area").waitFor({ state: "hidden" });
+                await page.locator(".map-intended-area").getByText(area, { exact: true }).waitFor();
             };
             await checkOverlay();
             for (const [index, name] of ["Pietų Lietuva", "Kauno apskritis", "Kaunas"].entries()) {
                 await select(index);
-                await page.getByText(`Intended area: ${name} · Not reception coverage`).waitFor();
+                await checkScopeBanner(page, name, rows[index].packet.scopeName);
                 if (index === 0) {
+                    const toggle = page.getByRole("switch", { name: "Scope areas" });
+                    const off = await page.evaluate(async () => {
+                        const { agent } = await import("/tests/app-agent.mjs");
+                        return agent.act({ steps: [{ ref: "Scope areas", action: "toggle" }] });
+                    });
+                    assert.ok(off.ok, off.error?.message);
+                    assert.ok(!(await toggle.isChecked()));
+                    await toggle.press("Space");
+                    assert.ok(await toggle.isChecked());
                     const result = await page.evaluate(async () => {
                         const { agent } = await import("/tests/app-agent.mjs");
                         return agent.act({ steps: [{ ref: "Fit area", action: "press" }] });
@@ -3273,7 +4403,7 @@ test("Map draws only the selected packet's intended area, independent of where i
             await checkOverlay();
             await select(2);
             await checkOverlay("Kaunas");
-            await page.getByRole("button", { name: "Clear selection", exact: true }).click();
+            await page.getByRole("button", { name: "Back to node list", exact: true }).click();
             await checkOverlay();
         },
         async (page) => {
@@ -3290,6 +4420,65 @@ test("Map draws only the selected packet's intended area, independent of where i
     );
 });
 
+test("Scope areas follows the inspected reception and restores the group's #lt outline", async () => {
+    const reception = mapReceptions[2];
+    const group = reception.sharedPayloadId;
+    await withMap(
+        desktop,
+        async (page) => {
+            const area = page.locator(".map-intended-area");
+            await checkScopeBanner(page, "Kaunas", "#km");
+            await page.getByRole("button", { name: "Back to group overview" }).click();
+            await checkScopeBanner(page, "Lietuva", "#lt");
+            const resize = page.getByRole("separator", { name: "Resize map sidebar" });
+            await resize.press("End");
+            const panel = await page.locator(".map-workspace-node-panel").boundingBox();
+            assert.ok((await area.boundingBox()).x > panel.x + panel.width);
+            const check = (visible) =>
+                page.waitForFunction(async (visible) => {
+                    const source = window.workspaceMap.getSource("intended-area");
+                    const data = await source.getData();
+                    return visible ? data.id === "LT" : data.features?.length === 0;
+                }, visible);
+            await check(true);
+            const toggle = area.getByRole("switch", { name: "Scope areas" });
+            const fit = area.getByRole("button", { name: "Fit area", exact: true });
+            assert.ok(await toggle.isChecked());
+            await toggle.click();
+            await check(false);
+            assert.ok(await fit.isDisabled());
+            await checkScopeBanner(page, "Lietuva", "#lt");
+            await page.getByRole("button", { name: "Map settings", exact: true }).click();
+            const options = page.getByRole("radiogroup", { name: "Scope areas" });
+            const on = options.getByRole("radio", { name: "On", exact: true });
+            assert.ok(await options.getByRole("radio", { name: "Off", exact: true }).isChecked());
+            await on.click();
+            await check(true);
+            assert.ok(await toggle.isChecked());
+            assert.ok(await fit.isEnabled());
+            await checkScopeBanner(page, "Lietuva", "#lt");
+            assert.equal(new URL(page.url()).searchParams.get("group"), group);
+        },
+        exposeWorkspaceMap,
+        {
+            geography: await mapGeography(),
+            search: { packetMode: "groups", group, reception: reception.id, inspect: "reception" },
+            readPage: () => registryPage([localRelay]),
+            readOverview: () => ({
+                ...reception,
+                packet: { ...reception.packet, routeType: "TRANSPORT_FLOOD", scopeName: "#km" },
+            }),
+            readGroup(operation, variables) {
+                if (!operation.includes("Group") || operation === "GroupMapAssessments") return;
+                const data = structuredClone(mapReceptionResponse(operation, variables));
+                const item = data.meshPacketGroupById ?? data.meshPacketGroups.edges[0].node;
+                item.scopeName = "#lt";
+                return { data };
+            },
+        },
+    );
+});
+
 test("Fit area reveals the selected group's intended area on mobile", async () => {
     const group = mapReceptions[2].sharedPayloadId;
     await withMap(
@@ -3301,7 +4490,7 @@ test("Fit area reveals the selected group's intended area on mobile", async () =
         },
         async (page) => {
             await page.locator(`tr[data-reception-id="${group}"] td`).first().tap();
-            await page.getByText("Intended area: Vilnius · Not reception coverage").waitFor();
+            await checkScopeBanner(page, "Vilnius", "#vm");
             await page.getByRole("button", { name: "Fit area", exact: true }).tap();
             await page.getByRole("button", { name: "Show nodes", exact: true }).waitFor();
             await page.waitForFunction(() => {
@@ -3313,6 +4502,16 @@ test("Fit area reveals the selected group's intended area on mobile", async () =
                         .some(({ properties }) => properties.name === "Vilnius")
                 );
             });
+            await addMapCredits(page);
+            const credits = page.locator(".maplibregl-ctrl-attrib");
+            const link = credits.locator("a");
+            await link.waitFor({ state: "attached" });
+            if (!(await link.isVisible())) await credits.locator("summary").tap();
+            await link.waitFor();
+            const banner = await page.locator(".map-intended-area").boundingBox();
+            const stage = await page.locator(".map-preview-stage").boundingBox();
+            assert.ok(banner.y + banner.height <= (await credits.boundingBox()).y);
+            assert.ok(Math.abs(banner.x + banner.width / 2 - (stage.x + stage.width / 2)) < 2);
             assert.equal(await page.evaluate(() => document.body.scrollWidth), 360);
         },
         exposeWorkspaceMap,
@@ -3343,15 +4542,15 @@ test("incoming receptions activate packet overview in the side panel and clear s
         const details = panel.getByRole("region", { name: "Packet overview", exact: true });
         await details.waitFor();
         await panel
-            .getByRole("heading", { name: "Packet overview", level: 2, exact: true })
+            .getByRole("heading", { name: "Reception details", level: 3, exact: true })
             .waitFor();
         assert.equal(
             await details.getByRole("heading", { name: "Packet overview", exact: true }).count(),
             0,
             "packet overview has no duplicate body title",
         );
-        for (const name of ["Reception", "Exact packet"])
-            await details.getByRole("heading", { name, exact: true }).waitFor();
+        for (const name of ["Server arrival", "Heard by observer"])
+            await details.getByText(name, { exact: true }).waitFor();
         assert.equal(await details.getByText("Other hearings").count(), 0);
         assert.equal(
             await table.locator("tr[data-selected]").getAttribute("data-reception-id"),
@@ -3374,7 +4573,7 @@ test("incoming receptions activate packet overview in the side panel and clear s
         assert.ok(
             (await details.innerText()).includes(await second.locator("td").first().innerText()),
         );
-        await panel.getByRole("button", { name: "Clear selection", exact: true }).click();
+        await panel.getByRole("button", { name: "Back to node list", exact: true }).click();
         await details.waitFor({ state: "hidden" });
         const scroller = page.locator("[data-packet-table-scroll]");
         await scroller.evaluate((node) => {
@@ -3415,7 +4614,60 @@ async function openOverview(page, id) {
     return overview;
 }
 
-test("combined overview keeps prefix evidence read-only and switches reception and exact packet together", async () => {
+test("Map browsing keeps the packet facts and scroll position stable through a delayed read", async () => {
+    const [first, second] = mapReceptions.slice(2, 4);
+    const release = Promise.withResolvers();
+    await withMap(
+        { viewport: { width: 1440, height: 760 } },
+        async (page) => {
+            const overview = await openOverview(page, first.id);
+            const next = page.getByRole("button", { name: "Next", exact: true });
+            const geometry = () =>
+                page.locator(".map-active-panel").evaluate((root) => {
+                    const position = (selector) => {
+                        const box = root.querySelector(selector)?.getBoundingClientRect();
+                        return box && [box.x, box.y];
+                    };
+                    return {
+                        next: position('[aria-label="Next"]'),
+                        code: position(".packet-identity-line"),
+                        arrival: position(".group-arrivals"),
+                        signal: position(".group-arrivals dt:nth-of-type(4)"),
+                        summary: position('[aria-label="Summary"]'),
+                    };
+                });
+            await overview.evaluate((element) => {
+                element.scrollTop = 64;
+            });
+            assert.equal(await overview.evaluate((element) => element.scrollTop), 64);
+            const before = await geometry();
+            assert.ok(before.signal && before.summary);
+            try {
+                await next.click();
+                await page.waitForURL((url) => url.searchParams.get("reception") === second.id);
+                await page.locator(".ks-reception-details-scroll").waitFor();
+                assert.deepEqual(await geometry(), before, "pending reception");
+            } finally {
+                release.resolve();
+            }
+            await page.locator(`[data-overview-reception="${second.id}"]`).waitFor();
+            assert.deepEqual(await geometry(), before, "loaded reception");
+            assert.ok(await next.evaluate((button) => document.activeElement === button));
+            await page.getByRole("button", { name: "Previous", exact: true }).click();
+            await page.locator(`[data-overview-reception="${first.id}"]`).waitFor();
+            assert.deepEqual(await geometry(), before, "return to cached reception");
+        },
+        undefined,
+        {
+            async readOverview(id) {
+                if (id === second.id) await release.promise;
+                return mapReceptions.find((row) => row.id === id);
+            },
+        },
+    );
+});
+
+test("Map shows assessment evidence and switches reception and exact packet together", async () => {
     await withMap({ viewport: { width: 1440, height: 1000 } }, async (page) => {
         const examples = await overviewExamples(page);
         const example = examples.find(
@@ -3443,29 +4695,28 @@ test("combined overview keeps prefix evidence read-only and switches reception a
             await overview.innerText(),
             /not a combined path|Shared payload does not mean|Open a hearing to inspect/,
         );
-        const exact = overview.getByRole("region", { name: "Exact packet", exact: true });
+        const exact = overview.locator(".packet-reception-code");
         const originalPacket = await exact.innerText();
-        const triggers = overview.getByRole("button", { name: /^Inspect prefix/ });
+        const triggers = overview.getByRole("button", { name: /^Inspect hop/ });
         assert.equal(await triggers.count(), 3);
         await triggers.nth(0).press("Enter");
-        await overview.getByText("Assessment pick", { exact: true }).waitFor();
-        assert.match(
-            await overview.locator(".reception-packet-hop-details").first().innerText(),
-            /Neighbour support/,
-        );
+        const picker = page.getByRole("dialog", { name: /^Hop / });
+        await picker.getByRole("button", { name: "Evidence", exact: true }).click();
+        await picker.getByText("Assessment pick", { exact: true }).waitFor();
+        assert.match(await picker.innerText(), /Neighbour support/);
+        await page.keyboard.press("Escape");
         await triggers.nth(1).press("Space");
-        assert.equal(await overview.getByText("Alternative", { exact: true }).count(), 2);
+        await picker.getByRole("radio").nth(1).waitFor();
+        assert.equal(await picker.getByRole("radio").count(), 2);
+        await page.keyboard.press("Escape");
         await triggers.nth(2).click();
-        await overview.getByText("No matching candidates.", { exact: true }).waitFor();
-        assert.equal(await overview.getByRole("button", { name: /^Select / }).count(), 0);
-        assert.equal(
-            await overview.getByRole("link").count(),
-            0,
-            "candidate evidence does not invent map links",
-        );
+        await picker.getByText(/No candidates for this prefix/).waitFor();
+        assert.equal(await picker.getByRole("radio").count(), 0);
+        assert.equal(await picker.getByRole("link").count(), 0);
+        await page.keyboard.press("Escape");
         await overview.getByRole("button", { name: "View packet group" }).press("Enter");
         const group = page.locator("[data-overview-group]");
-        await group.getByText("3 receptions", { exact: false }).first().waitFor();
+        await group.getByRole("button", { name: /KUN, 3 receptions/ }).waitFor();
         const same = example.otherHearings.find((other) => other.samePacket);
         const sameButton = group
             .locator("button.group-reception")
@@ -3480,7 +4731,7 @@ test("combined overview keeps prefix evidence read-only and switches reception a
             same.row.id,
         );
         assert.equal(
-            await page.getByRole("region", { name: "Exact packet", exact: true }).innerText(),
+            await exact.innerText(),
             originalPacket,
             "another reception of identical bytes retains exact packet facts",
         );
@@ -3500,10 +4751,7 @@ test("combined overview keeps prefix evidence read-only and switches reception a
                 id,
             different.row.id,
         );
-        assert.notEqual(
-            await page.getByRole("region", { name: "Exact packet", exact: true }).innerText(),
-            originalPacket,
-        );
+        assert.notEqual(await exact.innerText(), originalPacket);
         assert.equal(new URL(page.url()).searchParams.get("reception"), different.row.id);
     });
 });
@@ -3536,11 +4784,11 @@ test("overview distinguishes unknown reception, missing decode, empty history, m
             const overview = await openOverview(page, example.reception.row.id);
             const text = await overview.innerText();
             assert.doesNotMatch(text, /\b(Partial|Empty|Assessed)\b|No assessment recorded/);
-            if (kind === "signal") assert.match(text, /RSSI unknown\s*SNR unknown/);
+            if (kind === "signal") assert.match(text, /RSSI\s+Unknown\s+SNR\s+Unknown/);
             if (kind === "decode") {
                 assert.match(text, /Packet decode failed/);
                 assert.equal(
-                    await overview.getByRole("button", { name: /^Inspect prefix/ }).count(),
+                    await overview.getByRole("button", { name: /^Inspect hop/ }).count(),
                     0,
                 );
             }
@@ -3549,14 +4797,87 @@ test("overview distinguishes unknown reception, missing decode, empty history, m
             if (kind === "trace") {
                 assert.match(text, /SNR samples, not a node path/);
                 assert.equal(
-                    await overview.getByRole("button", { name: /^Inspect prefix/ }).count(),
+                    await overview.getByRole("button", { name: /^Inspect hop/ }).count(),
                     0,
                 );
             }
             if (kind === "direct") assert.match(text, /Remaining route/);
-            if (kind === "flood") assert.match(text, /Flood history/);
+            if (kind === "flood") assert.match(text, /Flood[\s\S]*Path[\s\S]*Prefix width/i);
         }
     });
+});
+
+test("Vertical path pins focus the source and observer only when located", async () => {
+    const source = node(1, "Alytus", coordinates(24.05, 54.4));
+    const observer = node(2, "Utena", coordinates(25.6, 55.5));
+    const missing = node(3, "Unlocated", null);
+    const rows = [source, missing].map((sender, index) => {
+        const row = mapReceptions[9 + index];
+        return {
+            ...row,
+            observer: { ...row.observer, publicKey: observer.publicKey },
+            packet: {
+                ...row.packet,
+                payload: {
+                    __typename: "AnonymousRequestPayload",
+                    type: 7,
+                    publicKey: sender.publicKey,
+                },
+            },
+        };
+    });
+    await withMap(
+        desktop,
+        async (page) => {
+            const overview = await openOverview(page, rows[0].id);
+            await overview.getByLabel("Vertical path", { exact: true }).click();
+            const focused = (target) =>
+                page.waitForFunction(({ longitude, latitude }) => {
+                    const map = window.workspaceMap;
+                    const point = map.project([longitude, latitude]);
+                    const stage = map.getContainer().getBoundingClientRect();
+                    const sidebar = document
+                        .querySelector(".map-sidebar-resize")
+                        .getBoundingClientRect();
+                    const centerX = (stage.right + sidebar.right) / 2 - stage.left;
+                    return (
+                        !map.isMoving() &&
+                        Math.abs(point.x - centerX) < 2 &&
+                        Math.abs(point.y - stage.height / 2) < 2
+                    );
+                }, target.location);
+            await overview
+                .getByRole("button", { name: "Focus source on map: Alytus" })
+                .press("Enter");
+            await focused(source);
+            const result = await page.evaluate(async () => {
+                const { agent } = await import("/tests/app-agent.mjs");
+                return agent.act({
+                    steps: [{ ref: "Focus observer on map: Utena", action: "press" }],
+                });
+            });
+            assert.ok(result.ok, result.error?.message);
+            await focused(observer);
+            assert.equal(new URL(page.url()).searchParams.get("reception"), rows[0].id);
+            await openOverview(page, rows[1].id);
+            await overview.getByText("Unlocated · No location", { exact: true }).waitFor();
+            assert.equal(
+                await overview.getByRole("button", { name: /Focus source on map/ }).count(),
+                0,
+            );
+            await overview.getByRole("button", { name: "Focus observer on map: Utena" }).waitFor();
+        },
+        async (page) => {
+            await exposeWorkspaceMap(page);
+            await enableMapAgent(page);
+        },
+        {
+            center: localCenter,
+            readPage: () => registryPage([source, observer, missing]),
+            readHistory: () => receptionConnection(rows),
+            readOverview: (id) => rows.find((row) => row.id === id),
+        },
+    );
 });
 
 test("unsupported direct routes keep their recorded prefixes in the map overview", async () => {
@@ -3569,7 +4890,7 @@ test("unsupported direct routes keep their recorded prefixes in the map overview
             assert.doesNotMatch(await overview.innerText(), /Assessed|No remaining hops/);
             for (const [index, hop] of direct.packet.pathHops.entries()) {
                 const trigger = overview.getByRole("button", {
-                    name: new RegExp(`^Inspect prefix ${index + 1}: ${hop.prefix},`),
+                    name: new RegExp(`^Inspect hop ${index + 1}: ${hop.prefix}\\b`, "i"),
                 });
                 await trigger.waitFor();
             }
@@ -3609,9 +4930,9 @@ test("overview scrolls internally with readable evidence at narrow and enlarged 
                     );
                     assert.ok(example);
                     const overview = await openOverview(page, example.reception.row.id);
-                    await overview
-                        .getByRole("button", { name: /^Inspect prefix 2:/ })
-                        .press("Enter");
+                    await overview.getByRole("button", { name: /^Inspect hop 2:/ }).press("Enter");
+                    await page.getByRole("dialog", { name: /^Hop 2/ }).waitFor();
+                    await page.keyboard.press("Escape");
                     const bounds = await overview.evaluate((node) => ({
                         width: node.clientWidth,
                         scrollWidth: node.scrollWidth,
@@ -3685,14 +5006,16 @@ test("SDK agents discover prefix evidence and parent group by their accessible n
                         .snapshot()
                         .filter((entry) => !entry.offPage && entry.component !== "more");
                 const controls = snapshot();
-                const evidence = controls.find((entry) => entry.label === "Packet prefix evidence");
+                const evidence = controls.find(
+                    (entry) =>
+                        entry.component === "button" && entry.label?.startsWith("Inspect hop 1:"),
+                );
                 const browse = controls.find((entry) => entry.label === "View packet group");
                 const opened = await agent.act({
                     steps: [
                         {
                             ref: evidence.ref,
-                            action: "setValue",
-                            args: [[evidence.items[0].value]],
+                            action: "press",
                         },
                     ],
                 });
@@ -3709,10 +5032,12 @@ test("SDK agents discover prefix evidence and parent group by their accessible n
             assert.ok(result.evidence);
             assert.ok(result.browse);
             assert.equal(result.opened.ok, true, result.opened.error?.message);
+            await page.getByRole("button", { name: "Evidence", exact: true }).click();
             assert.ok(
                 await page.getByText("Assessment pick", { exact: true }).isVisible(),
-                "agent opening the discovered prefix exposes assessment evidence",
+                "the hop discovered by the agent exposes assessment evidence",
             );
+            await page.keyboard.press("Escape");
             const switched = await page.evaluate(async (ref) => {
                 const { agent } = await import("/tests/app-agent.mjs");
                 return agent.act({ steps: [{ ref, action: "press" }] });
@@ -4046,20 +5371,24 @@ test("packet dock shrinks to one reception row before snapping closed and restor
     }
 });
 
+async function addMapCredits(page) {
+    await page.evaluate(() => {
+        const map = window.workspaceMap;
+        map.addSource("credits", {
+            type: "geojson",
+            data: { type: "FeatureCollection", features: [] },
+            attribution:
+                'OpenFreeMap © <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>',
+        });
+        map.addLayer({ id: "credits", type: "circle", source: "credits" });
+    });
+}
+
 test("Map attribution text and links follow the map theme, including the collapsed info control", async () => {
     await withMap(
         { ...desktop, colorScheme: "light" },
         async (page) => {
-            await page.evaluate(() => {
-                const map = window.workspaceMap;
-                map.addSource("credits", {
-                    type: "geojson",
-                    data: { type: "FeatureCollection", features: [] },
-                    attribution:
-                        'OpenFreeMap © <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>',
-                });
-                map.addLayer({ id: "credits", type: "circle", source: "credits" });
-            });
+            await addMapCredits(page);
             const credits = page.locator(".maplibregl-ctrl-attrib");
             const link = credits.getByRole("link", { name: "OpenStreetMap" });
             const info = credits.locator("summary");
@@ -4228,6 +5557,22 @@ test("mobile incoming packets support touch resizing and activate the shared ove
             });
             await session.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
             assert.ok((await pane.boundingBox()).height > initial.height + 75);
+            const resized = await handle.boundingBox();
+            const top = Math.round(resized.y + resized.height / 2);
+            await session.send("Input.dispatchTouchEvent", {
+                type: "touchStart",
+                touchPoints: [{ x, y: top }],
+            });
+            await session.send("Input.dispatchTouchEvent", {
+                type: "touchMove",
+                touchPoints: [{ x, y: top + 60 }],
+            });
+            await page.locator(".map-workspace-split[data-dragging]").waitFor();
+            await session.send("Input.dispatchTouchEvent", {
+                type: "touchCancel",
+                touchPoints: [],
+            });
+            await waitForDockRelease(page);
             const table = page.getByRole("table", { name: "Packet receptions", exact: true });
             await table.locator("tr[data-reception-id]").first().locator("td").first().tap();
             const panel = page.getByRole("region", { name: "What's active", exact: true });
@@ -4239,7 +5584,7 @@ test("mobile incoming packets support touch resizing and activate the shared ove
                 await page.getByRole("dialog", { name: "Reception details", exact: true }).count(),
                 0,
             );
-            await panel.getByRole("button", { name: "Clear selection", exact: true }).tap();
+            await panel.getByRole("button", { name: "Back to node list", exact: true }).tap();
             await overview.waitFor({ state: "hidden" });
             assert.equal(
                 await page.evaluate(() => document.documentElement.scrollWidth > innerWidth),
@@ -4295,11 +5640,18 @@ test("SDK agents can discover and operate the map workspace controls", async () 
                     error: changed.error?.message,
                     resize: controls.find((entry) => entry.label === "Resize incoming packets")
                         ?.component,
+                    sidebar: controls.find((entry) => entry.label === "Map sidebar layout")
+                        ?.component,
                 };
             }, firstNodeId);
             assert.deepEqual(result.unnamed, []);
             assert.equal(result.ok, true, result.error);
             assert.ok(result.resize, "resize handle is exposed to the SDK agent");
+            assert.equal(
+                result.sidebar,
+                result.resize,
+                "both resize handles are exposed to the SDK agent",
+            );
             await page.getByRole("option", { name: /Klaipėda 0001/ }).waitFor();
             await page.getByRole("button", { name: "Map settings", exact: true }).click();
             const settingsResult = await page.evaluate(async () => {
@@ -4313,6 +5665,8 @@ test("SDK agents can discover and operate the map workspace controls", async () 
                     "Show filters",
                     "Map theme",
                     "Clustering",
+                    "Scope areas",
+                    "Neighbors",
                     "Fit all nodes",
                     "Zoom in",
                     "Zoom out",
@@ -4323,6 +5677,8 @@ test("SDK agents can discover and operate the map workspace controls", async () 
                 const steps = [
                     { label: "Map theme", action: "setValue", args: ["dark"] },
                     { label: "Clustering", action: "setValue", args: ["on"] },
+                    { label: "Scope areas", action: "setValue", args: ["off"] },
+                    { label: "Neighbors", action: "setValue", args: ["off"] },
                     { label: "Zoom in", action: "press" },
                     { label: "Zoom out", action: "press" },
                     { label: "Fit all nodes", action: "press" },
@@ -4343,6 +5699,12 @@ test("SDK agents can discover and operate the map workspace controls", async () 
             assert.deepEqual(settingsResult.missing, []);
             assert.deepEqual(settingsResult.unnamed, []);
             assert.equal(settingsResult.ok, true, settingsResult.error);
+            assert.ok(
+                await page
+                    .getByRole("radiogroup", { name: "Neighbors" })
+                    .getByRole("radio", { name: "Off", exact: true })
+                    .isChecked(),
+            );
             await page.waitForFunction(
                 () =>
                     document.querySelector(".map-preview")?.getAttribute("data-map-theme") ===

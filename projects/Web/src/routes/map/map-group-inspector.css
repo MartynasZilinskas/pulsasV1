@@ -1,21 +1,31 @@
-.map-group-overview,
-.map-group-detail {
-    box-sizing: border-box;
-    block-size: 100%;
+.map-group-tools {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0.375rem;
+    margin-block-end: 0.75rem;
+    padding-block-end: 0.75rem;
+    border-block-end: 1px solid var(--ks-rule);
+    font: 0.75rem/1.4 var(--ks-sans);
+    font-variant-numeric: tabular-nums;
+    overflow-wrap: anywhere;
 }
-.map-group-overview:focus-visible {
-    outline: 2px solid var(--ks-focus);
-    outline-offset: -2px;
+.map-group-tools .packets-segments {
+    flex: 1 1 max-content;
+    margin: 0;
 }
-.map-group-overview > section,
-.map-group-coverage {
-    margin-block-start: 0.5rem;
+.map-group-tools .packets-segments [data-slot="segmented-control-item"] {
+    padding-inline: 0.25rem;
 }
-.map-group-overview > section > .group-meta {
-    margin-block: 0.125rem 0.5rem;
-}
-.map-group-overview .ks-reception-step {
+.map-group-tools .ks-reception-step {
     min-inline-size: var(--packets-reception-target);
+    max-inline-size: 100%;
+}
+.map-group-tools h5 {
+    margin: 0;
+    font: inherit;
+}
+.map-active-panel a.packets-view-overview {
+    text-decoration: none;
 }
 .map-group-coverage .group-load {
     margin-block-end: 0;
@@ -33,16 +43,4 @@
 }
 .map-path-geography p {
     margin-block-start: 0.25rem;
-}
-.map-group-detail {
-    overflow: auto;
-    overscroll-behavior: contain;
-    scrollbar-gutter: stable;
-}
-.map-group-detail > .group-line {
-    margin: 0.375rem var(--ks-reception-padding);
-}
-.map-group-detail > .reception-packet-overview {
-    block-size: auto;
-    overflow: visible;
 }

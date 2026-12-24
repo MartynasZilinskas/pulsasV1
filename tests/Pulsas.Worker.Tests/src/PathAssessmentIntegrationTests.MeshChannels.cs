@@ -732,15 +732,27 @@ public partial class PathAssessmentIntegrationTests
         }
             .OrderByDescending(row => row.Id)
             .ToArray();
+        var lookup = new TrafficReadInterceptor(command =>
+        {
+            // The first-arrival window must not rank unrelated messages.
+            Assert.Matches(
+                """(?s)ROW_NUMBER\(\).*?WHERE [^)]*"ChatMessageId" = ANY""",
+                command.CommandText
+            );
+        });
+        var byId = new MeshChannelReadManager(
+            new ChannelReadTestFactory(() => database.CreateDbContext(lookup))
+        );
         Assert.Equal(
             sameArrival,
             (
-                await reads.ReadPublicMessagesByIdAsync(
+                await byId.ReadPublicMessagesByIdAsync(
                     [sameArrival[0].Id, sameArrival[1].Id, orphanId],
                     token
                 )
             ).OrderByDescending(row => row.Id)
         );
+        Assert.Equal(1, lookup.Count);
         Assert.Equal(
             sameArrival[0],
             Assert.Single(await reads.ReadLatestMessagesAsync([channelId, emptyId], token))

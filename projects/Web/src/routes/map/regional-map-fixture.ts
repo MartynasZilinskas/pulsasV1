@@ -56,7 +56,10 @@ function makeRegionalAnchors(): readonly EvidenceAnchor[] {
             id: `regional-${number}`,
             name: `${city} ${number}`,
             role: roles[index % roles.length],
-            publicKey: "",
+            publicKey: number.repeat(16),
+            regionCode: index < 36 ? "KLP" : null,
+            observer: index % 4 === 0,
+            warning: index % 5 === 0,
             coordinates: [
                 longitude + (random() - 0.5) * spread,
                 latitude + (random() - 0.5) * spread,

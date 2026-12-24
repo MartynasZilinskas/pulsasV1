@@ -13,6 +13,7 @@ import {
 } from "../../receptions/investigation-search";
 import { nextPage, packetGraphQL, receptionRow } from "../../receptions/packet-data";
 import { groupSelection } from "../../receptions/packet-groups";
+import { pathBranches } from "../../receptions/path-branches";
 import { useReceptionTraffic } from "../../receptions/use-reception-traffic";
 import { useReceptionDetail } from "../packets/packet-overview";
 import { useGroupHistory } from "../packets/use-group-history";
@@ -77,17 +78,14 @@ function useMapEvidence(
     group: PacketTableRow | undefined,
     anchors: ReadonlyMap<string, LocatedMapAnchor>,
 ) {
-    const { search } = useInvestigationSearch();
-    const full = search.evidence === "all";
-    const selected = useSelectedReception(group?.id, full);
+    const { search, updateSearch } = useInvestigationSearch();
+    const selected = useSelectedReception(group?.id, true);
     const path = selected.data?.pathKey ?? search.path;
-    const [isolation, setIsolation] = useState<string>();
-    const isolated = !!path && isolation === `${group?.id}:${path}`;
     const id = group?.id;
     const variables: GroupMapPageQueryVariables = {
         id: id!,
         ...groupSelection(search),
-        scope: full ? "FULL" : "MATCHING",
+        scope: "FULL",
     };
     const page = usePages(
         ["map", variables],
@@ -95,11 +93,7 @@ function useMapEvidence(
         !!group,
     );
     const scoped = { ...variables, path };
-    const specific =
-        !!group &&
-        !!path &&
-        page.more &&
-        (isolated || !page.items.some((item) => item.pathKey === path));
+    const specific = !!group && !!path && page.more;
     const extra = usePages(
         ["map-path", scoped],
         (after, signal) => mapPage({ ...scoped, after }, signal),
@@ -110,6 +104,16 @@ function useMapEvidence(
         const byId = new Map([...page.items, ...extra.items].map((item) => [item.id, item]));
         return [...byId.values()];
     }, [page.items, extra.items, specific]);
+    const [palette, setPalette] = useState(() => ({ id, branches: pathBranches([]) }));
+    const branches = useMemo(
+        () =>
+            pathBranches(
+                rows.map(({ pathKey }) => pathKey),
+                palette.id === id ? palette.branches : undefined,
+            ),
+        [id, rows, palette],
+    );
+    if (palette.id !== id || palette.branches !== branches) setPalette({ id, branches });
     const [readAssessment] = useState(assessmentReader);
     const routes = useQueries({
         queries: rows.map(({ id }) => ({
@@ -125,15 +129,30 @@ function useMapEvidence(
         const byId = new Map<string, StoredRoute>(
             routes.items.map((item) => [item.id, item.pathAssessment]),
         );
-        return groupGeography(rows, byId, anchors, path, isolated);
-    }, [rows, routes.items, anchors, path, isolated]);
+        return groupGeography(rows, byId, anchors, path, branches);
+    }, [rows, routes.items, anchors, path, branches]);
     return {
         ...geography,
-        isolated,
-        setIsolated: (value: boolean) =>
-            setIsolation(value && path ? `${group?.id}:${path}` : undefined),
+        inspectedReceptionId:
+            search.inspect === "reception" &&
+            selected.isSuccess &&
+            !selected.isStale &&
+            selected.fetchStatus === "idle"
+                ? selected.data?.id
+                : undefined,
+        isolated: !!path,
+        showAllPaths: () =>
+            updateSearch(
+                (current) => ({
+                    ...current,
+                    path: undefined,
+                    reception: undefined,
+                    inspect: undefined,
+                }),
+                { replace: true },
+            ),
         loaded: routes.items.length,
-        total: full ? (group?.group?.fullReceptionCount ?? 0) : (group?.group?.receptionCount ?? 0),
+        total: group?.group?.fullReceptionCount ?? 0,
         more: page.more,
         refreshing: page.refreshing || (specific && extra.refreshing),
         loading: page.loading || (specific && extra.loading) || routes.loading,
@@ -169,9 +188,13 @@ export function useMapGroups(anchors: ReadonlyMap<string, LocatedMapAnchor>) {
     const receptions = useReceptionTraffic(!groups);
     const [filtersOpen, setFiltersOpen] = useState(false);
     const filters = usePacketFilters(receptions.range, filtersOpen);
-    const grouped = useGroupHistory(search);
+    const grouped = useGroupHistory({ ...search, evidence: "all" });
     const group = search.group ? grouped.selected : undefined;
-    const detail = useReceptionDetail(search.group ? undefined : search.reception);
+    const evidence = useMapEvidence(group, anchors);
+    const receptionId = search.group ? evidence.inspectedReceptionId : search.reception;
+    const detail = useReceptionDetail(receptionId);
+    const reception =
+        detail.data && detail.data.id === receptionId ? receptionRow(detail.data) : undefined;
     const selectedId = search.group ?? search.reception;
     const list = { ...receptions, ...(groups ? grouped.traffic : {}), mode };
     const row: PacketTableRow | undefined =
@@ -179,27 +202,29 @@ export function useMapGroups(anchors: ReadonlyMap<string, LocatedMapAnchor>) {
             (row): row is PacketTableRow => !("status" in row) && row.id === selectedId,
         ) ??
         group ??
-        (detail.data ? receptionRow(detail.data) : undefined);
+        (search.group ? undefined : reception);
     const { previousView: previous } = usePacketPresentation(list, receptions.resetKey, selectedId);
-    const { setMode, modeCheck } = usePacketMode(row, grouped.detail);
+    const { setMode, modeCheck } = usePacketMode(row, grouped.detail, true);
     useEffect(() => {
         if (groups && !search.group && row?.sharedPayloadId)
             updateSearch((current) => ({ ...current, group: row.sharedPayloadId ?? undefined }), {
                 replace: true,
             });
     }, [groups, search.group, row, updateSearch]);
-    const evidence = useMapEvidence(group, anchors);
+    const active = search.inspect === "reception" ? reception : search.group ? group : row;
+    const activeId = search.inspect === "reception" ? search.reception : selectedId;
     return {
         traffic: previous?.list ?? list,
+        now: receptions.referenceTime,
         filters: { ...filters, open: filtersOpen, setOpen: setFiltersOpen },
         groups,
         setMode,
         modeCheck,
         switching: !!previous,
         selectedId: previous ? previous.selectedId : selectedId,
-        selectedScope: row?.id === selectedId ? row?.scope : undefined,
+        selectedScope: active?.id === activeId ? active?.scope : undefined,
         retryRefresh: groups && grouped.refreshError ? grouped.retryRefresh : undefined,
-        refreshing: grouped.detail.isFetching,
+        refreshing: grouped.detail.isRefetching,
         activate: (next: PacketTableRow, replace = false) => {
             if (previous || next.id === selectedId) return;
             updateSearch(

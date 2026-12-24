@@ -10,7 +10,8 @@ public static class ChatConfiguration
 {
     public static ImmutableArray<ConfiguredChannel> Read(
         IConfiguration configuration,
-        string? fixtureHashtag = null
+        string? fixtureHashtag = null,
+        bool includeSimulationLab = false
     )
     {
         var chat = configuration.GetSection("chat");
@@ -45,6 +46,10 @@ public static class ChatConfiguration
         if (fixtureHashtag is not null && names.Add(fixtureHashtag))
         {
             AddHashtag(fixtureHashtag);
+        }
+        if (includeSimulationLab && names.Add("#pulsas-lab"))
+        {
+            AddHashtag("#pulsas-lab");
         }
         var explicitChannels = chat.GetSection("explicit");
         if (explicitChannels.Value is not null and not "")

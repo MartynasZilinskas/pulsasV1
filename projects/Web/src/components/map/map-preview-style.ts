@@ -6,9 +6,11 @@ import type {
     SymbolLayerSpecification,
 } from "maplibre-gl";
 import { nodeRoles, type NodeRole } from "../nodes/node-role";
+import { branchColor } from "../../receptions/path-branches";
 import type { MapPreviewTheme } from "./map-preview-basemap-style";
 
 export const markerLayer = "preview-marker";
+const dotLayer = "preview-dot";
 export const gapLayer = "preview-gap";
 export const gapHopLayer = "preview-gap-hop";
 export const pathLayer = "preview-path";
@@ -26,6 +28,7 @@ export const hopLayer = "preview-hop-number";
 export const ambiguousLayer = "preview-ambiguous";
 export const chosenSource = "preview-chosen";
 export const intendedAreaSource = "intended-area";
+export const neighborSource = "preview-neighbors";
 export const flowSource = "preview-flow";
 export const flowLayers = [
     "preview-flow-trail",
@@ -43,6 +46,8 @@ const palettes = {
         intendedArea: "#574184",
         strong: "#165e47",
         weak: "#8b5719",
+        shared: "#4e5e70",
+        neighbor: "#574184",
         flow: "#a24319",
         ink: "#232a30",
         casing: "#ffffff",
@@ -55,6 +60,8 @@ const palettes = {
         intendedArea: "#dec8ff",
         strong: "#92e4bc",
         weak: "#ffca82",
+        shared: "#bfccdc",
+        neighbor: "#dec8ff",
         flow: "#ff9f78",
         ink: "#cccccc",
         casing: "#1f1f1f",
@@ -78,7 +85,11 @@ const isWeak = ["==", ["get", "confidence"], "weak"] satisfies FilterSpecificati
 const isGap = ["==", ["get", "presentation"], "gap"] satisfies FilterSpecification;
 const isNode = ["all", ["!", isGap], ["!", ["has", "point_count"]]] satisfies FilterSpecification;
 const isEvidence = ["has", "confidence"] satisfies FilterSpecification;
+const isBranch = ["has", "branch"] satisfies FilterSpecification;
+const dotRadius = ["case", isEvidence, 6, 5] satisfies ExpressionSpecification;
+const dotStrokeWidth = ["case", isEvidence, 0, 2] satisfies ExpressionSpecification;
 const isCandidate = ["all", isNode, isEvidence] satisfies FilterSpecification;
+const isRouteCandidate = ["all", isCandidate, ["!", isBranch]] satisfies FilterSpecification;
 const isOrdinaryNode = ["all", isNode, ["!", isEvidence]] satisfies FilterSpecification;
 const isAmbiguous = ["==", ["get", "ambiguous"], true] satisfies FilterSpecification;
 
@@ -93,7 +104,12 @@ function roleBadgeImage(
     ] satisfies ExpressionSpecification;
     const suffix = theme === "dark" ? "-dark" : "";
     return includeConfidence
-        ? ["concat", role, ["case", isEvidence, ["case", isWeak, "-weak", "-strong"], ""], suffix]
+        ? [
+              "concat",
+              role,
+              ["case", isRouteCandidate, ["case", isWeak, "-weak", "-strong"], ""],
+              suffix,
+          ]
         : ["concat", role, suffix];
 }
 
@@ -107,11 +123,24 @@ const nameLayout: SymbolLayerSpecification["layout"] = {
     "text-offset": [0, 15 / 12],
 };
 const evidenceNameLayout: SymbolLayerSpecification["layout"] = {
-    "text-field": ["get", "name"],
+    // Keep a group's name and hop roles together so colliding labels yield as a unit.
+    "text-field": [
+        "case",
+        isBranch,
+        ["concat", ["get", "name"], "\n", ["get", "hopLabel"]],
+        ["get", "name"],
+    ],
+    "symbol-sort-key": ["case", ["all", isBranch, isWeak], 1, 0],
     "text-font": ["sans-serif"],
     "text-size": nameSize,
     "text-anchor": "top",
-    "text-offset": ["step", ["zoom"], ["literal", [0, 1.65]], roleZoom, ["literal", [0, 20 / 12]]],
+    "text-offset": [
+        "step",
+        ["zoom"],
+        ["case", isBranch, ["literal", [0, 1]], ["literal", [0, 1.65]]],
+        roleZoom,
+        ["case", isBranch, ["literal", [0, 1.5]], ["literal", [0, 20 / 12]]],
+    ],
     "text-justify": "center",
     "text-max-width": 14,
     "text-padding": 3,
@@ -145,13 +174,22 @@ const ambiguityLayout: SymbolLayerSpecification["layout"] = {
 };
 const lineWidth = 4;
 const casingWidth = 8;
+const branchCasingWidth = 5;
 const possibleDashes = [8, 6];
+
+export function branchProperties(branch: number) {
+    if (branch < 0) return { branch };
+    const { light, dark } = branchColor(branch);
+    return { branch, branchLight: light, branchDark: dark };
+}
 
 export function offlineStyle(theme: MapPreviewTheme = "light"): StyleSpecification {
     const {
         intendedArea,
         strong: strongColor,
         weak: weakColor,
+        shared,
+        neighbor,
         flow: flowColor,
         ink,
         casing,
@@ -190,7 +228,19 @@ export function offlineStyle(theme: MapPreviewTheme = "light"): StyleSpecificati
         0,
         1,
     ] satisfies ExpressionSpecification;
-    const confidenceInk = ["case", isWeak, weakColor, strongColor] as const;
+    const branchInk = [
+        "coalesce",
+        ["get", theme === "dark" ? "branchDark" : "branchLight"],
+        shared,
+    ] satisfies ExpressionSpecification;
+    const confidenceInk = [
+        "case",
+        isBranch,
+        branchInk,
+        isWeak,
+        weakColor,
+        strongColor,
+    ] satisfies ExpressionSpecification;
     return {
         version: 8,
         transition: { duration: 0, delay: 0 },
@@ -205,6 +255,7 @@ export function offlineStyle(theme: MapPreviewTheme = "light"): StyleSpecificati
             },
             paths: { type: "geojson", data: empty },
             [intendedAreaSource]: { type: "geojson", data: empty },
+            [neighborSource]: { type: "geojson", data: empty },
             [chosenSource]: { type: "geojson", promoteId: previewId, data: empty },
             [flowSource]: { type: "geojson", data: empty },
         },
@@ -213,7 +264,7 @@ export function offlineStyle(theme: MapPreviewTheme = "light"): StyleSpecificati
                 id: "intended-area-fill",
                 source: intendedAreaSource,
                 type: "fill",
-                paint: { "fill-color": intendedArea, "fill-opacity": 0.1 },
+                paint: { "fill-color": intendedArea, "fill-opacity": 0.05 },
             },
             {
                 id: "intended-area-outline",
@@ -221,6 +272,32 @@ export function offlineStyle(theme: MapPreviewTheme = "light"): StyleSpecificati
                 type: "line",
                 layout: { "line-join": "round" },
                 paint: { "line-color": intendedArea, "line-width": 2.5 },
+            },
+            {
+                id: "preview-neighbor",
+                source: neighborSource,
+                type: "line",
+                paint: {
+                    "line-color": neighbor,
+                    "line-width": ["interpolate", ["linear"], ["zoom"], 6, 1, labelZoom, 2],
+                    "line-opacity": 0.7,
+                },
+            },
+            {
+                id: "preview-neighbor-direction",
+                source: neighborSource,
+                type: "symbol",
+                minzoom: roleZoom,
+                layout: {
+                    "symbol-placement": "line-center",
+                    "text-field": ["case", ["get", "bidirectional"], "↔", "→"],
+                    "text-font": ["sans-serif"],
+                    "text-size": 17,
+                    "text-rotation-alignment": "map",
+                    "text-keep-upright": false,
+                    "text-padding": 6,
+                },
+                paint: { ...textPaint, "text-color": neighbor },
             },
             // Dash units are multiples of stroke width; the casing and ink share the same pixel pattern.
             {
@@ -231,7 +308,7 @@ export function offlineStyle(theme: MapPreviewTheme = "light"): StyleSpecificati
                 layout: { "line-cap": "butt", "line-join": "round" },
                 paint: {
                     "line-color": casing,
-                    "line-width": casingWidth,
+                    "line-width": ["case", isBranch, branchCasingWidth, casingWidth],
                     "line-dasharray": possibleDashes.map((length) => length / casingWidth),
                 },
             },
@@ -242,8 +319,8 @@ export function offlineStyle(theme: MapPreviewTheme = "light"): StyleSpecificati
                 filter: isWeak,
                 layout: { "line-cap": "butt", "line-join": "round" },
                 paint: {
-                    "line-color": weakColor,
-                    "line-width": lineWidth,
+                    "line-color": confidenceInk,
+                    "line-width": ["case", isBranch, branchCasingWidth / 2, lineWidth],
                     "line-dasharray": possibleDashes.map((length) => length / lineWidth),
                 },
             },
@@ -253,7 +330,10 @@ export function offlineStyle(theme: MapPreviewTheme = "light"): StyleSpecificati
                 type: "line",
                 filter: ["!", isWeak],
                 layout: { "line-cap": "round", "line-join": "round" },
-                paint: { "line-color": casing, "line-width": casingWidth },
+                paint: {
+                    "line-color": casing,
+                    "line-width": ["case", isBranch, branchCasingWidth, casingWidth],
+                },
             },
             {
                 id: pathLayer,
@@ -261,7 +341,10 @@ export function offlineStyle(theme: MapPreviewTheme = "light"): StyleSpecificati
                 type: "line",
                 filter: ["!", isWeak],
                 layout: { "line-cap": "round", "line-join": "round" },
-                paint: { "line-color": strongColor, "line-width": lineWidth },
+                paint: {
+                    "line-color": confidenceInk,
+                    "line-width": ["case", isBranch, 3, lineWidth],
+                },
             },
             {
                 id: "preview-flow-trail",
@@ -306,15 +389,40 @@ export function offlineStyle(theme: MapPreviewTheme = "light"): StyleSpecificati
                 source: "markers",
                 type: "circle",
                 maxzoom: roleZoom,
-                filter: isCandidate,
+                filter: isRouteCandidate,
                 paint: {
                     "circle-radius": 10,
                     "circle-color": casing,
-                    "circle-stroke-color": [...confidenceInk],
+                    "circle-stroke-color": confidenceInk,
                     "circle-stroke-width": 2.5,
                 },
             },
-            // Keep generous hit areas in the role band, where a separate layer draws the smaller face.
+            {
+                id: dotLayer,
+                source: "markers",
+                type: "circle",
+                maxzoom: roleZoom,
+                filter: isNode,
+                paint: {
+                    "circle-radius": dotRadius,
+                    "circle-color": dotFill,
+                    "circle-stroke-color": theme === "dark" ? casing : white,
+                    "circle-stroke-width": dotStrokeWidth,
+                },
+            },
+            {
+                id: "preview-branch",
+                source: "markers",
+                type: "circle",
+                filter: ["all", isNode, isBranch],
+                paint: {
+                    "circle-radius": ["step", ["zoom"], 6, roleZoom, 13],
+                    "circle-color": branchInk,
+                    "circle-stroke-color": white,
+                    "circle-stroke-width": 1.5,
+                },
+            },
+            // A zoom-dependent opacity can reveal the larger hit radius while tiles change.
             {
                 id: markerLayer,
                 source: "markers",
@@ -324,21 +432,13 @@ export function offlineStyle(theme: MapPreviewTheme = "light"): StyleSpecificati
                     "circle-radius": [
                         "step",
                         ["zoom"],
-                        ["case", isEvidence, 6, 5],
+                        dotRadius,
                         roleZoom,
                         ["case", isEvidence, 16, 18],
                     ],
-                    "circle-color": ["step", ["zoom"], dotFill, roleZoom, roleFill],
-                    "circle-stroke-color": [
-                        "step",
-                        ["zoom"],
-                        theme === "dark" ? casing : white,
-                        roleZoom,
-                        roleEdge,
-                    ],
-                    "circle-stroke-width": ["case", isEvidence, 0, 2],
-                    "circle-opacity": ["step", ["zoom"], 1, roleZoom, 0],
-                    "circle-stroke-opacity": ["step", ["zoom"], 1, roleZoom, 0],
+                    "circle-stroke-width": dotStrokeWidth,
+                    "circle-opacity": 0,
+                    "circle-stroke-opacity": 0,
                 },
             },
             {
@@ -370,9 +470,9 @@ export function offlineStyle(theme: MapPreviewTheme = "light"): StyleSpecificati
                 id: hopLayer,
                 source: "markers",
                 type: "symbol",
-                filter: isCandidate,
+                filter: isRouteCandidate,
                 layout: hopLayout,
-                paint: { ...textPaint, "text-color": [...confidenceInk] },
+                paint: { ...textPaint, "text-color": confidenceInk },
             },
             {
                 id: ambiguousLayer,
@@ -475,7 +575,7 @@ export function offlineStyle(theme: MapPreviewTheme = "light"): StyleSpecificati
                 paint: {
                     "circle-radius": 14,
                     "circle-color": casing,
-                    "circle-stroke-color": [...confidenceInk],
+                    "circle-stroke-color": confidenceInk,
                     "circle-stroke-width": 3,
                 },
             },
@@ -525,11 +625,10 @@ export function offlineStyle(theme: MapPreviewTheme = "light"): StyleSpecificati
                     "icon-allow-overlap": true,
                     "icon-ignore-placement": true,
                     "text-offset": [
-                        "step",
-                        ["zoom"],
-                        ["literal", [0, 26 / 12]],
-                        roleZoom,
-                        ["case", isEvidence, ["literal", [0, 22 / 12]], ["literal", [0, 20 / 12]]],
+                        "case",
+                        isEvidence,
+                        ["literal", [0, 22 / nameSize]],
+                        ["literal", [0, 20 / nameSize]],
                     ],
                 },
                 paint: {
@@ -547,7 +646,7 @@ export function offlineStyle(theme: MapPreviewTheme = "light"): StyleSpecificati
                     ...hopLayout,
                     "text-offset": [0, -15.5 / 12],
                 },
-                paint: { ...textPaint, "text-color": [...confidenceInk] },
+                paint: { ...textPaint, "text-color": confidenceInk },
             },
             {
                 id: raisedAmbiguousLayer,
@@ -609,6 +708,7 @@ export function excludeRaisedLabels(
             ![chosenSource, "markers"].includes(String(layer.source)) ||
             [
                 markerLayer,
+                dotLayer,
                 raisedLayer,
                 clusterLayer,
                 "preview-cluster-count",

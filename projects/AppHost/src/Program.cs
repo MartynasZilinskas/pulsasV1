@@ -74,44 +74,61 @@ if (builder.ExecutionContext.IsRunMode)
     var mqttEndpoint = ReferenceExpression.Create($"{mqtt.GetEndpoint("ws")}/mqtt");
 
     worker.WithEnvironment("DummyMqtt__Endpoint", mqttEndpoint).WaitFor(mqtt);
-    if (builder.Configuration["TrafficGenerator:Scenario"] is null or "Lithuania")
-    {
-        string[] regions = ["VNO", "KUN", "PLQ", "SQQ"];
-        if (builder.Environment.IsDevelopment())
-        {
-            var catalogue = Path.GetFullPath(
-                "../../geography/catalogue.json",
-                builder.AppHostDirectory
-            );
-            databaseSetup.WithEnvironment("GeographyCatalogue", catalogue);
-            gateway.WithEnvironment("GeographyCatalogue", catalogue);
-            worker.WithEnvironment("GeographyCatalogue", catalogue);
-        }
-        var primary = builder.Configuration["DummyMqtt:Region"] ?? "VNO";
-        if (!builder.Configuration.GetSection("DummyMqtt:AdditionalRegions").GetChildren().Any())
-        {
-            worker.WithEnvironment("DummyMqtt__Region", primary);
-            var index = 0;
-            foreach (var region in regions.Where(code => code != primary))
-            {
-                worker.WithEnvironment($"DummyMqtt__AdditionalRegions__{index++}", region);
-            }
-        }
-    }
-    if (builder.Environment.IsDevelopment())
-    {
-        worker
-            .WithEnvironment("AspireFixture__PublicHashtag", "#test")
-            .WithEnvironment("AspireFixture__PublicScope", "#lt");
-    }
-
-    builder
+    var traffic = builder
         .AddDotnetProject("traffic-generator", "../TrafficGenerator/Pulsas.TrafficGenerator.csproj")
         .WithEnvironment("TrafficGenerator__Endpoint", mqttEndpoint)
         .WithHttpHealthCheck("/health")
         .WaitFor(worker)
         .WithHttpCommand("/traffic/start", "Start traffic", commandName: "start-traffic")
         .WithHttpCommand("/traffic/stop", "Stop traffic", commandName: "stop-traffic");
+    var scenario = builder.Configuration["TrafficGenerator:Scenario"] ?? "Lithuania";
+    if (builder.Environment.IsDevelopment() || scenario == "Lithuania")
+    {
+        // A dashboard run can switch between single-feed and regional profiles.
+        var primary = builder.Configuration["DummyMqtt:Region"] ?? "VNO";
+        var additional = builder
+            .Configuration.GetSection("DummyMqtt:AdditionalRegions")
+            .GetChildren()
+            .Select(c => c.Value!)
+            .ToArray();
+        if (additional.Length == 0)
+        {
+            string[] regions = ["VNO", "KUN", "PLQ", "SQQ"];
+            additional = regions.Where(code => code != primary).ToArray();
+        }
+        worker.WithEnvironment("DummyMqtt__Region", primary);
+        traffic.WithEnvironment("TrafficGenerator__ReceivingRegions__0", primary);
+        for (var i = 0; i < additional.Length; i++)
+        {
+            worker.WithEnvironment($"DummyMqtt__AdditionalRegions__{i}", additional[i]);
+            traffic.WithEnvironment($"TrafficGenerator__ReceivingRegions__{i + 1}", additional[i]);
+        }
+        traffic.WithEnvironment(
+            "TrafficGenerator__Region",
+            builder.Configuration["TrafficGenerator:Region"] ?? primary
+        );
+    }
+    if (builder.Environment.IsDevelopment())
+    {
+        var catalogue = Path.GetFullPath(
+            "../../geography/catalogue.json",
+            builder.AppHostDirectory
+        );
+        databaseSetup.WithEnvironment("GeographyCatalogue", catalogue);
+        gateway.WithEnvironment("GeographyCatalogue", catalogue);
+        worker
+            .WithEnvironment("GeographyCatalogue", catalogue)
+            .WithEnvironment("AspireFixture__LithuaniaChat", "true")
+            .WithEnvironment("AspireFixture__PublicHashtag", "#test")
+            .WithEnvironment("AspireFixture__PublicScope", "#lt");
+        traffic.WithEnvironment("TrafficGenerator__Scenario", scenario);
+        var inventory = builder.Configuration["TrafficGenerator:Inventory"];
+        if (!string.IsNullOrWhiteSpace(inventory))
+        {
+            traffic.WithEnvironment("TrafficGenerator__Inventory", inventory);
+        }
+        TrafficCommands.Add(traffic, !string.IsNullOrWhiteSpace(inventory));
+    }
 
     var studio = builder
         .AddContainer("drizzle-studio", "ghcr.io/drizzle-team/gateway", "1.7.0")

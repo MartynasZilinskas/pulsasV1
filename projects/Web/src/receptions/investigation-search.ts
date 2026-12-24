@@ -4,6 +4,7 @@ import {
     useNavigate,
     type AnyRouteMatch,
 } from "@tanstack/react-router";
+import { createContext, use, useCallback } from "react";
 import type { MeshPacketType } from "../generated/graphql.ts";
 import { packetTypes } from "./packet-data.ts";
 import { parsePacketSearch } from "./packet-search.ts";
@@ -205,24 +206,31 @@ export function validateInvestigationSearch(input: Record<string, unknown>): Inv
     };
 }
 
+export const InspectorSearch = createContext<ReturnType<typeof useRouteSearch> | null>(null);
+
 export function useInvestigationSearch() {
+    const route = useRouteSearch();
+    return use(InspectorSearch) ?? route;
+}
+
+function useRouteSearch() {
     const route = useMatches({ select: presentedInvestigation });
     const search: InvestigationSearch = route?.search ?? {};
     const navigate = useNavigate();
-    return {
-        search,
-        updateSearch(
+    const routeId = route?.routeId;
+    const updateSearch = useCallback(
+        (
             update: (current: InvestigationSearch) => InvestigationSearch,
             { replace = false, submitPacketSearch = false } = {},
-        ) {
-            if (!route) return;
+        ) => {
+            if (!routeId) return;
             const next = update(search);
             // Keep the result chain out of the shareable URL and carry it across perspectives.
             const submission = submitPacketSearch
                 ? crypto.getRandomValues(new Uint32Array(4)).join("-")
                 : undefined;
             void navigate({
-                to: route.routeId === investigationRoutes.map ? "/map" : "/packets",
+                to: routeId === investigationRoutes.map ? "/map" : "/packets",
                 search: { ...search, ...investigationSearchParams(next) },
                 state: (previous) => ({
                     inspectedReception:
@@ -238,5 +246,7 @@ export function useInvestigationSearch() {
                 hash: true,
             });
         },
-    };
+        [navigate, routeId, search],
+    );
+    return { search, updateSearch };
 }

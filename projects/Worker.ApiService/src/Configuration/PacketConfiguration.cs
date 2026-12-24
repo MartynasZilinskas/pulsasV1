@@ -36,12 +36,30 @@ public class PacketConfiguration
     )
     {
         using var snapshot = ConfigurationSnapshot.Read(configuration);
+        var lithuaniaChat = isDevelopment && snapshot.GetValue<bool>("AspireFixture:LithuaniaChat");
+        // Even an empty or null chat declaration overrides the development defaults.
+        var hasChat = snapshot
+            .GetChildren()
+            .Any(c => c.Key.Equals("chat", StringComparison.OrdinalIgnoreCase));
+        using var defaults =
+            lithuaniaChat && !hasChat
+                ? (ConfigurationRoot)
+                    new ConfigurationBuilder()
+                        .AddJsonFile(
+                            Path.Combine(AppContext.BaseDirectory, "configuration", "chat.json")
+                        )
+                        .Build()
+                : null;
         var regions = GeographyConfiguration.ReadRegions(snapshot);
         var groups = GeographyConfiguration.ReadGroups(snapshot, regions);
         return new(
-            ChatConfiguration.Read(snapshot, FixtureName("PublicHashtag")),
+            ChatConfiguration.Read(
+                defaults ?? snapshot,
+                FixtureName("PublicHashtag"),
+                includeSimulationLab: defaults is not null
+            ),
             ChatConfiguration.ReadExplicitKeyRevision(snapshot),
-            ScopeConfiguration.Read(snapshot, FixtureName("PublicScope")),
+            ScopeConfiguration.Read(snapshot, FixtureName("PublicScope"), lithuaniaChat),
             regions,
             groups,
             GeographyConfiguration.ReadDefault(snapshot, regions, groups)

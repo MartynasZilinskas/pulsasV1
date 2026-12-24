@@ -157,6 +157,7 @@ export function useAnchoredReceptions(
         rows,
         loadedReceptions: rows.length,
         anchorState: "ready" as const,
+        onJumpToStart: () => setChain({ ...chain, id: undefined }),
         resetKey: `${traffic.resetKey}/${chain.entry}`,
         historyReady: true,
         paginationKey: anchored.data.pages.length,

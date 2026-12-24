@@ -6,6 +6,27 @@ Aspire runs database setup before the Worker, then starts the generator once
 the Worker is ready. This adds missing region rows to the local development
 database without changing existing IDs, names or shapes.
 
+For live activity in **Channels**, select **Run scenario…** on `traffic-generator`,
+choose **Lithuania**, leave the numeric defaults and check **Run continuously
+until stopped**. Use **Status** to see the run ID, settings, completed cycles,
+rounds and report counts. **Stop traffic** cancels the run. **Replay** starts
+the last accepted settings under a new ID; it does not replay identical bytes.
+**Start traffic** still uses startup settings and runs once.
+
+The Development dashboard posts to `/traffic/run` with the following defaults:
+
+```json
+{"scenario":"Lithuania","rounds":12,"intervalMilliseconds":5000,"speed":1,"maxReportsPerSecond":25,"seed":42,"continuous":false}
+```
+
+Run and `POST /traffic/replay` require a loopback broker and return 409 while
+busy. An invalid selection does not replace the replay settings. Interactive
+runs use the current time, 1–1000 rounds, intervals of 1000–3600000 ms, speed
+0.01–1000 (Kaunas: 1) and 1–100 packet reports per second. The configured
+duration limit applies to each cycle. Only completed cycles repeat; a timeout
+or error ends the run. Observer identities persist but radio state resets.
+Configure `TrafficGenerator__Inventory` at startup to make Custom available.
+
 For isolated tests, use a disposable local MQTT broker and database, not a retained stack. The
 [Worker test setup](../../tests/Pulsas.Worker.Tests/README.md) describes the
 PostGIS/PGMQ image and required loopback endpoints. For manual runs migrate the
@@ -14,8 +35,9 @@ database first, then add each receiving region once (new UUID, `Code` such as
 Start the Worker with `DummyMqtt__Endpoint=ws://127.0.0.1:9001/mqtt`,
 `DummyMqtt__Region=KUN`, report delivery enabled, and the same database as
 Gateway for the single-region example below. For the default [`Lithuania`](#lithuania)
-scenario, use [all four receiving regions](#regional-runs). Configure `#test`
-for readable chat. Wait for the Worker subscription.
+scenario, use [all four receiving regions](#regional-runs) and the
+[Lithuania chat settings](#lithuania). Configure `#test` for the Kaunas example.
+Wait for the Worker subscription.
 Replace the example ports with those of your own disposable services.
 
 From the repository root, after restoring the declared dependencies:
@@ -49,7 +71,7 @@ leave newer advert metadata in place. Check `State` and `Error` for a failed run
 
 ## Scenario choices
 
-**Start traffic** runs `Lithuania` by default. To switch profiles, set
+**Start traffic** runs `Lithuania` by default. To change the startup profile, set
 `TrafficGenerator__Scenario` before launch. The examples below are synthetic
 choices, not reconstructed Beacon conversations or device outages.
 
@@ -71,7 +93,8 @@ choices, not reconstructed Beacon conversations or device outages.
   towns and a mobile client. Use all four receiving regions below.
 * `Conversations`: 12 rounds include signed local and scoped adverts, role and
   position changes, a stale advert, overlapping chats and a quiet opening.
-  Leave `#pulsas-lab` unconfigured to see opaque traffic alongside `#test`.
+  The Aspire fixture includes `#pulsas-lab`; omit it from a standalone Worker
+  to see opaque traffic alongside `#test`.
 * `Peers`: 13 rounds. Requests, responses, anonymous requests and PATH returns
   precede direct text and ACK cases. Routes include flood discovery, scoped
   direct, delay, no reply, stale routes, retries, replacement and flood fallback.
@@ -128,8 +151,24 @@ These are not historical boundaries, outage reports or RF predictions.
 ### Lithuania
 
 Aspire configures the four Worker subscriptions unless you specify your own
-`DummyMqtt__AdditionalRegions` list. For standalone
-runs, set them as shown above and configure `#test` for readable national chat.
+`DummyMqtt__AdditionalRegions` list. In Development it also enables the
+[25 public channels](../../configuration/chat.json) plus the other profiles’
+`#pulsas-lab` channel unless you supply your own
+`chat` section. For a standalone Worker with no other configuration, set the
+subscriptions as above, `PULSAS_SECRETS_PATH` to the absolute path of
+`configuration/chat.json`, `GeographyCatalogue` to the absolute path of
+`geography/catalogue.json` and `scopes__0__name=eu`.
+
+Each 12-round cycle sends 30 group messages, two or three per round, using the
+[channel guide](https://atvirastinklas.lt/zinynas/pokalbiu-kanalai). City channels
+use county scopes, regional channels use `#vno`, `#kun`, `#plq` or `#sqq`, and
+`#eu` and `#baltics` use `#eu`. `Public` and national channels use `#lt`.
+The extra `#testing` channel uses `#kun`, `#wardriving` has no fixed scope, and
+the `#emergency` message is a drill. Each rotation shuffles channels without
+replacement and draws new messages from a seeded sequence. Change the seed for
+a different sequence. County traffic stays in its city cluster, and regional
+traffic can traverse only that region’s corridors. Link loss still applies.
+
 The default run uses 12 rounds five seconds apart. To simulate a longer trip,
 start the generator on a disposable loopback broker, replacing
 `9001` with its WebSocket port. Keep the Worker and Gateway on the same
@@ -246,7 +285,7 @@ Refresh `/simulated-observers` to see the snapshot. Its stale threshold is
 
 ## Qualification and comparison
 
-The December 21, 2026 run used the uncommitted `pulsas-106-traffic-generator`
+The December 21, 2026 run predates the 25-channel rotation and used the uncommitted `pulsas-106-traffic-generator`
 worktree based on `ce86dac28cb39e00f206f8f2c93cc397a426896f`, .NET SDK 11.0.101,
 Node 24.22.1, the locked Web dependencies, `/usr/bin/chromium`, the repository's
 PostGIS/PGMQ image and Eclipse Mosquitto 2.0.22. No shared stack is needed.

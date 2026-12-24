@@ -252,7 +252,7 @@ public partial class PathAssessmentIntegrationTests
             socket,
             "nodes",
             """
-            subscription { meshNodeChanged { id name publicKey role sourceType hasAcceptedAdvert actsAsObserver advertPathPrefixWidth regionCode location { latitude longitude } } }
+            subscription { meshNodeChanged { id name publicKey role sourceType hasAcceptedAdvert actsAsObserver advertPathPrefixWidth regionCode lastReceivedAt location { latitude longitude } } }
             """,
             null,
             token
@@ -272,6 +272,7 @@ public partial class PathAssessmentIntegrationTests
         Assert.Equal("mqtt_broker", mqtt.GetProperty("sourceType").GetString());
         Assert.True(mqtt.GetProperty("actsAsObserver").GetBoolean());
         Assert.False(mqtt.GetProperty("hasAcceptedAdvert").GetBoolean());
+        Assert.Equal(JsonValueKind.Null, mqtt.GetProperty("lastReceivedAt").ValueKind);
         Assert.Equal(JsonValueKind.Null, mqtt.GetProperty("role").ValueKind);
         Assert.Equal(JsonValueKind.Null, mqtt.GetProperty("location").ValueKind);
         await AdvertiseAsync(observer, at, "station", 54000000, 25000000);
@@ -281,6 +282,7 @@ public partial class PathAssessmentIntegrationTests
         Assert.Equal("observed_advert", promoted.GetProperty("sourceType").GetString());
         Assert.True(promoted.GetProperty("hasAcceptedAdvert").GetBoolean());
         Assert.True(promoted.GetProperty("actsAsObserver").GetBoolean());
+        Assert.Equal(at, promoted.GetProperty("lastReceivedAt").GetDateTimeOffset());
         await AdvertiseAsync(advertiser, at, "first", 54000000, 25000000);
         var added = await ReadNodeAsync();
         Assert.Equal("ONE_BYTE", added.GetProperty("advertPathPrefixWidth").GetString());
@@ -444,6 +446,21 @@ public partial class PathAssessmentIntegrationTests
             .Select(n => n.Id)
             .SingleAsync(token);
         var peerId = await ReadNodeIdAsync(database, relay, token);
+        var registry = await PostGraphqlQueryAsync(
+            http,
+            "{ meshNodes(first: 100) { edges { node { id lastReceivedAt } } } }",
+            new { },
+            token
+        );
+        var arrivals = registry
+            .GetProperty("data")
+            .GetProperty("meshNodes")
+            .GetProperty("edges")
+            .EnumerateArray()
+            .Select(edge => edge.GetProperty("node"))
+            .ToDictionary(n => n.GetProperty("id").GetGuid(), n => n.GetProperty("lastReceivedAt"));
+        Assert.Equal(at.AddSeconds(15), arrivals[id].GetDateTimeOffset());
+        Assert.Equal(at, arrivals[peerId].GetDateTimeOffset());
         var activity = await ActivityAsync(id);
         Assert.Equal(at.AddSeconds(10), activity.GetProperty("firstSeenAt").GetDateTimeOffset());
         Assert.Equal(at.AddSeconds(15), activity.GetProperty("lastReceivedAt").GetDateTimeOffset());

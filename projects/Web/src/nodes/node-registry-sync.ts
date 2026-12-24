@@ -9,6 +9,7 @@ import type {
 } from "../generated/graphql.ts";
 import { closeGraphQLSocket, openGraphQLSocket } from "../graphql/socket.ts";
 import { applyRegistryPage, nodeRegistryStore, upsertMeshNode } from "./node-registry.ts";
+import { mergeLastReceived, pruneLastReceived } from "./use-last-received.ts";
 
 const nodeChanged = print(NodeRegistryChangesDocument);
 
@@ -87,8 +88,10 @@ function startRun(url: string) {
                     return;
                 }
                 nodeRegistryStore.setState({ syncStatus: "receiving" });
-                const node = result.data.meshNodeChanged;
-                if (!node) return;
+                const change = result.data.meshNodeChanged;
+                if (!change) return;
+                const { lastReceivedAt, ...node } = change;
+                mergeLastReceived([{ publicKey: node.publicKey, lastReceivedAt }]);
                 run.snapshot?.seenIds.add(node.id);
                 run.snapshot?.liveIds.add(node.id);
                 upsertMeshNode(node);
@@ -134,15 +137,26 @@ async function loadRegistry(run: RegistryRun) {
             if (current !== run) return;
 
             const { edges, pageInfo } = page.meshNodes;
-            const nodes = edges.map(({ node }) => node).filter((node) => !liveIds.has(node.id));
-            for (const node of nodes) seenIds.add(node.id);
+            // A live metadata change wins, but the page may have a later advert arrival.
+            const arrivals = [];
+            const nodes = [];
+            for (const edge of edges) {
+                const { lastReceivedAt, ...node } = edge.node;
+                arrivals.push({ publicKey: node.publicKey, lastReceivedAt });
+                seenIds.add(node.id);
+                if (!liveIds.has(node.id)) nodes.push(node);
+            }
+            mergeLastReceived(arrivals);
             applyRegistryPage(
                 nodes,
                 page.minimumAdvertPrefixBytes,
                 pageInfo.hasNextPage ? undefined : seenIds,
             );
 
-            if (!pageInfo.hasNextPage) return;
+            if (!pageInfo.hasNextPage) {
+                pruneLastReceived(nodeRegistryStore.getState().nodesById.values());
+                return;
+            }
             if (!pageInfo.endCursor || pageInfo.endCursor === after)
                 throw new Error("Node registry cursor did not advance");
             after = pageInfo.endCursor;

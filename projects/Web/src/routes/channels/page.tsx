@@ -17,38 +17,29 @@ import {
     useState,
     useSyncExternalStore,
     type KeyboardEvent,
-    type ReactElement,
     type Ref,
+    type RefObject,
 } from "react";
 import { ChannelDirectoryItem } from "../../components/channels/channel-directory-item";
 import { ChannelKindIcon } from "../../components/channels/channel-kind-icon";
-import {
-    ChannelMessageRow,
-    ChannelScopeBadge,
-} from "../../components/channels/channel-message-row";
-import { ObserverNodeFact } from "../../components/packets/observer-node-fact";
-import { PacketTypeBadge, type PacketTypeCode } from "../../components/packets/packet-type-badge";
-import { RouteBadge } from "../../components/packets/route-badge";
+import { ChannelMessageRow } from "../../components/channels/channel-message-row";
 import { LoadingState, SectionError, StateRegion } from "../../components/ui/generic-states";
-import { Panel, PanelHeader } from "../../components/ui/panel";
+import { Panel, PanelBody, PanelHeader, PanelIconButton } from "../../components/ui/panel";
 import {
     useChannels,
     useChannelMessages,
     useChannelTimeline,
     useLinkedMessage,
-    useMessageReceptions,
     type ChannelSummary,
     type Message,
-    type Packet,
-    type Reception,
 } from "./channel-data";
+import { ChannelInspector, useChannelGroup } from "./channel-inspector";
 import { ChannelsSplitLayout } from "./channels-split-layout";
 import "./page.css";
 
 const inlineEvidenceQuery = "(min-width: 64rem)";
 const phoneQuery = "(width < 48rem)";
 const evidenceId = "channel-message-evidence";
-const evidenceTitleId = "channels-evidence-title";
 const drawerPhysics = { response: 0.07 };
 
 function subscribeToLayout(notify: () => void) {
@@ -82,324 +73,105 @@ function ExactTime({ value }: { value: string | null }) {
     );
 }
 
-function PacketFacts({ packet }: { packet: Packet }) {
-    return (
-        <>
-            <div className="channel-packet-heading">
-                <h4>
-                    <code>{packet.code}</code>
-                </h4>
-                <PacketTypeBadge code={packet.payloadType as PacketTypeCode} passive />
-                <RouteBadge route={packet.route} />
-                <ChannelScopeBadge name={packet.scopeName} code={packet.unresolvedScopeCode} />
-            </div>
-            <dl className="channel-evidence-facts">
-                <div>
-                    <dt>
-                        {packet.route === "direct" || packet.route === "transportDirect"
-                            ? "Remaining route"
-                            : "Flood history"}
-                    </dt>
-                    <dd>
-                        <code className="channel-packet-prefixes">
-                            {packet.path === null
-                                ? "Unavailable"
-                                : packet.path.length
-                                  ? packet.path.join(" → ")
-                                  : "Empty path"}
-                        </code>
-                    </dd>
-                </div>
-                <div>
-                    <dt>Prefix width</dt>
-                    <dd>
-                        {packet.prefixWidth} {packet.prefixWidth === 1 ? "byte" : "bytes"}
-                    </dd>
-                </div>
-            </dl>
-        </>
-    );
-}
-
-function ReceptionRow({ reception }: { reception: Reception }) {
-    return (
-        <li className="channel-reception" data-reception-id={reception.id}>
-            <dl className="channel-evidence-facts">
-                <div>
-                    <dt>Observer</dt>
-                    <dd>
-                        {reception.observer ? (
-                            <>
-                                <span>{reception.observer.name ?? "Unnamed observer"}</span>
-                                <code className="channel-observer-key">
-                                    {reception.observer.publicKey}
-                                </code>
-                            </>
-                        ) : (
-                            "Unknown observer"
-                        )}
-                    </dd>
-                </div>
-                {reception.observer && <ObserverNodeFact node={reception.observer.matchingNode} />}
-                <div>
-                    <dt>Arrived</dt>
-                    <dd>
-                        <ExactTime value={reception.arrivedAt} />
-                    </dd>
-                </div>
-                <div>
-                    <dt>Heard</dt>
-                    <dd>
-                        <ExactTime value={reception.heardAt} />
-                    </dd>
-                </div>
-                <div>
-                    <dt>Signal</dt>
-                    <dd>
-                        RSSI {reception.rssi === null ? "unknown" : `${reception.rssi} dBm`} · SNR{" "}
-                        {reception.snr === null ? "unknown" : `${reception.snr} dB`}
-                    </dd>
-                </div>
-                {reception.decodeError && (
-                    <div>
-                        <dt>Decode error</dt>
-                        <dd>{reception.decodeError}</dd>
-                    </div>
-                )}
-            </dl>
-        </li>
-    );
-}
-
-const closeEvidenceIcon = (
-    <svg
-        aria-hidden="true"
-        focusable="false"
-        viewBox="0 0 24 24"
-        fill="none"
-        stroke="currentColor"
-        strokeWidth="2"
-        strokeLinecap="round"
-    >
-        <path d="m6 6 12 12M6 18 18 6" />
-    </svg>
-);
-
-function EvidenceHeader({ title, close }: { title: ReactElement; close: ReactElement }) {
-    return (
-        <PanelHeader
-            className="channels-pane-header channels-evidence-header"
-            title={title}
-            trailing={close}
-        />
-    );
-}
-
-function InlineEvidence({
-    children,
-    focusHeading,
-    onClose,
-}: {
-    children: ReactElement;
-    focusHeading: boolean;
-    onClose: () => void;
-}) {
-    const heading = useRef<HTMLHeadingElement>(null);
-    useLayoutEffect(() => {
-        if (focusHeading) heading.current?.focus({ preventScroll: true });
-    }, [focusHeading]);
-
-    return (
-        <Panel id={evidenceId} className="channels-evidence" aria-labelledby={evidenceTitleId}>
-            <EvidenceHeader
-                title={
-                    <h2 id={evidenceTitleId} ref={heading} tabIndex={-1}>
-                        Packet evidence
-                    </h2>
-                }
-                close={
-                    <Button
-                        className="channels-control channels-evidence-close"
-                        aria-label="Close packet evidence"
-                        onClick={onClose}
-                    >
-                        {closeEvidenceIcon}
-                    </Button>
-                }
-            />
-            {children}
-        </Panel>
-    );
-}
-
-function MessageEvidence({
+function MessageContext({
     message,
-    query,
+    channel,
     outsideHistory,
 }: {
     message: Message;
-    query: ReturnType<typeof useMessageReceptions>;
+    channel?: ChannelSummary | null;
     outsideHistory: boolean;
 }) {
-    const receptions = uniqueItems(query.data?.pages.flatMap((page) => page.items) ?? []);
-    const groups = new Map<string, { packet: Packet | null; receptions: Reception[] }>();
-    for (const reception of receptions) {
-        const id = reception.packet?.id ?? "unavailable";
-        const group = groups.get(id) ?? { packet: reception.packet, receptions: [] };
-        group.receptions.push(reception);
-        groups.set(id, group);
-    }
-    const total = query.data?.pages[0]?.totalCount;
-
-    function moreReceptions() {
-        if (query.hasNextPage && !query.isFetchingNextPage && !query.isError)
-            void query.fetchNextPage();
-    }
-
+    const sender = message.sender?.trim();
     return (
-        <div
-            className="channels-scroll channel-evidence-scroll"
-            tabIndex={0}
-            aria-label="Packet evidence scroll area"
-            data-drawer-no-drag=""
-            onScroll={(event) => {
-                const element = event.currentTarget;
-                if (element.scrollHeight - element.scrollTop - element.clientHeight < 120)
-                    moreReceptions();
-            }}
-        >
-            <div className="channel-evidence-summary">
-                {outsideHistory && (
-                    <p className="channel-evidence-note">
-                        This message is outside the loaded history.
-                    </p>
-                )}
-                <div className="channel-evidence-sender">
-                    <div>
-                        <h3>{message.sender ?? "Unknown sender"}</h3>
-                        <p>
-                            {message.sender
-                                ? "Claimed sender · not a verified node identity"
-                                : "No sender name in the message"}
-                        </p>
-                    </div>
+        <div className="group-summary">
+            {channel && (
+                <strong className="channel-context-name">
+                    <ChannelKindIcon kind={channel.kind} />
+                    <bdi>{channel.name}</bdi>
+                </strong>
+            )}
+            <div>
+                <strong>
+                    <bdi>{sender || "Unknown sender"}</bdi>
+                </strong>
+                <div className="group-meta">
+                    {sender
+                        ? "Claimed sender · not a verified node identity"
+                        : "No sender name in the message"}
                 </div>
-                <p className="channel-evidence-text">{message.text}</p>
-                <dl className="channel-evidence-facts">
-                    <div>
-                        <dt>Sent</dt>
-                        <dd>
-                            <ExactTime value={message.sentAt} />
-                        </dd>
-                    </div>
-                    <div>
-                        <dt>First arrived</dt>
-                        <dd>
-                            <ExactTime value={message.firstArrivedAt} />
-                        </dd>
-                    </div>
-                    <div>
-                        <dt>Last arrived</dt>
-                        <dd>
-                            <ExactTime value={message.lastArrivedAt} />
-                        </dd>
-                    </div>
-                </dl>
+                <span className="group-message-text" dir="auto">
+                    {message.text}
+                </span>
             </div>
-            <div className="channel-evidence-packets">
-                <h3>Loaded receptions</h3>
-                <p className="channel-evidence-note">
-                    {total === undefined
-                        ? "Observer evidence for this message."
-                        : `${receptions.length} loaded of ${total} ${total === 1 ? "reception" : "receptions"}.`}{" "}
-                    Grouped by exact packet; not a count of all packet variants.
-                </p>
-                <StateRegion
-                    state={
-                        !query.data && query.isPending
-                            ? "loading"
-                            : !query.data && query.isError
-                              ? "error"
-                              : "ready"
-                    }
-                    className="channels-reception-state"
-                    label="Reception evidence"
-                    error={
-                        <SectionError
-                            title="Receptions couldn’t load"
-                            description="The message remains available. Try loading its evidence again."
-                            onRetry={() => {
-                                void query.refetch();
-                            }}
-                            retryLabel="Retry receptions"
-                        />
-                    }
-                >
-                    {receptions.length ? (
-                        [...groups].map(([id, group]) => (
-                            <article
-                                key={id}
-                                className="channel-packet"
-                                aria-label={
-                                    group.packet
-                                        ? `Exact packet ${group.packet.code}`
-                                        : "Packet unavailable"
-                                }
-                            >
-                                {group.packet ? (
-                                    <PacketFacts packet={group.packet} />
-                                ) : (
-                                    <h4>Packet unavailable</h4>
-                                )}
-                                <ul className="channel-receptions" aria-label="Observer receptions">
-                                    {group.receptions.map((reception) => (
-                                        <ReceptionRow reception={reception} key={reception.id} />
-                                    ))}
-                                </ul>
-                            </article>
-                        ))
-                    ) : (
-                        <p className="channels-empty">No reception evidence available</p>
-                    )}
-                </StateRegion>
-                {query.data && query.isError ? (
-                    <SectionError
-                        title="More evidence couldn’t load"
-                        description="Loaded receptions are still shown."
-                        onRetry={() => {
-                            void (query.hasNextPage ? query.fetchNextPage() : query.refetch());
-                        }}
-                        retryLabel="Retry receptions"
-                    />
-                ) : (
-                    query.data && (
-                        <Button
-                            className="channels-control channels-more"
-                            onClick={() => query.fetchNextPage()}
-                            disabled={query.isFetchingNextPage || !query.hasNextPage}
-                            focusableWhenDisabled
-                        >
-                            More receptions
-                        </Button>
-                    )
-                )}
-                <p className="channels-page-status" role="status">
-                    {query.isFetchingNextPage
-                        ? "Loading more receptions…"
-                        : query.data && !query.hasNextPage
-                          ? "All receptions loaded"
-                          : ""}
-                </p>
-                <p className="channel-evidence-note">
-                    Path prefixes are not verified node identities. Arrival and observer hearing
-                    times are separate clocks.
-                </p>
+            <div>
+                <span className="group-meta">Sent</span> <ExactTime value={message.sentAt} />
             </div>
+            {outsideHistory && (
+                <div className="group-meta">This message is outside the loaded history.</div>
+            )}
         </div>
     );
 }
 
+function LinkedMessageState({
+    linked,
+    drawer,
+    onClose,
+}: {
+    linked: ReturnType<typeof useLinkedMessage>;
+    drawer: boolean;
+    onClose: () => void;
+}) {
+    const heading = useRef<HTMLHeadingElement>(null);
+    useLayoutEffect(() => {
+        if (!drawer) heading.current?.focus({ preventScroll: true });
+    }, [drawer]);
+    const Title = drawer ? DrawerTitle : "h2";
+    return (
+        <>
+            <PanelHeader
+                className="packets-reception-header"
+                title={
+                    <Title tabIndex={-1} ref={heading}>
+                        Linked message
+                    </Title>
+                }
+                trailing={
+                    <PanelIconButton
+                        label="Close linked message"
+                        render={drawer ? <DrawerClose /> : undefined}
+                        onClick={drawer ? undefined : onClose}
+                        data-drawer-no-drag=""
+                    >
+                        ×
+                    </PanelIconButton>
+                }
+            />
+            <PanelBody data-drawer-no-drag="">
+                {linked.isPending ? (
+                    <LoadingState label="Loading linked message…" />
+                ) : linked.isError ? (
+                    <SectionError
+                        title="Linked message couldn’t load"
+                        description="Try again or close the message to read the channel."
+                        onRetry={() => void linked.refetch()}
+                        retryLabel="Retry linked message"
+                    />
+                ) : (
+                    <SectionError
+                        title="Linked message unavailable"
+                        description="This message is not available in this channel."
+                    />
+                )}
+            </PanelBody>
+        </>
+    );
+}
+
 type ReadingAnchor = { id: string; offset: number };
+type ReadingPosition = RefObject<(ReadingAnchor & { channel: string; message: string }) | null>;
+type Timeline = { channel: string; messages: readonly Message[] };
 
 type ChannelThreadHandle = { preloadOlder: () => boolean };
 
@@ -411,6 +183,8 @@ function ChannelThread({
     evidence,
     linkedMessageId,
     evidenceTrigger,
+    readingPosition,
+    onTimeline,
     opensDialog,
     previewScopeNames,
     recommendedScopes,
@@ -424,6 +198,8 @@ function ChannelThread({
     evidence: Message | null;
     linkedMessageId?: string;
     evidenceTrigger: { current: HTMLElement | null };
+    readingPosition?: ReadingPosition;
+    onTimeline: (timeline: Timeline) => void;
     opensDialog: boolean;
     previewScopeNames?: ReadonlyMap<string, string>;
     recommendedScopes?: readonly string[];
@@ -451,6 +227,10 @@ function ChannelThread({
     const cursor = query.data?.pages.at(-1)?.nextCursor ?? null;
     const scopes = channel ? recommendedScopes : undefined;
     const hasScopes = Boolean(scopes?.length);
+
+    useLayoutEffect(() => {
+        if (channelId) onTimeline({ channel: channelId, messages });
+    }, [channelId, messages, onTimeline]);
 
     function requestOlder(source: "scroll" | "keyboard" | "retry" = "scroll") {
         const element = scroll.current;
@@ -488,11 +268,30 @@ function ChannelThread({
         anchor.current = first
             ? { id: first.dataset.messageId!, offset: first.getBoundingClientRect().top - top }
             : null;
+        if (historyReady.current && readingPosition && channelId && evidence && anchor.current)
+            readingPosition.current = {
+                ...anchor.current,
+                channel: channelId,
+                message: evidence.id,
+            };
     }
 
     function reconcilePosition() {
         const element = scroll.current;
         if (!element?.clientHeight || !hasMessages) return;
+        const saved = readingPosition?.current;
+        const restore =
+            historyReady.current &&
+            saved?.channel === channelId &&
+            saved.message === linkedMessageId &&
+            linkedMessageId !== scrolledTo.current &&
+            messages.some((message) => message.id === saved.id);
+        if (restore) {
+            scrolledTo.current = linkedMessageId;
+            following.current = false;
+            initialized.current = true;
+            anchor.current = saved;
+        }
         if (historyReady.current && linkedRow.current && linkedMessageId !== scrolledTo.current) {
             scrolledTo.current = linkedMessageId;
             following.current = false;
@@ -791,6 +590,8 @@ function ChannelThread({
 export default function ChannelsPage({
     channelId,
     linkedMessageId,
+    onSelectMessage,
+    readingPosition,
     onClearLinkedMessage,
     onSelectChannel,
     previewScopeNames,
@@ -798,6 +599,8 @@ export default function ChannelsPage({
 }: {
     channelId: string | null;
     linkedMessageId?: string;
+    onSelectMessage?: (id: string) => void;
+    readingPosition?: ReadingPosition;
     onClearLinkedMessage?: () => void;
     onSelectChannel: (id: string | null) => void;
     previewScopeNames?: ReadonlyMap<string, string>;
@@ -805,22 +608,26 @@ export default function ChannelsPage({
 }) {
     const layout = useSyncExternalStore(subscribeToLayout, channelsLayout, () => "compact");
     const inline = layout === "inline";
+    const [inspectorTitleId, setInspectorTitleId] = useState<string>();
     const directory = useChannels();
     const channels = uniqueItems(directory.data?.pages.flatMap((page) => page.items) ?? []);
     const messages = useChannelMessages(channelId);
     const channel = messages.data?.pages[0]?.channel;
-    const linked = useLinkedMessage(channelId, linkedMessageId, messages.data);
+    const [timeline, setTimeline] = useState<Timeline>();
+    const rows = timeline?.channel === channelId ? timeline.messages : [];
     const [selection, setSelection] = useState<{
         channel: string;
         message: Message;
         focusHeading: boolean;
     } | null>(null);
-    const evidence = linkedMessageId
-        ? (linked.data ?? null)
-        : selection?.channel === channelId
-          ? selection.message
-          : null;
-    const receptions = useMessageReceptions(evidence?.id ?? null, channelId);
+    const local = selection?.channel === channelId ? selection : null;
+    const linkedId = local ? undefined : linkedMessageId;
+    const linked = useLinkedMessage(channelId, linkedId, messages.data);
+    const activeId = local?.message.id ?? linkedId;
+    const index = rows.findIndex((message) => message.id === activeId);
+    const evidence =
+        channel === null ? null : (rows[index] ?? local?.message ?? linked.data ?? null);
+    const group = useChannelGroup(channelId, evidence?.id);
     const evidenceTrigger = useRef<HTMLElement | null>(null);
     const thread = useRef<ChannelThreadHandle>(null);
     const channelTriggers = useRef(new Map<string, HTMLButtonElement>());
@@ -852,11 +659,12 @@ export default function ChannelsPage({
     useLayoutEffect(() => {
         const prior = previousChannel.current;
         previousChannel.current = channelId;
-        if (prior !== channelId || linkedMessageId) {
+        if (
+            prior !== channelId ||
+            ((linkedMessageId || onSelectMessage) && linkedMessageId !== selection?.message.id)
+        )
             setSelection(null);
-            if (!channelId && prior)
-                channelTriggers.current.get(prior)?.focus({ preventScroll: true });
-        }
+        if (!channelId && prior) channelTriggers.current.get(prior)?.focus({ preventScroll: true });
     }, [channelId, linkedMessageId]);
 
     function moreChannels() {
@@ -865,13 +673,27 @@ export default function ChannelsPage({
     }
 
     function dismissEvidence() {
-        setSelection(null);
+        if (readingPosition) readingPosition.current = null;
+        if (!linkedMessageId || !onClearLinkedMessage) setSelection(null);
         if (linkedMessageId) onClearLinkedMessage?.();
     }
 
     function closeInlineEvidence() {
         dismissEvidence();
         evidenceTrigger.current?.focus({ preventScroll: true });
+    }
+
+    function browseMessage(direction: -1 | 1, keepThreadFocus = false) {
+        const activeRow = evidenceTrigger.current?.closest("[data-message-id]");
+        const adjacent =
+            direction === -1 ? activeRow?.previousElementSibling : activeRow?.nextElementSibling;
+        const button = adjacent?.querySelector<HTMLButtonElement>(".channel-message-row");
+        if (!button) return direction === -1 && activeRow && thread.current?.preloadOlder();
+        button.scrollIntoView({ block: "nearest" });
+        if (direction === -1) thread.current?.preloadOlder();
+        if (keepThreadFocus) button.focus({ preventScroll: true });
+        else button.click();
+        return true;
     }
 
     function browseEvidence(event: KeyboardEvent<HTMLElement>) {
@@ -888,25 +710,10 @@ export default function ChannelsPage({
             return;
 
         const target = event.target;
-        const inspector = target.closest<HTMLElement>(`#${evidenceId}`);
-        if (!inspector && !target.matches(".channels-message-scroll, .channel-message-row")) return;
-
-        const activeRow = evidenceTrigger.current?.closest("[data-message-id]");
-        const adjacent =
-            event.key === "ArrowUp"
-                ? activeRow?.previousElementSibling
-                : activeRow?.nextElementSibling;
-        const button = adjacent?.querySelector<HTMLButtonElement>(".channel-message-row");
-        if (!button) {
-            if (event.key === "ArrowUp" && thread.current?.preloadOlder()) event.preventDefault();
+        const inThread = target.matches(".channels-message-scroll, .channel-message-row");
+        if (!inThread && !(target.id === evidenceId && target.querySelector("[data-group-title]")))
             return;
-        }
-
-        event.preventDefault();
-        if (!inline) inspector?.focus({ preventScroll: true });
-        button.scrollIntoView({ block: "nearest" });
-        if (event.key === "ArrowUp") thread.current?.preloadOlder();
-        button.click();
+        if (browseMessage(event.key === "ArrowUp" ? -1 : 1, inThread)) event.preventDefault();
     }
 
     const channelDirectory = (
@@ -1006,45 +813,49 @@ export default function ChannelsPage({
         </section>
     );
 
-    const evidenceBody = evidence ? (
-        <MessageEvidence
-            key={evidence.id}
-            message={evidence}
-            query={receptions}
-            outsideHistory={Boolean(
-                linkedMessageId &&
-                !messages.data?.pages.some((page) =>
-                    page.items.some((item) => item.id === linkedMessageId),
-                ),
-            )}
-        />
-    ) : linkedMessageId && channel ? (
-        linked.isPending ? (
-            <LoadingState label="Loading linked message…" />
-        ) : linked.isError ? (
-            <SectionError
-                title="Linked message couldn’t load"
-                description="Try again or close packet evidence to read the channel."
-                onRetry={() => {
-                    void linked.refetch();
-                }}
-                retryLabel="Retry linked message"
-            />
-        ) : (
-            <SectionError
-                title="Linked message unavailable"
-                description="This message is not available in this channel."
-            />
-        )
-    ) : null;
+    const outsideHistory = Boolean(linkedId && index < 0 && linked.data);
+    const evidenceBody =
+        evidence && channelId ? (
+            <ChannelInspector
+                key={evidence.id}
+                message={evidence}
+                channelId={channelId}
+                group={group}
+                drawer={!inline}
+                onTitleIdChange={inline ? setInspectorTitleId : undefined}
+                focusHeading={local?.focusHeading ?? true}
+                onClose={inline ? closeInlineEvidence : dismissEvidence}
+                browse={
+                    index < 0
+                        ? undefined
+                        : {
+                              previous:
+                                  index > 0 || messages.hasNextPage
+                                      ? () => browseMessage(-1)
+                                      : undefined,
+                              next: index + 1 < rows.length ? () => browseMessage(1) : undefined,
+                              position: `${index + 1} of ${rows.length}`,
+                          }
+                }
+            >
+                <MessageContext
+                    message={evidence}
+                    channel={channel ?? channels.find((item) => item.id === channelId)}
+                    outsideHistory={outsideHistory}
+                />
+            </ChannelInspector>
+        ) : linkedId && channel ? (
+            <LinkedMessageState linked={linked} drawer={!inline} onClose={closeInlineEvidence} />
+        ) : null;
     const inspector = inline && evidenceBody && (
-        <InlineEvidence
-            key={linkedMessageId ?? evidence?.id}
-            focusHeading={Boolean(linkedMessageId || selection?.focusHeading)}
-            onClose={closeInlineEvidence}
+        <Panel
+            id={evidenceId}
+            className="panel-inspector ks-reception-details ks-reception-inspector"
+            aria-labelledby={evidence ? inspectorTitleId : undefined}
+            aria-label={evidence ? undefined : "Linked message"}
         >
             {evidenceBody}
-        </InlineEvidence>
+        </Panel>
     );
 
     return (
@@ -1057,6 +868,7 @@ export default function ChannelsPage({
                     browseEvidence(event);
                     if (event.key !== "Escape" || event.defaultPrevented) return;
                     if (inline && evidenceBody) {
+                        if (event.currentTarget.querySelector("[popover][data-open]")) return;
                         event.preventDefault();
                         event.stopPropagation();
                         closeInlineEvidence();
@@ -1078,16 +890,19 @@ export default function ChannelsPage({
                         channelId={channelId}
                         query={messages}
                         evidence={evidence}
-                        linkedMessageId={linkedMessageId}
+                        linkedMessageId={linkedId}
+                        onTimeline={setTimeline}
+                        readingPosition={readingPosition}
                         evidenceTrigger={evidenceTrigger}
                         opensDialog={!inline}
                         previewScopeNames={previewScopeNames}
                         recommendedScopes={recommendedScopes}
                         onInspect={(message, trigger, focusHeading) => {
-                            if (linkedMessageId && linkedMessageId !== message.id)
-                                onClearLinkedMessage?.();
                             evidenceTrigger.current = trigger;
                             setSelection({ channel: channelId!, message, focusHeading });
+                            if (onSelectMessage) onSelectMessage(message.id);
+                            else if (linkedMessageId && linkedMessageId !== message.id)
+                                onClearLinkedMessage?.();
                         }}
                         onBack={() => onSelectChannel(null)}
                     />
@@ -1107,24 +922,12 @@ export default function ChannelsPage({
                     <DrawerBackdrop className="channels-evidence-backdrop" />
                     <DrawerContent
                         id={evidenceId}
-                        className="channels-evidence channels-evidence-drawer"
+                        className="panel-inspector ks-reception-details ks-reception-drawer channels-evidence-drawer"
                         render={<Panel />}
                         initialFocus="content"
                         finalFocus={() => evidenceTrigger.current}
                         onKeyDown={browseEvidence}
                     >
-                        <EvidenceHeader
-                            title={<DrawerTitle render={<h2 />}>Packet evidence</DrawerTitle>}
-                            close={
-                                <DrawerClose
-                                    className="channels-control channels-evidence-close"
-                                    aria-label="Close packet evidence"
-                                    data-drawer-no-drag=""
-                                >
-                                    {closeEvidenceIcon}
-                                </DrawerClose>
-                            }
-                        />
                         {evidenceBody}
                     </DrawerContent>
                 </Drawer>

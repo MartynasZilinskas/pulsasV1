@@ -129,6 +129,12 @@ async function open(t, mockHistory = () => connection([]), catalog = {}) {
             case "NodeObservers":
                 data = { observers: connection([]) };
                 break;
+            case "NodeActivity":
+                data = { meshNodeActivity: null };
+                break;
+            case "NodeAdvertReceptions":
+                data = { meshNodeAdvertReceptions: connection([]) };
+                break;
             case "MapNodeDetails":
                 assert.equal(variables.id, nodeId);
                 data = { meshNodeById: node };
@@ -149,7 +155,7 @@ async function open(t, mockHistory = () => connection([]), catalog = {}) {
                     meshPacketReceptionHistogram: {
                         from,
                         to,
-                        sampledAt: null,
+                        sampledAt: catalog.sampledAt ?? null,
                         isSnapshot: true,
                         nextRefreshCursor: null,
                         buckets: [{ from, to, packetTypes: [] }],
@@ -301,6 +307,163 @@ test("Map filters apply to history and live arrivals and follow the user to Pack
     await row(excluded.id).waitFor();
     assert.ok(!new URL(page.url()).searchParams.has("regionCodes"));
 });
+
+test("Packets and Map keep the same pause across Groups and Receptions", async (t) => {
+    const group = mapReceptionResponse("PacketGroup", {}).meshPacketGroupById;
+    const groups = Array.from({ length: 32 }, (_, i) => ({ ...group, id: uuid(200 + i) }));
+    const { page, navigate, packetOperations } = await open(
+        t,
+        () => connection([reception(uuid(10))]),
+        { groups },
+    );
+    await page.goto(url("packets"));
+    const table = page.locator("[data-packet-table-scroll]");
+    const toggle = page.getByRole("button", { name: /^Live updates/ });
+    const paused = table.locator('[data-feed-status="paused"]');
+    await table.locator("[data-reception-id]").first().waitFor();
+    await toggle.click();
+    const timestamp = await paused.locator("time").getAttribute("datetime");
+    const check = async (mode, resumed = false) => {
+        await page.getByRole("radio", { name: mode, exact: true }).click();
+        const heading = mode === "Groups" ? "First heard" : "Age";
+        await table.getByRole("columnheader", { name: heading, exact: true }).waitFor();
+        await table.locator("[data-reception-id]").first().waitFor();
+        await paused.getByText("Live paused", { exact: true }).waitFor();
+        assert.equal(await paused.locator("time").getAttribute("datetime"), timestamp);
+        const labels = await table.locator("[data-feed-status] strong").allTextContents();
+        assert.deepEqual(labels, resumed ? ["Live resumed", "Live paused"] : ["Live paused"]);
+    };
+    await check("Receptions");
+    await check("Groups");
+    await navigate("Map");
+    await check("Groups");
+    await check("Receptions");
+    await toggle.click();
+    await check("Groups", true);
+    await navigate("Packets");
+    await check("Groups", true);
+    await check("Receptions", true);
+    const { socket, id } = packetOperations().at(-1);
+    const arrival = { ...reception(uuid(20)), sharedPayloadId: uuid(199) };
+    socket.send(
+        JSON.stringify({
+            type: "next",
+            id,
+            payload: { data: { meshPacketReceptionProcessed: arrival } },
+        }),
+    );
+    await table.locator(`[data-reception-id="${arrival.id}"]`).waitFor();
+    groups.unshift({
+        ...group,
+        id: arrival.sharedPayloadId,
+        summary: { ...group.summary, firstReceptionId: arrival.id },
+    });
+    await check("Groups", true);
+    assert.equal(await table.locator(`[data-reception-id="${arrival.id}"]`).count(), 0);
+    assert.equal(
+        await table.locator(`[data-reception-id="${arrival.sharedPayloadId}"]`).count(),
+        1,
+    );
+    assert.equal(
+        await table.locator("tbody tr").first().getAttribute("data-reception-id"),
+        uuid(199),
+    );
+});
+
+for (const view of ["packets", "map"]) {
+    test(`${view} jumps back to the start and follows new receptions`, async (t) => {
+        const history = Array.from({ length: 60 }, (_, i) => reception(uuid(100 + i)));
+        const { page, packetOperations } = await open(t, () => connection(history));
+        await page.goto(url(view));
+        const scroll = page.locator("[data-packet-table-scroll]");
+        const jump = page.getByRole("button", { name: "Jump to start" });
+        const first = scroll.locator("[data-reception-id]").first();
+        await first.waitFor();
+        assert.equal(await jump.isVisible(), false);
+        await scroll.evaluate((el) => {
+            el.scrollTop = 500;
+        });
+        await jump.waitFor();
+        const toggle = page.getByRole("button", { name: /^Live updates/ });
+        await toggle.click();
+        await toggle.click();
+        await jump.press("Enter");
+        await jump.waitFor({ state: "hidden" });
+        assert.ok(
+            await scroll.evaluate((el) => el.scrollTop === 0 && el === document.activeElement),
+        );
+        await scroll.locator('[data-feed-status="resumed"]').waitFor();
+        const { socket, id } = packetOperations().at(-1);
+        socket.send(
+            JSON.stringify({
+                type: "next",
+                id,
+                payload: { data: { meshPacketReceptionProcessed: reception(uuid(200)) } },
+            }),
+        );
+        await scroll.locator(`[data-reception-id="${uuid(200)}"]`).waitFor();
+        assert.equal(await first.getAttribute("data-reception-id"), uuid(200));
+        assert.equal(await scroll.evaluate((el) => el.scrollTop), 0);
+        assert.equal(await jump.isVisible(), false);
+    });
+
+    test(`${view} batches live reception rows without losing arrivals`, async (t) => {
+        const { page, packetOperations } = await open(t, () => connection([reception(uuid(10))]), {
+            sampledAt: range.from,
+        });
+        const start = Date.now();
+        await page.clock.install({ time: start });
+        await page.goto(url(view));
+        const rows = page.locator("[data-reception-id]");
+        await rows.first().waitFor();
+        await page.getByRole("button", { name: "Live updates", exact: true }).waitFor();
+        const { socket, id } = packetOperations().at(-1);
+        const send = (number) =>
+            socket.send(
+                JSON.stringify({
+                    type: "next",
+                    id,
+                    payload: { data: { meshPacketReceptionProcessed: reception(uuid(number)) } },
+                }),
+            );
+        send(11);
+        await page.locator(`[data-reception-id="${uuid(11)}"]`).waitFor();
+        await page.clock.pauseAt(start + 10_000);
+        const raw = await page.evaluateHandle(
+            async () => (await import("/src/receptions/live-receptions.ts")).liveReceptions,
+        );
+        const receive = async (number) => {
+            send(number);
+            await page.waitForFunction(({ raw, id }) => raw.getState().receptions[0].id === id, {
+                raw,
+                id: uuid(number),
+            });
+        };
+        for (const number of [12, 13, 14]) await receive(number);
+        assert.equal(await rows.first().getAttribute("data-reception-id"), uuid(11));
+        await page.clock.runFor(250);
+        assert.deepEqual(
+            await rows.evaluateAll((nodes) => nodes.map((row) => row.dataset.receptionId)),
+            [14, 13, 12, 11, 10].map(uuid),
+        );
+        await receive(15);
+        const toggle = page.getByRole("button", { name: /^Live updates/ });
+        await toggle.click();
+        assert.equal(await rows.first().getAttribute("data-reception-id"), uuid(15));
+        const marker = page.locator('[data-feed-status="paused"]');
+        assert.ok(await marker.isVisible());
+        await receive(16);
+        await toggle.click();
+        const resumed = page.locator('[data-feed-status="resumed"]');
+        assert.ok(await resumed.isVisible());
+        assert.ok(await marker.isVisible());
+        assert.doesNotMatch(await marker.innerText(), /resumed/i);
+        await receive(17);
+        await page.clock.runFor(250);
+        assert.equal(await rows.first().getAttribute("data-reception-id"), uuid(17));
+        assert.equal(await page.locator(`[data-reception-id="${uuid(16)}"]`).count(), 0);
+    });
+}
 
 test("plain packet search keeps its scope across Packets and Map", async (t) => {
     const alias = "ABCDE12345";
@@ -934,6 +1097,12 @@ for (const mobile of [false, true]) {
             await page.waitForURL((value) => value.searchParams.get("reception") === newer.at(-1));
             assert.equal(history().filter(({ aroundReceptionId }) => aroundReceptionId).length, 1);
         }
+        const selected = new URL(page.url()).searchParams.get("reception");
+        await page.getByRole("button", { name: "Jump to start" }).click();
+        await list.locator(`[data-reception-id="${live.id}"]`).waitFor();
+        assert.equal(await listRows.first().getAttribute("data-reception-id"), live.id);
+        assert.equal(new URL(page.url()).searchParams.get("reception"), selected);
+        assert.deepEqual(packetOperations(), [operation]);
     });
 }
 
@@ -1223,7 +1392,7 @@ test(
         await summary.getByText("Hilltop", { exact: true }).waitFor();
         const observer = inspector.getByRole("region", { name: "Observer", exact: true });
         await observer.getByText("Kaunas observer", { exact: true }).waitFor();
-        assert.match(await observer.innerText(), /-90 dBm/);
+        assert.equal(await inspector.locator('dt:text-is("RSSI") + dd').innerText(), "-90 dBm");
         assert.deepEqual(
             history()
                 .filter(({ aroundReceptionId }) => !aroundReceptionId)
@@ -1364,7 +1533,7 @@ test(
         assert.equal(new URL(page.url()).searchParams.get("node"), nodeId);
         await navigate("Map");
         await page.getByRole("heading", { name: node.name, exact: true }).waitFor();
-        await page.getByRole("button", { name: "Clear selection", exact: true }).click();
+        await page.getByRole("button", { name: "Back to node list", exact: true }).click();
         await page.waitForURL((url) => !url.searchParams.has("node"));
         assert.equal(
             Date.parse(new URL(page.url()).searchParams.get("from")),

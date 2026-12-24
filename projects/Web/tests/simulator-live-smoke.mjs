@@ -94,7 +94,7 @@ try {
         async () =>
             (await (await fetch(`${generator}/traffic/status`)).json()).state === "Completed",
         "Run did not finish",
-        scenario === "Lithuania" ? 75000 : 25000,
+        scenario === "Lithuania" ? 120000 : 25000,
     );
     if (scenario === "Repeater") await until(() => live.size === 3, "Missing live flood variant");
     await refresh.click();

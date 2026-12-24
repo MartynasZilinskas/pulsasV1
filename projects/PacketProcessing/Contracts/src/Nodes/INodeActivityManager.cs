@@ -21,6 +21,13 @@ public interface INodeActivityManager
 
     record Neighbor(Guid Id, int Outgoing, int Incoming);
 
+    record LastReception(string PublicKey, Instant ArrivedAt);
+
+    Task<ImmutableArray<LastReception>> ReadLastReceptionsAsync(
+        IReadOnlyList<string> publicKeys,
+        CancellationToken cancellationToken
+    );
+
     Task<ImmutableArray<Activity>> ReadActivityAsync(
         IReadOnlyList<Guid> ids,
         CancellationToken cancellationToken

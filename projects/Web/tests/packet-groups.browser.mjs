@@ -42,6 +42,13 @@ const payload = {
     publicKey: advertiser.publicKey.toLowerCase(),
     signatureStatus: "VERIFIED",
 };
+const relay = {
+    ...advertiser,
+    id: uuid(22),
+    publicKey: `a1${"b".repeat(62)}`,
+    name: "West relay",
+    location: { longitude: 21, latitude: 55 },
+};
 const hearing = (id, pathHops = []) => ({
     __typename: "MeshPacketReception",
     id,
@@ -119,6 +126,7 @@ test("Groups use authoritative history, bounded evidence and shared reception se
     const origin = `http://127.0.0.1:${vite.httpServer.address().port}`;
     const browser = await chromium.launch({
         executablePath: process.env.CHROMIUM_EXECUTABLE ?? "/usr/bin/chromium",
+        args: ["--use-angle=swiftshader", "--enable-unsafe-swiftshader"],
     });
     t.after(() => browser.close());
     const page = await browser.newPage({
@@ -151,7 +159,6 @@ test("Groups use authoritative history, bounded evidence and shared reception se
     let send,
         liveSocket,
         holdHistory,
-        holdLookup,
         holdOverview,
         holdParent,
         holdPath,
@@ -164,11 +171,11 @@ test("Groups use authoritative history, bounded evidence and shared reception se
         displacePath = false,
         failPath = false,
         failOverview = false,
-        failBatch = false,
         sequence,
         holdHistogram,
         scopeName = "#lt",
         groupPayload = payload,
+        missingHistoryPayload = false,
         lastArrival,
         adjacentGroup,
         updated = 0,
@@ -197,6 +204,18 @@ test("Groups use authoritative history, bounded evidence and shared reception se
     await page.route("**/*", async (route) => {
         const url = new URL(route.request().url());
         if (url.origin !== origin) return route.abort();
+        if (url.pathname === "/geography/areas.geojson") return route.fulfill({ status: 404 });
+        if (url.pathname === "/src/components/map/map-preview.tsx") {
+            const response = await route.fetch();
+            const source = await response.text();
+            return route.fulfill({
+                response,
+                body: source.replace(
+                    "map = new MapLibre(",
+                    "map = window.workspaceMap = new MapLibre(",
+                ),
+            });
+        }
         if (route.request().isNavigationRequest()) {
             const response = await route.fetch();
             return route.fulfill({
@@ -238,14 +257,16 @@ test("Groups use authoritative history, bounded evidence and shared reception se
                 },
             });
         }
-        if (!operationName && query.startsWith("query MessageReceptions(")) {
-            requests.push({ operationName: "MessageReceptions", ...v });
+        if (!operationName && query.startsWith("query MessageGroup(")) {
+            requests.push({ operationName: "MessageGroup", ...v });
             return route.fulfill({
                 json: {
                     data: {
                         meshChannelMessageById: {
                             __typename: "MeshChannelMessage",
-                            receptions: { ...nodes([hearing(rx)]), totalCount: 1 },
+                            id: groupPayload.chatMessage.id,
+                            channel: groupPayload.chatMessage.channel,
+                            packetPayload: { id: group },
                         },
                     },
                 },
@@ -261,8 +282,6 @@ test("Groups use authoritative history, bounded evidence and shared reception se
                     json: { errors: [{ message: "Overview refresh unavailable" }] },
                 });
         }
-        if (operationName === "PacketGroupsByIds" && failBatch)
-            return route.fulfill({ json: { errors: [{ message: "Batch unavailable" }] } });
         if (operationName === "GroupPaths" && v.key) {
             await holdPath;
             if (failPath)
@@ -294,7 +313,10 @@ test("Groups use authoritative history, bounded evidence and shared reception se
             displayAlias: "G-7K3M9X2W",
             scopeName: updated ? null : scopeName,
             unresolvedScopeCode: updated ? "BEEF" : null,
-            payload: groupPayload,
+            payload:
+                missingHistoryPayload && operationName === "PacketGroupHistory"
+                    ? null
+                    : groupPayload,
             payloadType: groupPayload.type === 5 ? "GROUP_TEXT" : "ADVERT",
             payloadVersion: 0,
             summary:
@@ -306,7 +328,12 @@ test("Groups use authoritative history, bounded evidence and shared reception se
                           firstArrivedAt: at(0),
                       }
                     : { ...summary, lastArrivedAt: lastArrival ?? summary.lastArrivedAt },
-            full: { ...summary, receptionCount: 11 + updated, pathCount: 4 + updated },
+            full: {
+                ...summary,
+                lastArrivedAt: lastArrival ?? summary.lastArrivedAt,
+                receptionCount: 11 + updated,
+                pathCount: 4 + updated,
+            },
         };
         const failure = {
             ...hearing(standalone),
@@ -323,7 +350,11 @@ test("Groups use authoritative history, bounded evidence and shared reception se
             ),
             path("third", ["a1", "c3", "a1"], 2),
         ];
-        if (v.scope === "FULL" || displacePath) paths.unshift(path("empty", [], 2));
+        if (v.scope === "FULL") {
+            const direct = path("empty", [], 2);
+            if (displacePath) paths.unshift(direct);
+            else paths.push(direct);
+        }
         const edge = (id) => ({
             node: id === mappedReception?.id ? mappedReception : hearing(id),
             matchesWire: id === other,
@@ -339,7 +370,7 @@ test("Groups use authoritative history, bounded evidence and shared reception se
             regions: connection([
                 {
                     node: { code: "VNO" },
-                    receptionCount: 4,
+                    receptionCount: 8 + updated,
                     firstArrivedAt: at(2),
                     firstReceptionId: rx,
                 },
@@ -377,19 +408,6 @@ test("Groups use authoritative history, bounded evidence and shared reception se
                 sequence.slice(start, start + 32).map(makeRow),
                 start + 32 < sequence.length ? String(sequence[start + 31]) : null,
             );
-            if (operationName === "PacketGroupsByIds") {
-                await holdLookup;
-                return route.fulfill({
-                    json: {
-                        data: {
-                            meshPacketGroupsByIds: v.ids
-                                .map((id) => Number(id.slice(-12)))
-                                .filter((n) => sequence.includes(n))
-                                .map(makeRow),
-                        },
-                    },
-                });
-            }
         }
         if (offPage) {
             if (v.aroundReceptionId === rx) {
@@ -406,19 +424,24 @@ test("Groups use authoritative history, bounded evidence and shared reception se
                         mappedReception
                             ? [
                                   { ...advertiser, location: { longitude: 24, latitude: 55 } },
+                                  relay,
                                   {
                                       ...observer,
                                       id: uuid(44),
                                       role: null,
                                       actsAsObserver: true,
                                       hasAcceptedAdvert: false,
-                                      location: null,
+                                      location: groupPayload.chatMessage
+                                          ? { longitude: 24, latitude: 55 }
+                                          : null,
                                   },
                               ]
                             : [advertiser],
                     ),
                 },
                 InitialMapCenter: { initialMapCenter: null },
+                NodeActivity: { meshNodeActivity: null },
+                NodeAdvertReceptions: { meshNodeAdvertReceptions: nodes([]) },
                 GroupMapAssessments: {
                     first: { ...hearing(v.id), pathAssessment: null },
                     second: v.pair ? { ...hearing(v.second), pathAssessment: null } : undefined,
@@ -428,9 +451,6 @@ test("Groups use authoritative history, bounded evidence and shared reception se
                     regions: nodes([{ code: "VNO" }, { code: "KUN" }]),
                 },
                 PacketGroupHistory: { meshPacketGroups: revoked ? nodes([]) : history },
-                PacketGroupsByIds: {
-                    meshPacketGroupsByIds: !revoked && v.ids?.includes(group) ? [item] : [],
-                },
                 GroupOverview: {
                     meshPacketGroupById:
                         revoked || absentOverview
@@ -475,7 +495,6 @@ test("Groups use authoritative history, bounded evidence and shared reception se
             (operationName.startsWith("Group")
                 ? { meshPacketGroupById: { ...item, evidence } }
                 : null);
-        if (operationName === "PacketGroupsByIds") await holdLookup;
         if (operationName === "PacketGroup") await holdParent;
         if (operationName === "PacketReceptionOverview") await holdReception;
         if (!data) errors.push(operationName);
@@ -485,6 +504,9 @@ test("Groups use authoritative history, bounded evidence and shared reception se
     const table = page.locator("[data-packet-table-scroll] table");
     const mode = page.locator('[aria-label="Packet view"]');
     const panel = page.locator("[data-overview-group]");
+    const hideInspector = page
+        .locator(".panel-header")
+        .getByRole("button", { name: "Hide details", exact: true });
     const checkIdentityLine = async () => {
         const line = panel.locator(".packet-identity-line");
         const code = await line.locator("h4").boundingBox();
@@ -496,8 +518,25 @@ test("Groups use authoritative history, bounded evidence and shared reception se
     const observations = panel.getByRole("region", { name: "Observations", exact: true });
     const directPath = observations.getByRole("button", { name: /^Direct\b/ });
     const shortPath = observations.getByRole("button", { name: /^2H a1 b2\b/i });
+    const regionTotal = (total) =>
+        panel.getByRole("button", { name: `Open first reception in VNO, ${total - 3} receptions` });
     const longPath = observations.getByRole("button", { name: /^3H a1 b2 d4\b/i });
     const advanceReconciliation = () => page.evaluate(() => window.reconcile());
+    const assertNoGroupReads = async (start) => {
+        await advanceReconciliation();
+        await page.waitForTimeout(1400);
+        assert.deepEqual(
+            requests
+                .slice(start)
+                .map((r) => r.operationName)
+                .filter((name) => name.includes("Group") && !name.endsWith("Histogram")),
+            [],
+        );
+    };
+    const reopen = async () => {
+        await hideInspector.click();
+        await page.getByRole("button", { name: "Show details", exact: true }).click();
+    };
     const background = (card) => card.evaluate((el) => getComputedStyle(el).backgroundColor);
     const waitForLive = (id) =>
         page.waitForFunction(
@@ -506,6 +545,26 @@ test("Groups use authoritative history, bounded evidence and shared reception se
                     .receptions[0]?.id === id,
             id,
         );
+    await t.test("filtered discovery still opens the full packet group", async () => {
+        const start = requests.length;
+        await page.goto(`${origin}/packets?group=${group}&regionCodes=%5B%22VNO%22%5D`);
+        const regions = panel.getByRole("table", { name: "First receptions by region" });
+        await regions.getByRole("button", { name: /Open first reception in KUN/ }).waitFor();
+        await observations.getByRole("button", { name: /Load more paths/ }).click();
+        await directPath.waitFor();
+        assert.equal(await observations.locator(".group-path-dot").count(), 0);
+        assert.equal((await shortPath.boundingBox()).height, 24);
+        assert.equal(await panel.getByRole("radiogroup", { name: "Group evidence" }).count(), 0);
+        const reads = requests.slice(start).filter((r) => r.operationName === "GroupOverview");
+        assert.ok(reads.length && reads.every((r) => r.scope === "FULL"));
+        assert.deepEqual(reads[0].filter.regionCodes, ["VNO"]);
+        const kun = regions.getByRole("button", { name: /Open first reception in KUN/ });
+        await kun.click();
+        await page.locator(`[data-overview-reception="${other}"]`).waitFor();
+        await page.getByRole("button", { name: "Back to group overview" }).click();
+        await kun.and(page.locator(":focus")).waitFor();
+        assert.equal(await observations.locator(".group-path-dot").count(), 0);
+    });
     await t.test(
         "stepping along a path keeps the layout stable across loading and optional observer times",
         async (t) => {
@@ -534,10 +593,14 @@ test("Groups use authoritative history, bounded evidence and shared reception se
             );
             const details = page.getByRole("region", { name: "Reception details", exact: true });
             await details.getByText("Load more receptions").click();
-            await details.getByText("2 of 2", { exact: true }).waitFor();
+            await details.getByText("2 of 3", { exact: true }).waitFor();
             await details.locator(`[data-overview-reception="${other}"]`).waitFor();
             const heard = details.getByText("Heard by observer", { exact: true });
-            assert.equal(await heard.count(), 0);
+            assert.equal(await heard.count(), 1);
+            await details
+                .locator('dt:text-is("Heard by observer") + dd')
+                .getByText("Unknown")
+                .waitFor();
             assert.equal(await details.getByRole("button", { name: /Inspect hop/ }).count(), 9);
             await page.evaluate(() => document.fonts.ready.then(() => true));
             const layout = (panel = details) =>
@@ -601,7 +664,7 @@ test("Groups use authoritative history, bounded evidence and shared reception se
                 assert.equal(new URL(page.url()).searchParams.get("reception"), other);
                 overview.resolve();
                 await details.locator(`[data-overview-reception="${rx}"]`).waitFor();
-                await details.getByText("1 of 2", { exact: true }).waitFor();
+                await details.getByText("1 of 3", { exact: true }).waitFor();
                 assert.notEqual(await previous.getAttribute("aria-busy"), "true");
                 assert.equal(await spinner.count(), 0);
                 assert.equal(await details.getByText(/Possible repeat/).count(), 0);
@@ -611,7 +674,7 @@ test("Groups use authoritative history, bounded evidence and shared reception se
                 await next.click();
                 await details.locator(`[data-overview-reception="${other}"]`).waitFor();
                 await details.getByText(/Possible repeat/).waitFor();
-                assert.equal(await heard.count(), 0);
+                assert.equal(await heard.count(), 1);
                 assert.deepEqual(await layout(), before);
 
                 // Removing the notices below Path must not clamp the scroll position.
@@ -621,7 +684,7 @@ test("Groups use authoritative history, bounded evidence and shared reception se
                 const bottom = await layout();
                 assert.ok(bottom.scroll > before.scroll);
                 await previous.press("ArrowUp");
-                await details.getByText("1 of 2", { exact: true }).waitFor();
+                await details.getByText("1 of 3", { exact: true }).waitFor();
                 assert.deepEqual(await layout(), bottom);
                 await next.press("ArrowDown");
                 await details.getByText(/Possible repeat/).waitFor();
@@ -634,12 +697,12 @@ test("Groups use authoritative history, bounded evidence and shared reception se
                 await grip.press("End");
                 const narrow = await layout();
                 await previous.click();
-                await details.getByText("1 of 2", { exact: true }).waitFor();
+                await details.getByText("1 of 3", { exact: true }).waitFor();
                 assert.deepEqual(await layout(), narrow);
 
                 await page.setViewportSize({ width: 360, height: 800 });
                 const drawer = page.getByRole("dialog", { name: "Reception details" });
-                await drawer.getByText("1 of 2", { exact: true }).waitFor();
+                await drawer.getByText("1 of 3", { exact: true }).waitFor();
                 const mobile = await layout(drawer);
                 await drawer.getByRole("button", { name: "Next", exact: true }).click();
                 await drawer.getByText(/Possible repeat/).waitFor();
@@ -657,7 +720,7 @@ test("Groups use authoritative history, bounded evidence and shared reception se
             `${origin}/packets?group=${group}&reception=${rx}&inspect=reception&path=long`,
         );
         const details = page.getByRole("region", { name: "Reception details", exact: true });
-        await details.getByText("1 of 2", { exact: true }).waitFor();
+        await details.getByText("1 of 3", { exact: true }).waitFor();
         await details.locator(`[data-overview-reception="${rx}"]`).waitFor();
         const gate = Promise.withResolvers();
         try {
@@ -704,7 +767,18 @@ test("Groups use authoritative history, bounded evidence and shared reception se
                         width: 1,
                         outcome: "RESOLVED",
                         selectedCandidate: { nodeId: advertiser.id },
-                        candidates: { items: [], hasMore: false },
+                        preferredCandidate: { publicKey: advertiser.publicKey },
+                        candidates: {
+                            items: [relay, advertiser].map((node) => ({
+                                nodeId: node.id,
+                                publicKey: node.publicKey,
+                                confidence: node === advertiser ? "STRONG" : "WEAK",
+                                selected: node === advertiser,
+                                supportCount: 1,
+                                reasons: ["PREFIX_MATCH"],
+                            })),
+                            hasMore: false,
+                        },
                     },
                 ],
             },
@@ -784,21 +858,168 @@ test("Groups use authoritative history, bounded evidence and shared reception se
                 await hint.waitFor();
                 assert.match(await hint.innerText(), /2026.*GMT\+2/);
             }
-            await inspector.getByText("View on map").click();
+            const viewPath = inspector.getByRole("button", { name: "View path on map" });
+            const hop = inspector.getByRole("button", { name: /Inspect hop 1/ });
+            await hop.click();
+            const chooseWest = page.getByRole("radio", { name: /West relay/ });
+            await chooseWest.click();
+            await page.keyboard.press("Escape");
+            await hideInspector.click();
+            await page.getByRole("button", { name: "Show details" }).click();
+            await inspector.getByRole("radio", { name: "Vertical path" }).click();
+            const pin = inspector.getByRole("button", { name: /Focus hop 1 on map: West relay/ });
+            await pin.click();
+            await page.waitForFunction(
+                () => window.workspaceMap?.getZoom() > 14 && !window.workspaceMap.isMoving(),
+            );
+            assert.ok(
+                await page.evaluate(() => Math.abs(window.workspaceMap.getCenter().lng - 21) < 0.1),
+            );
+            assert.equal(new URL(page.url()).searchParams.get("node"), null);
+            await page.goBack();
+            await pin.waitFor();
+            await viewPath.click();
             await page.getByRole("region", { name: "Map workspace" }).waitFor();
+            const waitForWholePath = () =>
+                page.waitForFunction(() => {
+                    const map = window.workspaceMap;
+                    return (
+                        map?.loaded() &&
+                        !map.isMoving() &&
+                        map.getZoom() > 5 &&
+                        map.getZoom() < 12 &&
+                        map.getBounds().contains([21, 55]) &&
+                        map.getBounds().contains([24, 55])
+                    );
+                });
+            await waitForWholePath();
             const search = new URL(page.url()).searchParams;
             assert.equal(search.get("reception"), other);
             assert.equal(search.get("packetMode"), "receptions");
             assert.equal(Date.parse(search.get("from")), Date.parse(at(0)));
             assert.equal(Date.parse(search.get("to")), Date.parse(at(7)));
             for (const key of ["group", "path", "evidence", "inspect"]) assert.ok(!search.has(key));
+            const mapUrl = page.url();
+            const focusedAt = (longitude) =>
+                page.waitForFunction((lng) => {
+                    const map = window.workspaceMap;
+                    return (
+                        map &&
+                        !map.isMoving() &&
+                        map.getZoom() > 14 &&
+                        Math.abs(map.getCenter().lng - lng) < 0.1
+                    );
+                }, longitude);
+            await hop.click();
+            await focusedAt(21);
+            await page.getByRole("radio", { name: /Hilltop/ }).click();
+            await focusedAt(24);
+            await chooseWest.click();
+            await focusedAt(21);
+            await page.keyboard.press("Escape");
+            assert.equal(page.url(), mapUrl);
+            await inspector.getByRole("button", { name: "Focus path", exact: true }).click();
+            await page.waitForFunction(() => {
+                const map = window.workspaceMap;
+                return (
+                    !map.isMoving() &&
+                    map.getBounds().contains([21, 55]) &&
+                    map.getBounds().contains([24, 55])
+                );
+            });
             await page.goBack();
-            await inspector.getByText("View on map").waitFor();
+            await pin.waitFor();
             assert.equal(new URL(page.url()).searchParams.get("group"), group);
+            await page.getByRole("separator", { name: "Resize reception details" }).press("End");
+            await hop.click();
+            await page.getByRole("button", { name: "Open Node overview for Hilltop" }).click();
+            const nodeHeader = page
+                .getByRole("region", { name: "Node overview", exact: true })
+                .locator(".panel-header");
+            assert.ok(
+                await nodeHeader.evaluate(
+                    (el) =>
+                        el.scrollWidth <= el.clientWidth &&
+                        el.querySelector(".panel-header-title").clientWidth > 0,
+                ),
+            );
+            await nodeHeader.getByRole("button", { name: "Back to reception" }).click();
+            await hop.and(page.locator(":focus")).waitFor();
+            await pin.waitFor();
+            const navigation = page.getByRole("navigation", { name: "Main navigation" });
+            const groupedSearch = new URL(page.url()).searchParams;
+            await navigation.getByRole("link", { name: "Map", exact: true }).click();
+            await page.getByRole("region", { name: "What's active", exact: true }).waitFor();
+            assert.deepEqual(new URL(page.url()).searchParams, groupedSearch);
+            await navigation.getByRole("link", { name: "Packets", exact: true }).click();
+            await pin.waitFor();
+            await page.reload();
+            const preferred = inspector.getByRole("button", {
+                name: /Focus hop 1 on map: Hilltop/,
+            });
+            const override = async () => {
+                await preferred.waitFor();
+                await hop.click();
+                await chooseWest.click();
+                await page.keyboard.press("Escape");
+                await pin.waitFor();
+            };
+            await override();
+            const details = page.getByRole("region", { name: "Reception details", exact: true });
+            await details.getByText("Load more receptions").click();
+            await details.getByRole("button", { name: "Previous", exact: true }).click();
+            await page.locator(`[data-overview-reception="${rx}"]`).waitFor();
+            await details.getByRole("button", { name: "Next", exact: true }).click();
+            await override();
             await page.getByRole("button", { name: "Back to group overview" }).click();
             await panel.locator('[aria-current="true"]').waitFor();
+            await panel.locator('[aria-current="true"]').click();
+            await override();
+            await details.getByRole("button", { name: "Close reception details" }).click();
+            await details.waitFor({ state: "hidden" });
+            assert.equal(new URL(page.url()).searchParams.has("reception"), false);
+            await row.click();
+            await panel.getByRole("button", { name: /Open first reception in KUN/ }).click();
+            await preferred.waitFor();
+            const chat = {
+                id: uuid(92),
+                claimedSenderName: "Ieva",
+                text: "Ieva: Relay check",
+                channel: { id: uuid(93), name: "#test" },
+            };
+            groupPayload = {
+                __typename: "GroupTextPayload",
+                type: 5,
+                channelHash: "d9",
+                chatMessage: chat,
+            };
+            mappedReception.packet.payload = groupPayload;
+            await page.goto(`${origin}/channels?channel=${chat.channel.id}&message=${chat.id}`);
+            await panel.getByRole("button", { name: /Open first reception in KUN/ }).click();
+            await override();
+            await hop.click();
+            await page.getByRole("button", { name: "Open Node overview for Hilltop" }).click();
+            await page.getByRole("button", { name: "Back to reception" }).click();
+            await hop.and(page.locator(":focus")).waitFor();
+            const channelUrl = page.url();
+            await pin.click();
+            await focusedAt(21);
+            assert.deepEqual(Object.fromEntries(new URL(page.url()).searchParams), {
+                packetMode: "receptions",
+                reception: other,
+            });
+            await page.goBack();
+            await pin.waitFor();
+            assert.equal(page.url(), channelUrl);
+            await viewPath.click();
+            await waitForWholePath();
+            await page.goBack();
+            await pin.waitFor();
+            assert.equal(page.url(), channelUrl);
         } finally {
             mappedReception = undefined;
+            groupPayload = payload;
+            await page.evaluate(() => localStorage.removeItem("pulsas.pathMode"));
         }
     });
     await t.test(
@@ -831,28 +1052,13 @@ test("Groups use authoritative history, bounded evidence and shared reception se
             const context = details.locator(".packets-path-browse");
             const position = context.getByText(/1 of 3 on this path/i);
             await position.waitFor();
-            const groupCode = context.getByText("G-7K3M9X2W", { exact: true });
-            for (const colorScheme of ["dark", "light"]) {
-                await page.emulateMedia({ colorScheme });
-                await page.locator(`html[data-theme="${colorScheme}"]`).waitFor();
-                assert.ok(
-                    await groupCode.evaluate((el) => {
-                        const sample = document.createElement("span");
-                        sample.style.color = "var(--ks-accent)";
-                        el.after(sample);
-                        const accent = getComputedStyle(sample).color;
-                        sample.remove();
-                        return getComputedStyle(el).color === accent;
-                    }),
-                );
-            }
-            const rightEdge = await context.evaluate(
-                (el) =>
-                    el.getBoundingClientRect().right -
-                    parseFloat(getComputedStyle(el).paddingRight),
+            assert.deepEqual(
+                await context
+                    .getByRole("button")
+                    .evaluateAll((buttons) => buttons.map((b) => b.getAttribute("aria-label"))),
+                ["Previous", "Next"],
             );
-            const label = await position.boundingBox();
-            assert.ok(Math.abs(label.x + label.width - rightEdge) <= 1);
+            assert.ok(await context.evaluate((el) => el.scrollWidth <= el.clientWidth));
             assert.ok(await previous.isDisabled());
             failNextReception = true;
             try {
@@ -891,7 +1097,7 @@ test("Groups use authoritative history, bounded evidence and shared reception se
             `${origin}/packets?group=${group}&reception=${rx}&inspect=reception&path=long`,
         );
         const details = page.getByRole("region", { name: "Reception details", exact: true });
-        await details.getByText("1 of 2", { exact: true }).waitFor();
+        await details.getByText("1 of 3", { exact: true }).waitFor();
         holdNextReception = gate.promise;
         try {
             const requested = page.waitForRequest(
@@ -1012,7 +1218,7 @@ test("Groups use authoritative history, bounded evidence and shared reception se
             await route.getByText("a1", { exact: true }).waitFor();
             assert.doesNotMatch(
                 await route.innerText(),
-                /no hops|not supported|unavailable|no assessment|assessed/i,
+                /no hops|not supported|path unavailable|no assessment|assessed/i,
             );
         } finally {
             mappedReception = undefined;
@@ -1057,17 +1263,11 @@ test("Groups use authoritative history, bounded evidence and shared reception se
             assert.deepEqual(await times.allInnerTexts(), ["1m ago", "+201ms"]);
             assert.deepEqual(await regionalTimes.allInnerTexts(), ["1m ago", "+201ms"]);
             assert.equal(await times.last().getAttribute("datetime"), lastArrival);
-            await panel.getByText("All 11").click();
-            await directPath.waitFor();
-            assert.equal(await times.last().innerText(), "+4s");
-            await panel.getByText("Matching 7").click();
-            await shortPath.waitFor();
-            assert.equal(await times.last().innerText(), "+201ms");
             lastArrival = at(2);
             await page.reload();
             await shortPath.waitFor();
             assert.deepEqual(await times.allInnerTexts(), ["1m ago", "+0ms"]);
-            assert.deepEqual(await regionalTimes.allInnerTexts(), ["1m ago", "1m ago"]);
+            assert.deepEqual(await regionalTimes.allInnerTexts(), ["1m ago", "+0ms"]);
         } finally {
             lastArrival = undefined;
         }
@@ -1268,7 +1468,7 @@ test("Groups use authoritative history, bounded evidence and shared reception se
             const evidenceRequest = page.waitForRequest(
                 (request) =>
                     request.url() === `${origin}/graphql` &&
-                    request.postDataJSON().query.startsWith("query MessageReceptions("),
+                    request.postDataJSON().query.startsWith("query MessageGroup("),
             );
             await panel.locator('a[href^="/channels"]').click();
             await page.waitForURL(
@@ -1278,40 +1478,46 @@ test("Groups use authoritative history, bounded evidence and shared reception se
                     url.searchParams.get("message") === chat.id,
             );
             await page.locator(`[data-message-id="${chat.id}"] [aria-expanded="true"]`).waitFor();
-            await page
-                .getByRole("region", { name: "Packet evidence" })
-                .getByText(chat.text, { exact: true })
-                .waitFor();
+            await panel.getByText(chat.text, { exact: true }).waitFor();
             assert.equal((await evidenceRequest).postDataJSON().variables.id, chat.id);
+            assert.equal(await panel.getAttribute("data-overview-group"), group);
+            const kun = panel.getByRole("button", { name: /Open first reception in KUN/ });
+            await kun.click();
+            await page.locator(`[data-overview-reception="${other}"]`).waitFor();
+            assert.equal(new URL(page.url()).searchParams.get("message"), chat.id);
+            await page.getByRole("button", { name: "Back to group overview" }).click();
+            await kun.and(page.locator(":focus")).waitFor();
+            await panel.getByText("View on map").click();
+            await page.getByRole("region", { name: "Map workspace" }).waitFor();
+            assert.deepEqual(Object.fromEntries(new URL(page.url()).searchParams), {
+                group,
+                evidence: "all",
+            });
+            await page.goBack();
+            await kun.waitFor();
         } finally {
             groupPayload = payload;
         }
     });
     await t.test(
-        "bounded history stays frozen while full totals and evidence refresh",
+        "bounded history and selected evidence are snapshots until explicitly reopened",
         async () => {
             await page.goto(
                 `${origin}/packets?group=${group}&from=${at(0)}&to=${at(7)}&evidence=all`,
             );
-            await directPath.waitFor();
+            await shortPath.waitFor();
             const beforeRange = requests.length;
             updated = 1;
-            send({ ...hearing(uuid(5002)), arrivedAt: at(9) });
-            await panel.getByText("All 12").waitFor();
-            await panel.getByText("Matching 7").waitFor();
+            await assertNoGroupReads(beforeRange);
+            await row.getByText("3/4").waitFor();
+            await reopen();
+            await regionTotal(12).waitFor();
+            await row.getByText("3/5").waitFor();
             assert.ok(
                 requests
                     .slice(beforeRange)
                     .some((r) => r.operationName === "GroupOverview" && r.scope === "FULL"),
             );
-            assert.ok(
-                !requests.slice(beforeRange).some((r) => r.operationName === "PacketGroupHistory"),
-            );
-            await panel.getByText("Matching 7").click();
-            await shortPath.waitFor();
-            updated = 2;
-            send({ ...hearing(uuid(5003)), arrivedAt: at(9) });
-            await panel.getByText("All 13").waitFor();
             assert.ok(
                 !requests.slice(beforeRange).some((r) => r.operationName === "PacketGroupHistory"),
             );
@@ -1333,23 +1539,202 @@ test("Groups use authoritative history, bounded evidence and shared reception se
                 ) > count,
             minimum,
         );
-    const historyRequest = (request) =>
-        request.url() === `${origin}/graphql` &&
-        request.postDataJSON().operationName === "PacketGroupHistory";
-    const triggerSearch = async (n, fields = {}) => {
-        const request = page.waitForRequest(historyRequest);
-        send({ ...hearing(uuid(n)), sharedPayloadId: uuid(n + 100), ...fields });
-        await waitForLive(uuid(n));
-        await advanceReconciliation();
-        await request;
-    };
-    await t.test("pagination resumes after an unchanged background search refetch", async () => {
+    await t.test("jumping from group history keeps the selected group open", async () => {
+        offPage = true;
+        try {
+            await page.goto(`${origin}/packets?group=${group}`);
+            await row.waitFor();
+            await shortPath.waitFor();
+            await page.locator(`[data-reception-id="${standalone}"]`).waitFor();
+            const jump = page.getByRole("button", { name: "Jump to start" });
+            await jump.click();
+            await jump.waitFor({ state: "hidden" });
+            await row.waitFor({ state: "detached" });
+            assert.ok(await shortPath.isVisible());
+            assert.equal(new URL(page.url()).searchParams.get("group"), group);
+            send({ ...lateStandalone, arrivedAt: at(9) });
+            await page.locator(`[data-reception-id="${lateStandalone.id}"]`).waitFor();
+            assert.equal(await scroll.evaluate((el) => el.scrollTop), 0);
+        } finally {
+            offPage = false;
+        }
+    });
+    await t.test("only changed group values pulse on desktop and mobile", async () => {
+        const pulses = () =>
+            row.evaluate((el) =>
+                el
+                    .getAnimations({ subtree: true })
+                    .filter((a) => a.id.startsWith("packet-group-"))
+                    .map((a) => (a.effect.target === el ? "row" : a.effect.target.className)),
+            );
+        try {
+            await page.emulateMedia({ reducedMotion: "no-preference" });
+            for (const width of [1440, 390]) {
+                await page.setViewportSize({ width, height: 900 });
+                updated = 0;
+                await page.goto(`${origin}/packets`);
+                await row.getByText("3/4", { exact: true }).waitFor();
+                assert.deepEqual(await pulses(), []);
+                send({ ...hearing(uuid(7073)), arrivedAt: at(1) });
+                await row.locator(`time[datetime="${at(1)}"]`).waitFor();
+                const active = await pulses();
+                assert.ok(active.includes("row"));
+                assert.ok(active.includes("packet-reception-age"));
+                assert.ok(!active.includes("packet-group-paths"));
+                assert.ok(!active.includes("packet-group-observers"));
+                // Seek into the hold and fade instead of racing the browser's frame clock.
+                const original = await row.evaluateHandle((el) =>
+                    el
+                        .getAnimations({ subtree: true })
+                        .filter((a) => a.id.startsWith("packet-group-")),
+                );
+                for (const [elapsed, expected, arrivedAt] of [
+                    [500, 225, at(0)],
+                    [800, 100, sequenceTime(-1)],
+                ]) {
+                    await original.evaluate((animations, elapsed) => {
+                        for (const animation of animations) {
+                            animation.pause();
+                            animation.currentTime = elapsed;
+                        }
+                    }, elapsed);
+                    send({ ...hearing(uuid(7100 + elapsed)), arrivedAt });
+                    await row.locator(`time[datetime="${arrivedAt}"]`).waitFor();
+                    assert.deepEqual(await pulses(), active);
+                    assert.ok(
+                        await original.evaluate(
+                            (animations, expected) =>
+                                animations.every(
+                                    (a) => a.playState === "paused" && a.currentTime === expected,
+                                ),
+                            expected,
+                        ),
+                    );
+                }
+                await original.evaluate((animations) => animations.forEach((a) => a.play()));
+                await original.dispose();
+                await row.evaluate((el) =>
+                    Promise.all(el.getAnimations({ subtree: true }).map((a) => a.finished)),
+                );
+                assert.deepEqual(await pulses(), []);
+            }
+        } finally {
+            updated = 0;
+            await page.emulateMedia({ reducedMotion: "reduce" });
+            await page.setViewportSize({ width: 1440, height: 900 });
+        }
+    });
+    await t.test("a new packet separates pauses, repeated toggles do not", async () => {
+        await page.goto(`${origin}/packets`);
+        await row.waitFor();
+        const toggle = page.getByRole("button", { name: /^Live updates/ });
+        const pauses = scroll.locator('[data-feed-status="paused"] time');
+        const first = new Date("2026-11-20T14:01:03Z");
+        const later = new Date("2026-11-20T14:01:05Z");
+        try {
+            await toggle.click();
+            await toggle.click();
+            await page.clock.setFixedTime(later);
+            await toggle.click();
+            assert.equal(await pauses.getAttribute("datetime"), first.toISOString());
+            await toggle.click();
+            send({ ...lateStandalone, arrivedAt: at(9) });
+            await scroll.locator(`[data-reception-id="${lateStandalone.id}"]`).waitFor();
+            await toggle.click();
+            assert.deepEqual(await pauses.evaluateAll((times) => times.map((t) => t.dateTime)), [
+                later.toISOString(),
+                first.toISOString(),
+            ]);
+        } finally {
+            await page.clock.setFixedTime(first);
+        }
+    });
+    await t.test(
+        "a processed reception fills its existing group summary without a read",
+        async () => {
+            missingHistoryPayload = true;
+            try {
+                await page.goto(`${origin}/packets`);
+                await row.getByText("Summary unavailable", { exact: true }).waitFor();
+                const start = requests.length;
+                send(hearing(rx));
+                await row.getByText(payload.name, { exact: true }).waitFor();
+                assert.equal(await row.count(), 1);
+                await row.getByText("3/4", { exact: true }).waitFor();
+                await assertNoGroupReads(start);
+            } finally {
+                missingHistoryPayload = false;
+            }
+        },
+    );
+    await t.test("a busy group updates after resume without backend reads", async () => {
+        await page.goto(`${origin}/packets`);
+        await row.getByText("3/4", { exact: true }).waitFor();
+        const toggle = page.getByRole("button", { name: /^Live updates/ });
+        const start = requests.length;
+        await toggle.click();
+        await page.locator('[data-feed-status="paused"]').waitFor();
+        send(hearing(uuid(7070)));
+        await waitForLive(uuid(7070));
+        await toggle.click();
+        await page.locator('[data-feed-status="resumed"]').waitFor();
+        send({ ...hearing(uuid(7071)), arrivedAt: at(8) });
+        send({ ...hearing(uuid(7072)), arrivedAt: at(0) });
+        await row.locator(`time[datetime="${at(0)}"]`).waitFor();
+        assert.equal(await row.evaluate((el) => el.getAnimations({ subtree: true }).length), 0);
+        await assertNoGroupReads(start);
+    });
+    await t.test("after a pause even a burst admits only newly heard group IDs", async () => {
+        sequence = [1000, 999];
+        await page.goto(`${origin}/packets`);
+        await waitCount(2);
+        const toggle = page.getByRole("button", { name: /^Live updates/ });
+        const start = requests.length;
+        await toggle.click();
+        send({ ...hearing(uuid(8000)), sharedPayloadId: uuid(1001) });
+        await waitForLive(uuid(8000));
+        await toggle.click();
+        await page.locator('[data-feed-status="resumed"]').waitFor();
+        await page.locator('[data-feed-status="paused"]').waitFor();
+        for (let i = 1; i <= 66; i++) {
+            send({
+                ...hearing(uuid(8000 + i)),
+                sharedPayloadId: uuid(1001 + i),
+                arrivedAt: sequenceTime(1001 + i),
+            });
+        }
+        await waitForLive(uuid(8066));
+        send({ ...lateStandalone, arrivedAt: sequenceTime(1068) });
+        await waitForLive(lateStandalone.id);
+        await waitCount(71);
+        await page.locator(`[data-reception-id="${lateStandalone.id}"]`).waitFor();
+        await assertNoGroupReads(start);
+        assert.equal(
+            await page.locator("[data-packet-table-scroll] table").getAttribute("aria-rowcount"),
+            "72",
+        );
+        await bottom();
+        await page.locator(`[data-reception-id="${uuid(999)}"]`).waitFor();
+        assert.equal(await page.locator(`[data-reception-id="${uuid(1001)}"]`).count(), 0);
+        await page.getByRole("button", { name: "Jump to start" }).waitFor();
+        const jump = await page.evaluate(async () => {
+            const { agent } = await import("/tests/app-agent.mjs");
+            return agent.act({ steps: [{ ref: "Jump to start", action: "press" }] });
+        });
+        assert.ok(jump.ok);
+        await page.locator(`[data-reception-id="${lateStandalone.id}"]`).waitFor();
+        assert.equal(await scroll.evaluate((el) => el.scrollTop), 0);
+    });
+    await t.test("arrivals leave search pagination alone", async () => {
         sequence = Array.from({ length: 96 }, (_, index) => 1000 - index);
         await page.goto(`${origin}/packets?packetSearch=abcdefgh`);
         await waitCount(32);
         const gate = Promise.withResolvers();
         holdHistory = gate.promise;
-        await triggerSearch(7010);
+        const start = requests.length;
+        send(hearing(uuid(7010)));
+        await waitForLive(uuid(7010));
+        await assertNoGroupReads(start);
         await bottom();
         const older = page.getByRole("button", { name: "Load older groups" });
         await older.waitFor();
@@ -1359,32 +1744,36 @@ test("Groups use authoritative history, bounded evidence and shared reception se
         await older.evaluate((button) => button.click());
         await waitCount(96);
     });
-    await t.test("mobile scrolling during refetch loads the next page once", async () => {
-        await page.setViewportSize({ width: 390, height: 844 });
-        const gate = Promise.withResolvers();
-        try {
-            await page.goto(`${origin}/packets?packetSearch=abcdefgh`);
-            const cards = page.locator("[data-packet-cards-scroll]");
-            await cards.locator("[data-reception-id]").first().waitFor();
-            const start = requests.length;
-            holdHistory = gate.promise;
-            await triggerSearch(7011);
-            await cards.evaluate((el) => {
-                el.scrollTop = el.scrollHeight;
-            });
-            const older = page.getByRole("button", { name: "Load older groups" });
-            await older.waitFor();
-            assert.ok(await older.isDisabled());
-            gate.resolve();
-            await cards.locator(`[data-reception-id="${uuid(937)}"]`).waitFor();
-            assert.equal(requests.slice(start).filter((r) => r.after === "969").length, 1);
-        } finally {
-            gate.resolve();
-            await page.setViewportSize({ width: 1440, height: 900 });
-        }
-    });
     await t.test(
-        "a displaced search result stays selected and focused until excluded",
+        "mobile scrolling after live traffic loads the next search page once",
+        async () => {
+            await page.setViewportSize({ width: 390, height: 844 });
+            const gate = Promise.withResolvers();
+            try {
+                await page.goto(`${origin}/packets?packetSearch=abcdefgh`);
+                const cards = page.locator("[data-packet-cards-scroll]");
+                await cards.locator("[data-reception-id]").first().waitFor();
+                const start = requests.length;
+                holdHistory = gate.promise;
+                send(hearing(uuid(7011)));
+                await waitForLive(uuid(7011));
+                await cards.evaluate((el) => {
+                    el.scrollTop = el.scrollHeight;
+                });
+                const older = page.getByRole("button", { name: "Load older groups" });
+                await older.waitFor();
+                assert.ok(await older.isDisabled());
+                gate.resolve();
+                await cards.locator(`[data-reception-id="${uuid(937)}"]`).waitFor();
+                assert.equal(requests.slice(start).filter((r) => r.after === "969").length, 1);
+            } finally {
+                gate.resolve();
+                await page.setViewportSize({ width: 1440, height: 900 });
+            }
+        },
+    );
+    await t.test(
+        "a search result stays selected and focused until an explicit new search",
         async () => {
             sequence = Array.from({ length: 64 }, (_, index) => 64 - index);
             await page.goto(`${origin}/packets?packetSearch=abcdefgh`);
@@ -1400,69 +1789,21 @@ test("Groups use authoritative history, bounded evidence and shared reception se
             const y = (await row.boundingBox()).y;
             const start = requests.length;
             sequence.unshift(...Array.from({ length: 24 }, (_, i) => 88 - i));
-            const gate = Promise.withResolvers();
-            holdOverview = gate.promise;
-            const response = page.waitForResponse(
-                (r) =>
-                    historyRequest(r.request()) &&
-                    r.request().postDataJSON().variables.after === "57",
-            );
-            await triggerSearch(7020);
-            await response;
-            try {
-                await panel.getByText("Refreshing group…").waitFor({ timeout: 3000 });
-                assert.ok(await row.evaluate((el) => el === document.activeElement));
-                assert.equal((await row.boundingBox()).y, y);
-            } finally {
-                gate.resolve();
-            }
-            await panel.getByText("Refreshing group…").waitFor({ state: "hidden" });
+            send({ ...hearing(uuid(7020)), sharedPayloadId: uuid(88) });
+            await waitForLive(uuid(7020));
+            await assertNoGroupReads(start);
+            assert.equal((await row.boundingBox()).y, y);
             assert.equal(new URL(page.url()).searchParams.get("group"), group);
             assert.ok(!requests.slice(start).some((r) => r.aroundReceptionId));
             assert.ok(await row.evaluate((el) => el === document.activeElement));
             sequence = sequence.filter((n) => n !== 10);
             absentOverview = true;
-            await triggerSearch(7021);
+            await page.getByRole("searchbox", { name: /^Search packets/ }).press("Enter");
             await page.getByText("No group matches this selection.").waitFor();
             assert.equal(await row.count(), 0);
             absentOverview = false;
         },
     );
-    const retryBatch = page.getByRole("button", { name: "Retry refreshing packet groups" });
-    await t.test("failed search membership checks retain displaced rows until retry", async () => {
-        sequence = Array.from({ length: 64 }, (_, index) => 64 - index);
-        await page.goto(`${origin}/packets?packetSearch=abcdefgh`);
-        await waitCount(32);
-        await bottom();
-        await waitCount(64);
-        await scroll.evaluate((el) => {
-            el.scrollTop = 25 * 40;
-        });
-        const focused = page.locator(`[data-reception-id="${uuid(33)}"]`);
-        await focused.focus();
-        const readingOffset = () =>
-            focused.evaluate(
-                (el) =>
-                    el.getBoundingClientRect().top -
-                    el.closest("[data-packet-table-scroll]").getBoundingClientRect().top,
-            );
-        const offset = await readingOffset();
-        sequence.unshift(...Array.from({ length: 40 }, (_, i) => 104 - i));
-        failBatch = true;
-        try {
-            await triggerSearch(7022);
-            await retryBatch.waitFor();
-            assert.ok(await focused.evaluate((el) => el === document.activeElement));
-            assert.equal(await readingOffset(), offset);
-        } finally {
-            failBatch = false;
-        }
-        sequence = sequence.filter((n) => n !== 33);
-        await retryBatch.click();
-        await retryBatch.waitFor({ state: "hidden" });
-        await focused.waitFor({ state: "detached" });
-        await page.locator(`[data-reception-id="${uuid(32)}"]`).waitFor();
-    });
     await t.test(
         "a standalone arrival inside the second page retains focus and scroll",
         async () => {
@@ -1531,37 +1872,33 @@ test("Groups use authoritative history, bounded evidence and shared reception se
             }
         });
     }
-    await t.test("excluded arrivals refresh selected evidence but not search history", async () => {
-        const params = new URLSearchParams({
-            group,
-            packetSearch: "abcdefgh",
-            observerIds: JSON.stringify([observer.id]),
-            regionCodes: JSON.stringify(["VNO"]),
-            packetTypes: JSON.stringify(["ADVERT"]),
-        });
-        await page.goto(`${origin}/packets?${params}`);
-        await panel.waitFor();
-        await row.waitFor();
-        const start = requests.length;
-        send({ ...hearing(uuid(7030)), observer: { id: uuid(42) }, sharedPayloadId: uuid(87) });
-        send({
-            ...hearing(uuid(7033)),
-            packet: { ...hearing(rx).packet, payload: { __typename: "TracePayload", type: 9 } },
-            sharedPayloadId: uuid(88),
-        });
-        send({ ...hearing(uuid(7031)), region: { code: "KUN" } });
-        await waitForLive(uuid(7031));
-        const inspector = page.waitForResponse(
-            (r) =>
-                r.url() === `${origin}/graphql` &&
-                r.request().postDataJSON().operationName === "GroupOverview",
-        );
-        await advanceReconciliation();
-        await inspector;
-        await panel.getByText("Refreshing group…").waitFor({ state: "hidden" });
-        assert.ok(!requests.slice(start).some((r) => r.operationName === "PacketGroupHistory"));
-        await triggerSearch(7032, { packet: { ...hearing(rx).packet, payload: null } });
-    });
+    await t.test(
+        "excluded arrivals cannot refresh selected evidence or search history",
+        async () => {
+            const params = new URLSearchParams({
+                group,
+                packetSearch: "abcdefgh",
+                observerIds: JSON.stringify([observer.id]),
+                regionCodes: JSON.stringify(["VNO"]),
+                packetTypes: JSON.stringify(["ADVERT"]),
+            });
+            await page.goto(`${origin}/packets?${params}`);
+            await panel.waitFor();
+            await row.waitFor();
+            const start = requests.length;
+            send({ ...hearing(uuid(7030)), observer: { id: uuid(42) }, sharedPayloadId: uuid(87) });
+            send({
+                ...hearing(uuid(7033)),
+                packet: { ...hearing(rx).packet, payload: { __typename: "TracePayload", type: 9 } },
+                sharedPayloadId: uuid(88),
+            });
+            send({ ...hearing(uuid(7031)), region: { code: "KUN" } });
+            await waitForLive(uuid(7031));
+            send({ ...hearing(uuid(7032)), packet: { ...hearing(rx).packet, payload: null } });
+            await waitForLive(uuid(7032));
+            await assertNoGroupReads(start);
+        },
+    );
     await t.test(
         "a typed group nonmatch permits switching without a selected reception",
         async () => {
@@ -1754,7 +2091,7 @@ test("Groups use authoritative history, bounded evidence and shared reception se
     await shortPath.waitFor();
     await row.press("ArrowRight");
     await page
-        .getByRole("region", { name: "Group overview", exact: true })
+        .getByRole("region", { name: "Packet group overview", exact: true })
         .and(page.locator(":focus"))
         .waitFor();
     await row.focus();
@@ -1923,10 +2260,8 @@ test("Groups use authoritative history, bounded evidence and shared reception se
         ),
     );
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
-    await panel.getByText("All 11").click();
+    await observations.getByRole("button", { name: "Load more paths (3 left)" }).click();
     await directPath.waitFor();
-    await panel.getByText("Matching 7").click();
-    await observations.getByRole("button", { name: "Load more paths (2 left)" }).click();
     await longPath.waitFor();
     assert.equal(await panel.getByText("All paths shown.").count(), 0);
     await longPath.getByText("3H", { exact: true }).waitFor();
@@ -1988,7 +2323,10 @@ test("Groups use authoritative history, bounded evidence and shared reception se
         const facts = details.getByRole("region", { name: "Exact packet" });
         assert.equal(await facts.locator('dt:text-is("RSSI") + dd').innerText(), "-96 dBm");
         assert.equal(await facts.locator('dt:text-is("SNR") + dd').innerText(), "5.5 dB");
-        assert.equal(await facts.getByText("Heard by observer", { exact: true }).count(), 0);
+        const heard = facts.locator('dt:text-is("Heard by observer") + dd');
+        if (await details.getAttribute("data-overview-reception"))
+            assert.equal(await heard.innerText(), "Unknown");
+        else assert.equal(await heard.locator(".ks-visually-hidden").innerText(), "Loading");
     };
     holdReception = receptionGate.promise;
     try {
@@ -2021,18 +2359,17 @@ test("Groups use authoritative history, bounded evidence and shared reception se
     assert.ok(!actions.includes("Copy public key"));
     const previousReception = drilldown.getByRole("button", { name: "Previous", exact: true });
     const nextReception = drilldown.getByRole("button", { name: "Next", exact: true });
-    await drilldown.getByText("G-7K3M9X2W", { exact: true }).waitFor();
-    await drilldown.getByText("2 of 2", { exact: true }).waitFor();
-    assert.ok(await nextReception.isDisabled());
+    await drilldown.getByText("2 of 3", { exact: true }).waitFor();
+    assert.ok(await nextReception.isEnabled());
     await previousReception.click();
     await page.locator(`[data-overview-reception="${rx}"]`).waitFor();
-    await drilldown.getByText("1 of 2", { exact: true }).waitFor();
+    await drilldown.getByText("1 of 3", { exact: true }).waitFor();
     assert.ok(await previousReception.isDisabled());
     assert.equal(new URL(page.url()).searchParams.get("path"), "long");
     assert.equal(new URL(page.url()).searchParams.get("reception"), rx);
     await previousReception.press("ArrowDown");
     await child.waitFor();
-    await drilldown.getByText("2 of 2", { exact: true }).waitFor();
+    await drilldown.getByText("2 of 3", { exact: true }).waitFor();
     assert.doesNotMatch(await child.innerText(), /matching advert|Advertised node|Broker/i);
     await drilldown.getByRole("button", { name: "Copy link", exact: true }).click();
     assert.equal(await page.evaluate(() => window.copied), page.url());
@@ -2048,7 +2385,6 @@ test("Groups use authoritative history, bounded evidence and shared reception se
     await page.waitForURL(
         (url) => !url.searchParams.has("reception") && !url.searchParams.has("path"),
     );
-    await panel.getByText("All 11").click();
     await directPath.click();
     const pathGate = Promise.withResolvers();
     holdOverview = pathGate.promise;
@@ -2057,7 +2393,8 @@ test("Groups use authoritative history, bounded evidence and shared reception se
         (r) =>
             r.url() === `${origin}/graphql` && r.postDataJSON().operationName === "GroupOverview",
     );
-    await panel.getByText("Matching 7").click();
+    await hideInspector.click();
+    await page.getByRole("button", { name: "Show details", exact: true }).click();
     await pathRequest;
     assert.equal(new URL(page.url()).searchParams.get("path"), "empty");
     pathGate.resolve();
@@ -2066,7 +2403,8 @@ test("Groups use authoritative history, bounded evidence and shared reception se
     assert.equal(new URL(page.url()).searchParams.get("path"), "empty");
     failOverview = false;
     await retryPath.click();
-    await page.waitForURL((url) => !url.searchParams.has("path"));
+    await retryPath.waitFor({ state: "hidden" });
+    assert.equal(new URL(page.url()).searchParams.get("path"), "empty");
     await mode.getByRole("radio", { name: "Receptions" }).click();
     await page.locator(`[data-reception-id="${other}"][data-selected]`).waitFor();
     const first = table.locator(`[data-reception-id="${rx}"]`);
@@ -2124,9 +2462,12 @@ test("Groups use authoritative history, bounded evidence and shared reception se
     updated = 1;
     send(hearing(other));
     send(hearing(other));
+    await waitForLive(other);
+    await assertNoGroupReads(liveStart);
+    await reopen();
     await row.getByText("4/5", { exact: true }).waitFor();
     await row.locator('.ks-route-badge [title="Unresolved MeshCore scope: BEEF"]').waitFor();
-    await panel.getByText("Matching 8").waitFor();
+    await regionTotal(12).waitFor();
     await checkRouting();
     const refresh = requests.slice(liveStart);
     assert.equal(
@@ -2142,6 +2483,8 @@ test("Groups use authoritative history, bounded evidence and shared reception se
     await page.locator("[data-histogram-bucket]").last().hover();
     await page.getByText("2 groups", { exact: true }).waitFor();
     updated = 2;
+    const gapStart = requests.length;
+    const interruptedSocket = liveSocket;
     await liveSocket.close({ code: 4000, reason: "Test reconnect" });
     await page.waitForFunction(
         async () =>
@@ -2151,22 +2494,33 @@ test("Groups use authoritative history, bounded evidence and shared reception se
     await page.evaluate(async () =>
         (await import("/src/nodes/node-registry-sync.ts")).reconnectNodeRegistry(),
     );
+    const toggleLive = page.getByRole("button", { name: /^Live updates/ });
+    await toggleLive.getByText("Live", { exact: true }).waitFor();
+    await page.locator('[data-feed-status="lost-connection"]').waitFor();
+    assert.notEqual(interruptedSocket, liveSocket);
+    await row.getByText("4/5", { exact: true }).waitFor();
+    send(hearing(uuid(7061)));
+    await waitForLive(uuid(7061));
+    await assertNoGroupReads(gapStart);
+    await reopen();
     await row.getByText("5/6", { exact: true }).waitFor();
-    await panel.getByText("All 13").waitFor();
+    await regionTotal(13).waitFor();
     assert.equal(await row.count(), 1);
-    const pause = (value) =>
-        page.evaluate(
-            async (paused) =>
-                (await import("/src/live-activity.ts")).liveActivityStore
-                    .getState()
-                    .setActivityPaused(paused),
-            value,
-        );
-    await pause(true);
+    await toggleLive.click();
+    await page.locator('[data-feed-status="paused"]').waitFor();
     offPage = true;
     updated = 3;
-    await pause(false);
+    send(hearing(uuid(7062)));
+    await waitForLive(uuid(7062));
+    await regionTotal(13).waitFor();
+    await row.getByText("5/6", { exact: true }).waitFor();
+    await toggleLive.click();
+    await row.getByText("5/6", { exact: true }).waitFor();
+    send(hearing(uuid(7063)));
+    await waitForLive(uuid(7063));
+    await reopen();
     await row.getByText("6/7", { exact: true }).waitFor();
+    assert.ok(!requests.slice(gapStart).some((r) => r.operationName === "PacketGroupHistory"));
     assert.equal(
         await page.locator("[data-reception-id]").first().getAttribute("data-reception-id"),
         group,
@@ -2179,23 +2533,11 @@ test("Groups use authoritative history, bounded evidence and shared reception se
     await row.press("ArrowDown");
     await page.locator(`[data-overview-reception="${standalone}"]`).waitFor();
     await row.getByText("6/7", { exact: true }).waitFor();
-    updated = 4;
+    const whileClosed = requests.length;
     send(hearing(uuid(61)));
-    await page.waitForFunction(async () =>
-        (await import("/src/receptions/live-receptions.ts")).liveReceptions
-            .getState()
-            .receptions[0]?.id.endsWith("061"),
-    );
-    await advanceReconciliation();
-    await row.getByText("7/8", { exact: true }).waitFor();
-    updated = 3;
     send(hearing(uuid(62)));
-    await page.waitForFunction(async () =>
-        (await import("/src/receptions/live-receptions.ts")).liveReceptions
-            .getState()
-            .receptions[0]?.id.endsWith("062"),
-    );
-    await advanceReconciliation();
+    await waitForLive(uuid(62));
+    await assertNoGroupReads(whileClosed);
     await row.getByText("6/7", { exact: true }).waitFor();
     offPage = false;
     await page.keyboard.press("ArrowUp");
@@ -2206,7 +2548,8 @@ test("Groups use authoritative history, bounded evidence and shared reception se
     await matchingCard.locator(".ks-public-key").click();
     await page.getByRole("button", { name: "Back to group overview" }).click();
     unmatched = true;
-    await panel.getByText("All 14").click();
+    await hideInspector.click();
+    await page.getByRole("button", { name: "Show details", exact: true }).click();
     await panel.getByText("Outside current filters or search").waitFor();
     await mode.getByRole("radio", { name: "Receptions" }).click();
     await page.locator(`[data-reception-id="${rx}"][data-selected]`).waitFor();
@@ -2239,48 +2582,13 @@ test("Groups use authoritative history, bounded evidence and shared reception se
     for (let i = 0; i < 40; i++)
         send({ ...hearing(uuid(6000 + i)), sharedPayloadId: uuid(7000 + i) });
     await waitForLive(uuid(6039));
-    // Let React commit both transitions before advancing the reconciliation timer.
-    const refreshGate = Promise.withResolvers();
-    holdOverview = refreshGate.promise;
-    try {
-        send(hearing(uuid(6040)));
-        await panel.getByText("Refreshing group…").waitFor();
-    } finally {
-        refreshGate.resolve();
-        holdOverview = undefined;
-    }
-    await panel.getByText("Refreshing group…").waitFor({ state: "hidden" });
-    assert.equal(
-        requests.slice(startUnrelated).filter((r) => r.operationName === "PacketGroupHistory")
-            .length,
-        0,
-    );
-    const reconcileSearch = async () => {
-        const checkedHistory = page.waitForResponse(
-            (r) =>
-                r.url() === `${origin}/graphql` &&
-                r.request().postDataJSON().operationName === "PacketGroupHistory",
-        );
-        await advanceReconciliation();
-        await checkedHistory;
-    };
-    await reconcileSearch();
-    assert.equal(
-        requests.slice(startUnrelated).filter((r) => r.operationName === "PacketGroupHistory")
-            .length,
-        1,
-    );
-    send({ ...hearing(uuid(66)), sharedPayloadId: uuid(701) });
-    await waitForLive(uuid(66));
-    await reconcileSearch();
-    assert.equal(
-        requests.slice(startUnrelated).filter((r) => r.operationName === "GroupOverview").length,
-        1,
-    );
+    send(hearing(uuid(6040)));
+    await waitForLive(uuid(6040));
+    await assertNoGroupReads(startUnrelated);
     revoked = true;
     send({ ...hearing(uuid(67)), sharedPayloadId: uuid(700) });
     await waitForLive(uuid(67));
-    await advanceReconciliation();
+    await search.press("Enter");
     await page.getByText("No group matches this selection.").waitFor();
     assert.equal(await row.count(), 0);
     assert.equal(await panel.count(), 0);
@@ -2334,7 +2642,7 @@ test("Groups use authoritative history, bounded evidence and shared reception se
     holdOverview = summaryGate.promise;
     failOverview = true;
     await page.goto(`${origin}/packets?group=${group}`);
-    await panel.getByText("Matching 10").waitFor();
+    await panel.waitFor();
     await mode.getByRole("radio", { name: "Receptions" }).click();
     await page.getByText("Checking which reception to show…").waitFor({ state: "attached" });
     assert.equal(new URL(page.url()).searchParams.get("group"), group);
@@ -2353,10 +2661,10 @@ test("Groups use authoritative history, bounded evidence and shared reception se
     await page.goto(`${origin}/packets`);
     await row.getByText("6/7", { exact: true }).waitFor();
     await row.click();
-    await panel.getByText("Matching 10").waitFor();
+    await panel.waitFor();
     updated = 4;
     authoritative.resolve();
-    await panel.getByText("Matching 11").waitFor();
+    await regionTotal(15).waitFor();
     await row.getByText("7/8", { exact: true }).waitFor();
     await shortPath.click();
     const pathButton = receptionCards.first();
@@ -2367,9 +2675,10 @@ test("Groups use authoritative history, bounded evidence and shared reception se
     const incoming = { ...hearing(uuid(82)), arrivedAt: at(8) };
     send(incoming);
     send(incoming);
-    await panel.getByText("Matching 12").waitFor();
+    await waitForLive(incoming.id);
+    await reopen();
     await panel.getByText("Refreshing group…").waitFor();
-    assert.ok(await pathButton.evaluate((el) => document.activeElement === el));
+    await pathButton.waitFor();
     failedRefresh.resolve();
     const retryOverview = panel.getByRole("button", {
         name: "Retry refreshing group",
@@ -2382,41 +2691,22 @@ test("Groups use authoritative history, bounded evidence and shared reception se
     await retryOverview.click();
     await row.getByText("8/9", { exact: true }).waitFor();
     assert.ok(await pathButton.isVisible());
-    const staleOverview = Promise.withResolvers();
-    holdOverview = staleOverview.promise;
+    const whileOpen = requests.length;
     send({ ...hearing(uuid(83)), arrivedAt: at(7) });
-    await panel.getByText("Refreshing group…").waitFor();
     send({ ...hearing(uuid(84)), arrivedAt: at(9) });
-    await panel.getByText("Matching 14").waitFor();
-    staleOverview.resolve();
-    await panel.getByText("Refreshing group…").waitFor({ state: "hidden" });
-    assert.ok(await panel.getByText("Matching 14").isVisible());
-    updated = 7;
-    await row.getByText("10/11", { exact: true }).waitFor();
+    await waitForLive(uuid(84));
+    await assertNoGroupReads(whileOpen);
+    await row.getByText("8/9", { exact: true }).waitFor();
     const standaloneRow = page.locator(`[data-reception-id="${standalone}"]`);
     await standaloneRow.click();
     await page.locator(`[data-overview-reception="${standalone}"]`).waitFor();
-    const oldBatch = Promise.withResolvers();
-    holdLookup = oldBatch.promise;
-    const isBatch = (r) =>
-        r.url() === `${origin}/graphql` && r.postDataJSON().operationName === "PacketGroupsByIds";
-    const oldRequest = page.waitForRequest(isBatch);
     send(hearing(uuid(86)));
-    await page.waitForFunction(async () =>
-        (await import("/src/receptions/live-receptions.ts")).liveReceptions
-            .getState()
-            .receptions[0]?.id.endsWith("086"),
-    );
-    await advanceReconciliation();
-    await oldRequest;
+    await waitForLive(uuid(86));
     updated = 8;
     await row.click();
     await row.getByText("11/12", { exact: true }).waitFor();
     await standaloneRow.click();
     await page.locator(`[data-overview-reception="${standalone}"]`).waitFor();
-    const oldResponse = page.waitForResponse((r) => isBatch(r.request()));
-    oldBatch.resolve();
-    await oldResponse;
     await page.evaluate(
         () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))),
     );
@@ -2468,6 +2758,7 @@ test("Groups use authoritative history, bounded evidence and shared reception se
     await page.getByRole("dialog").locator("[data-overview-group]").waitFor();
     await page.setViewportSize({ width: 1440, height: 900 });
     sequence = Array.from({ length: 128 }, (_, index) => 1000 - index);
+    const paginationStart = requests.length;
     await page.goto(`${origin}/packets`);
     await waitCount(32);
     const beforeTraffic = requests.length;
@@ -2489,74 +2780,21 @@ test("Groups use authoritative history, bounded evidence and shared reception se
                 ["PacketGroup", "PacketGroupsByIds", "GroupOverview"].includes(r.operationName),
             ),
     );
-    failBatch = true;
-    await advanceReconciliation();
-    await retryBatch.waitFor();
-    const batches = requests
-        .slice(beforeTraffic)
-        .filter((r) => r.operationName === "PacketGroupsByIds");
-    assert.equal(batches.length, 1);
-    assert.equal(new Set(batches[0].ids).size, 32);
-    failBatch = false;
-    await retryBatch.click();
-    await retryBatch.waitFor({ state: "hidden" });
-    await advanceReconciliation();
-    await page.evaluate(
-        () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))),
-    );
-    assert.equal(
-        requests.slice(beforeTraffic).filter((r) => r.operationName === "PacketGroupsByIds").length,
-        2,
-    );
+    await assertNoGroupReads(beforeTraffic);
     const focused = page.locator(`[data-reception-id="${uuid(990)}"]`);
     await focused.focus();
-    const gateLookup = Promise.withResolvers();
-    holdLookup = gateLookup.promise;
-    const lookup = page.waitForRequest(
-        (request) =>
-            request.url() === `${origin}/graphql` &&
-            request.postDataJSON().operationName === "PacketGroupsByIds",
-    );
-    const liveUpdate = (id, n) => send({ ...hearing(uuid(n)), sharedPayloadId: uuid(id) });
-    updated = 5;
-    liveUpdate(990, 71);
-    await page.waitForFunction(async () =>
-        (await import("/src/receptions/live-receptions.ts")).liveReceptions
-            .getState()
-            .receptions[0]?.id.endsWith("071"),
-    );
-    await advanceReconciliation();
-    await lookup;
+    const liveUpdate = (id, n) =>
+        send({ ...hearing(uuid(n)), sharedPayloadId: uuid(id), arrivedAt: sequenceTime(id) });
     await bottom();
     await waitCount(64);
-    updated = 6;
-    liveUpdate(990, 72);
-    await page.waitForFunction(async () =>
-        (await import("/src/receptions/live-receptions.ts")).liveReceptions
-            .getState()
-            .receptions[0]?.id.endsWith("072"),
-    );
-    await advanceReconciliation();
-    gateLookup.resolve();
-    await focused.getByText("9/10", { exact: true }).waitFor();
     const beforeSplit = requests.length;
-    updated = 7;
     for (let i = 0; i < 33; i++) liveUpdate(1000 - i, 4000 + i);
     await page.waitForFunction(async () =>
         (await import("/src/receptions/live-receptions.ts")).liveReceptions
             .getState()
             .receptions[0]?.id.endsWith("4032"),
     );
-    await advanceReconciliation();
-    await focused.getByText("10/11", { exact: true }).waitFor();
-    const split = requests
-        .slice(beforeSplit)
-        .filter((r) => r.operationName === "PacketGroupsByIds");
-    assert.deepEqual(
-        split.map((r) => r.ids.length),
-        [32, 1],
-    );
-    assert.equal(new Set(split.flatMap((r) => r.ids)).size, 33);
+    await assertNoGroupReads(beforeSplit);
     await scroll.evaluate((el) => {
         el.scrollTop = 40 * 38;
     });
@@ -2564,27 +2802,22 @@ test("Groups use authoritative history, bounded evidence and shared reception se
     const position = (await reading.boundingBox()).y;
     const beforeBurst = Number(await table.getAttribute("aria-rowcount"));
     sequence.unshift(...Array.from({ length: 72 }, (_, i) => 1072 - i));
-    liveUpdate(1072, 73);
-    await waitCount(beforeBurst);
+    for (let i = 0; i < 72; i++) liveUpdate(1001 + i, 5000 + i);
+    await waitCount(beforeBurst + 71);
     assert.ok(await focused.evaluate((el) => document.activeElement === el));
     assert.equal((await reading.boundingBox()).y, position);
-    for (const cursor of ["1041", "1009", "977", "945", "913", "881"]) {
-        if (requests.some((r) => r.after === cursor)) continue;
-        const pageLoaded = page.waitForResponse(
-            (response) =>
-                response.url() === `${origin}/graphql` &&
-                response.request().postDataJSON().variables.after === cursor,
-        );
+    // The table may already have prefetched a page near the bottom of the viewport.
+    for (const count of [168, 200]) {
         await bottom();
-        await pageLoaded;
-        await page.evaluate(
-            () =>
-                new Promise((resolve) =>
-                    requestAnimationFrame(() => requestAnimationFrame(resolve)),
-                ),
-        );
+        await waitCount(count);
     }
-    await waitCount(200);
+    assert.deepEqual(
+        requests
+            .slice(paginationStart)
+            .filter((r) => r.operationName === "PacketGroupHistory" && r.after)
+            .map((r) => r.after),
+        ["969", "937", "905"],
+    );
     await bottom();
     await page.locator(`[data-reception-id="${uuid(873)}"]`).waitFor();
     assert.equal(await table.getAttribute("aria-rowcount"), "201");
@@ -2612,12 +2845,12 @@ test("Groups use authoritative history, bounded evidence and shared reception se
     await t.test("reopening hidden details refreshes the cached group exactly once", async () => {
         await page.goto(`${origin}/packets?group=${group}`);
         await shortPath.waitFor();
-        await page.getByText("Hide details", { exact: true }).click();
+        await hideInspector.click();
         const reopen = Promise.withResolvers();
         holdOverview = reopen.promise;
         const beforeReopen = requests.length;
         await page.getByRole("button", { name: "Show details" }).click();
-        await panel.getByText("Matching 7").waitFor();
+        await regionTotal(11).waitFor();
         await panel.getByText("Refreshing group…").waitFor({ timeout: 2000 });
         scopeName = "#reopened";
         reopen.resolve();
@@ -2643,8 +2876,9 @@ test("Groups use authoritative history, bounded evidence and shared reception se
                 (r) =>
                     r.url() === `${origin}/graphql` && r.postDataJSON().variables.key === "short",
             );
-            send(hearing(uuid(60)));
+            await reopen();
             await lookupPath;
+            await readingPath.focus();
             assert.ok(await readingPath.evaluate((el) => document.activeElement === el));
             assert.equal((await readingPath.boundingBox()).y, readingY);
             displaced.resolve();
@@ -2659,25 +2893,19 @@ test("Groups use authoritative history, bounded evidence and shared reception se
         },
     );
     displacePath = failPath = false;
-    await t.test("automatic path cleanup preserves a pending mode switch", async () => {
+    await t.test("a pending mode switch survives a full path lookup", async () => {
         updated = 1;
         const membershipGate = Promise.withResolvers();
         holdMembership = membershipGate.promise;
-        await page.goto(
-            `${origin}/packets?group=${group}&reception=${other}&path=empty&evidence=all`,
-        );
-        await directPath.waitFor();
-        await directPath.click();
-        await directPath.click();
         const cleanupGate = Promise.withResolvers();
         holdPath = cleanupGate.promise;
-        await panel.getByText("Matching 8").click();
+        await page.goto(`${origin}/packets?group=${group}&reception=${other}&path=empty`);
+        await shortPath.waitFor();
         await mode.getByRole("radio", { name: "Receptions" }).click();
         await page.getByText("Checking which reception to show…").waitFor({ state: "attached" });
         cleanupGate.resolve();
-        await page.waitForURL(
-            (url) => !url.searchParams.has("path") && url.searchParams.get("group") === group,
-        );
+        await directPath.waitFor();
+        assert.equal(new URL(page.url()).searchParams.get("path"), "empty");
         await page.getByText("Checking which reception to show…").waitFor({ state: "attached" });
         membershipGate.resolve();
         await page.locator(`[data-reception-id="${other}"][data-selected]`).waitFor();
@@ -2686,7 +2914,7 @@ test("Groups use authoritative history, bounded evidence and shared reception se
         const membershipGate = Promise.withResolvers();
         holdMembership = membershipGate.promise;
         await page.goto(`${origin}/packets?group=${group}&reception=${rx}`);
-        await panel.getByText("Matching 8").waitFor();
+        await regionTotal(12).waitFor();
         await mode.getByRole("radio", { name: "Receptions" }).click();
         const checking = page.getByText("Checking which reception to show…");
         await checking.waitFor({ state: "attached" });

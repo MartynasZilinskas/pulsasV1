@@ -1,8 +1,17 @@
 import type { Meta, StoryObj } from "@storybook/react-vite";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+    createMemoryHistory,
+    createRootRoute,
+    createRoute,
+    createRouter,
+    RouterProvider,
+    useNavigate,
+    useSearch,
+} from "@tanstack/react-router";
 import { createAgent } from "@ui-sdk/react/agent";
 import { useState } from "react";
-import { expect, waitFor, within } from "storybook/test";
+import { expect, userEvent, waitFor, within } from "storybook/test";
 import ChannelsPage from "../../src/routes/channels/page";
 import {
     installChannelsPageData,
@@ -11,6 +20,24 @@ import {
 } from "./channels-page-data";
 import "../workspace-content.css";
 
+function PreviewThread() {
+    const { channel, message } = useSearch({ from: "/app/channels" });
+    const navigate = useNavigate({ from: "/channels" });
+    return (
+        <ChannelsPage
+            channelId={channel ?? null}
+            linkedMessageId={message}
+            onSelectMessage={(message) =>
+                void navigate({ search: { channel, message }, replace: true })
+            }
+            onClearLinkedMessage={() => void navigate({ search: { channel }, replace: true })}
+            onSelectChannel={(id) => void navigate({ search: { channel: id ?? undefined } })}
+            previewScopeNames={previewScopeNames}
+            recommendedScopes={channel ? previewRecommendedScopes.get(channel) : undefined}
+        />
+    );
+}
+
 function ChannelsWorkspace({ initialChannelId = null }: { initialChannelId?: string | null }) {
     const [client] = useState(
         () =>
@@ -18,19 +45,33 @@ function ChannelsWorkspace({ initialChannelId = null }: { initialChannelId?: str
                 defaultOptions: { queries: { retry: false, refetchOnWindowFocus: false } },
             }),
     );
-    const [channelId, setChannelId] = useState(initialChannelId);
+    const [router] = useState(() => {
+        const root = createRootRoute();
+        const app = createRoute({ getParentRoute: () => root, id: "app" });
+        const channels = createRoute({
+            getParentRoute: () => app,
+            path: "/channels",
+            component: PreviewThread,
+        });
+        const map = createRoute({
+            getParentRoute: () => app,
+            path: "/map",
+            component: () => <p>Map preview</p>,
+        });
+        return createRouter({
+            routeTree: root.addChildren([app.addChildren([channels, map])]),
+            history: createMemoryHistory({
+                initialEntries: [
+                    initialChannelId ? `/channels?channel=${initialChannelId}` : "/channels",
+                ],
+            }),
+        });
+    });
 
     return (
         <QueryClientProvider client={client}>
             <main className="story-workspace">
-                <ChannelsPage
-                    channelId={channelId}
-                    onSelectChannel={setChannelId}
-                    previewScopeNames={previewScopeNames}
-                    recommendedScopes={
-                        channelId ? previewRecommendedScopes.get(channelId) : undefined
-                    }
-                />
+                <RouterProvider router={router} />
             </main>
         </QueryClientProvider>
     );
@@ -84,14 +125,17 @@ export const PacketEvidence: Story = {
         await expect(opened.ok, opened.error?.message).toBe(true);
         const inline = window.matchMedia("(min-width: 64rem)").matches;
         const surface = inline ? canvas : within(canvasElement.ownerDocument.body);
-        const evidence = within(
-            await surface.findByRole(inline ? "region" : "dialog", { name: "Packet evidence" }),
-        );
-        if (inline) await expect(latest).toHaveAttribute("aria-expanded", "true");
         await expect(
-            await evidence.findByRole("article", { name: "Exact packet A4705E" }),
+            await surface.findByRole("heading", { name: "Packet group overview" }),
         ).toBeVisible();
-        await expect(evidence.getByText("Kaunas 1", { exact: true })).toBeVisible();
+        const evidence = within(await surface.findByRole("region", { name: /^Packet group$/ }));
+        if (inline) await expect(latest).toHaveAttribute("aria-expanded", "true");
+        await userEvent.click(
+            await evidence.findByRole("button", { name: /Open first reception in KUN/ }),
+        );
+        const reception = within(await surface.findByRole("region", { name: "Packet overview" }));
+        await expect(await reception.findByText("A4705E", { exact: true })).toBeVisible();
+        await expect(reception.getByText("Kaunas 1", { exact: true })).toBeVisible();
     },
 };
 

@@ -8,13 +8,17 @@ export type PreviewFlow = {
 };
 type CreatePreviewFlow = (id: string) => PreviewFlow;
 export type PreviewFlowInput = readonly PreviewFlow[] | CreatePreviewFlow;
+export type LiveFlowSource = (
+    accept: (routes: PreviewFlow[]) => void,
+    availableSlots: () => number,
+) => () => void;
 
 export type FlowPlayback = { mode: "once" | "loop"; hopMs: number; reduced: boolean };
 
 const lingerMs = 1050;
 const ringMs = 720;
 const staticRouteMs = 3200;
-const maxActiveRoutes = 6;
+export const maxActiveRoutes = 6;
 
 type Activity = {
     kind: "head" | "trail" | "arrival" | "schematic";
@@ -22,6 +26,8 @@ type Activity = {
     opacity: number;
     radius?: number;
 };
+
+export type FlowFrame = GeoJSON.FeatureCollection<GeoJSON.Point | GeoJSON.LineString, Activity>;
 
 function point(
     coordinates: Coordinates,
@@ -38,8 +44,8 @@ function activityFrame(
     flows: readonly PreviewFlow[],
     ageAt: (index: number) => number,
     { hopMs, reduced }: FlowPlayback,
-): GeoJSON.FeatureCollection {
-    const features: GeoJSON.Feature[] = [];
+): FlowFrame {
+    const features: FlowFrame["features"] = [];
     for (const [routeIndex, { id: route, stops }] of flows.entries()) {
         const age = ageAt(routeIndex);
         const last = stops.length - 1;
@@ -91,6 +97,63 @@ function activityFrame(
         });
     }
     return { type: "FeatureCollection", features };
+}
+
+export function playLiveFlows(write: (frame: FlowFrame) => void, subscribe: LiveFlowSource) {
+    const motion = matchMedia("(prefers-reduced-motion: reduce)");
+    const hopMs = 950;
+    let active: { flow: PreviewFlow; start: number }[] = [];
+    let frame = 0;
+    let expiry = 0;
+    function draw() {
+        const now = performance.now();
+        const reduced = motion.matches;
+        active = active.filter(
+            ({ start, flow }) =>
+                now - start <
+                (reduced ? staticRouteMs : (flow.stops.length - 1) * hopMs + lingerMs),
+        );
+        write(
+            activityFrame(
+                active.map(({ flow }) => flow),
+                (i) => now - active[i].start,
+                {
+                    mode: "once",
+                    hopMs,
+                    reduced,
+                },
+            ),
+        );
+        frame = 0;
+        if (!active.length) return;
+        if (reduced) expiry = window.setTimeout(draw, staticRouteMs - (now - active[0].start));
+        else frame = requestAnimationFrame(draw);
+    }
+    function clear() {
+        cancelAnimationFrame(frame);
+        frame = 0;
+        window.clearTimeout(expiry);
+        active = [];
+        write({ type: "FeatureCollection", features: [] });
+    }
+    const availableSlots = () => maxActiveRoutes - active.length;
+    const stop = subscribe((flows) => {
+        if (!flows.length) return clear();
+        // A burst can fill every slot in less than one hop. Skip excess traffic
+        // rather than cutting off a moving packet or queuing stale routes.
+        const available = availableSlots();
+        if (!available) return;
+        const start = performance.now();
+        for (const flow of flows.slice(0, available)) active.push({ flow, start });
+        window.clearTimeout(expiry);
+        if (!frame) draw();
+    }, availableSlots);
+    motion.addEventListener("change", clear);
+    return () => {
+        motion.removeEventListener("change", clear);
+        stop();
+        clear();
+    };
 }
 
 function playTraffic(

@@ -6,6 +6,7 @@ import {
     useLayoutEffect,
     useMemo,
     useRef,
+    useState,
     type ReactNode,
     type RefObject,
 } from "react";
@@ -14,6 +15,7 @@ import { GroupCardContent } from "./packet-group-row";
 import { PacketSummaryContent } from "./packet-summary";
 import {
     PacketFeedStatusContent,
+    PacketJumpToStart,
     ReceptionAge,
     packetFeedStatus,
     type PacketTableRow,
@@ -107,6 +109,7 @@ export function PacketReceptionCards({
     rows,
     groups = false,
     onProtectedRows,
+    onJumpToStart,
     referenceTime,
     timeZone,
     timeZoneLabel,
@@ -130,6 +133,7 @@ export function PacketReceptionCards({
     rows: readonly (PacketTableRow | PacketTableStatusRow)[];
     groups?: boolean;
     onProtectedRows?: (ids: ReadonlySet<string>) => void;
+    onJumpToStart?: () => void;
     referenceTime: string;
     timeZone: string;
     timeZoneLabel: string;
@@ -157,6 +161,7 @@ export function PacketReceptionCards({
     const prependSpacer = useRef<HTMLDivElement>(null);
     const touchStart = useRef<number | null>(null);
     const previousScrollTop = useRef(0);
+    const [scrolled, setScrolled] = useState(false);
     const deferredScroll = useRef(false);
     const canPage = hasMore && !isLoading && !isLoadingMore && !isLoadingNewer && !error;
     const checkForOlder = useCallback(
@@ -207,6 +212,7 @@ export function PacketReceptionCards({
     useLayoutEffect(() => {
         // CardListScroll restores the offset before this layout effect runs.
         previousScrollTop.current = scroller.current?.scrollTop ?? 0;
+        setScrolled(previousScrollTop.current > 0);
         reportProtectedRows();
     }, [rows, resetKey, reportProtectedRows]);
     const hasRows = rows.length > 0;
@@ -282,6 +288,7 @@ export function PacketReceptionCards({
                 const top = root.scrollTop;
                 const movedUp = top < previousScrollTop.current;
                 previousScrollTop.current = top;
+                setScrolled(top > 0);
                 deferredScroll.current = false;
                 if (movedUp && top <= loadAhead && loadNewer) {
                     loadNewer();
@@ -290,6 +297,17 @@ export function PacketReceptionCards({
                 checkForOlder(root);
             }}
         >
+            {(scrolled || onJumpToStart) && (
+                <PacketJumpToStart
+                    scroller={scroller}
+                    onJump={() => {
+                        previousScrollTop.current = 0;
+                        deferredScroll.current = false;
+                        setScrolled(false);
+                        onJumpToStart?.();
+                    }}
+                />
+            )}
             {hasRows && (
                 <ul
                     ref={list}

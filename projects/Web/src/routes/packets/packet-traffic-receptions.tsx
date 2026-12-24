@@ -17,6 +17,7 @@ export type TrafficList = {
     mode?: "groups" | "receptions";
     rows: readonly (PacketTableRow | PacketTableStatusRow)[];
     onProtectedRows?: (ids: ReadonlySet<string>) => void;
+    onJumpToStart?: () => void;
     referenceTime: string;
     resetKey: string;
     paginationKey?: number;
@@ -60,6 +61,7 @@ export function PacketTrafficReceptions({
         groups: traffic.mode === "groups",
         rows: traffic.rows,
         onProtectedRows: traffic.onProtectedRows,
+        onJumpToStart: traffic.onJumpToStart,
         referenceTime: traffic.referenceTime,
         resetKey: traffic.resetKey,
         historyReady: traffic.historyReady,
@@ -78,10 +80,9 @@ export function PacketTrafficReceptions({
         statusLabels:
             traffic.mode === "groups"
                 ? {
-                      live: "Live groups",
-                      paused: "Live groups paused",
-                      "history-gap": "Earlier live groups not retained",
                       ...traffic.statusLabels,
+                      live: "Live groups",
+                      "history-gap": "Earlier live groups not retained",
                   }
                 : (traffic.statusLabels ?? sampleStatusLabels),
         timeZone: trafficTimeZone,

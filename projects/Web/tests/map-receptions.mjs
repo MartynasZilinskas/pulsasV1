@@ -68,6 +68,10 @@ export const mapReceptions = Array.from({ length: 64 }, (_, index) => {
                                     width: "ONE_BYTE",
                                     prefix,
                                     outcome: ["RESOLVED", "AMBIGUOUS", "UNRESOLVED"][position],
+                                    preferredCandidate:
+                                        position < 2
+                                            ? candidate(prefix, position + 1, position === 0)
+                                            : null,
                                     candidates: {
                                         hasMore: false,
                                         items:
@@ -168,7 +172,17 @@ export function mapReceptionResponse(operationName, variables) {
                             path: { kind: "FLOOD_HISTORY", prefixWidth: "ONE_BYTE", prefixes },
                         },
                     ]),
-                    regions: receptionConnection([]),
+                    regions: {
+                        edges: [
+                            {
+                                node: { code: "KUN" },
+                                firstReceptionId: summary.firstReceptionId,
+                                firstArrivedAt: summary.firstArrivedAt,
+                                receptionCount: 3,
+                            },
+                        ],
+                        pageInfo: { hasNextPage: false, endCursor: null },
+                    },
                     observers: receptionConnection([]),
                 },
             },

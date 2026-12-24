@@ -1,6 +1,7 @@
 using NodaTime;
 using Pulsas.PacketProcessing.Contracts.Nodes;
 using Pulsas.PacketProcessing.Contracts.Paths;
+using static Pulsas.PacketProcessing.Contracts.Nodes.INodeActivityManager;
 
 namespace Pulsas.PacketProcessing.GraphQL;
 
@@ -24,6 +25,16 @@ internal static class MeshNodeLoader
             row => Observer.From(row, now)
         );
     }
+
+    [DataLoader]
+    public static async Task<Dictionary<string, LastReception>> GetLastReceptionByPublicKeyAsync(
+        IReadOnlyList<string> publicKeys,
+        INodeActivityManager reads,
+        CancellationToken cancellationToken
+    ) =>
+        (await reads.ReadLastReceptionsAsync(publicKeys, cancellationToken)).ToDictionary(row =>
+            row.PublicKey
+        );
 
     [DataLoader]
     public static async Task<Dictionary<Guid, MeshNodeActivity>> GetNodeActivityByIdAsync(

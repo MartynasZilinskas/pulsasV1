@@ -91,6 +91,9 @@ query PacketReceptionOverview($id: ID!) {
                             publicKey
                             signatureStatus
                         }
+                        ... on AnonymousRequestPayload {
+                            publicKey
+                        }
                         ... on GroupTextPayload {
                             chatMessage {
                                 id
@@ -115,6 +118,9 @@ query PacketReceptionOverview($id: ID!) {
                     outcome
                     selectedCandidate {
                         nodeId
+                    }
+                    preferredCandidate {
+                        publicKey
                     }
                 }
             }

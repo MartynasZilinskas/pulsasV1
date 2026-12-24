@@ -20,6 +20,8 @@ function candidate(
     confidence: PacketPathCandidate["confidence"],
     name = `Candidate ${index}`,
 ): PacketPathCandidate {
+    const reasons =
+        confidence === "Strong" ? ["Prefix match", "Neighbor support"] : ["Prefix match only"];
     return {
         name,
         publicKey:
@@ -29,7 +31,8 @@ function candidate(
                 .toUpperCase()
                 .padStart(64 - prefix.length, "0"),
         confidence,
-        reason: confidence === "Strong" ? "Prefix match · Neighbor support" : "Prefix match only",
+        reasons,
+        reason: reasons.join(" · "),
     };
 }
 
@@ -71,6 +74,94 @@ export const shortPath = [
     },
     { id: "E7", prefix: "E7", candidates: [] },
 ] satisfies PacketPathHop[];
+
+const north: PacketPathCandidate = {
+    ...candidate("B4", 1, "Strong", "North relay"),
+    role: "REPEATER",
+    coordinates: [23.91, 54.94],
+    assessment: { nodeId: "north", selected: false, supportCount: 6 },
+};
+const river: PacketPathCandidate = {
+    ...candidate("B4", 2, "Strong", "Riverside relay"),
+    role: "REPEATER",
+    coordinates: [23.95, 54.88],
+    assessment: { nodeId: "river", selected: false, supportCount: 4 },
+};
+const unlocated: PacketPathCandidate = {
+    ...candidate("B4", 3, "Weak", "Old town repeater"),
+    role: "REPEATER",
+};
+const hill: PacketPathCandidate = {
+    ...candidate("2C", 1, "Strong", "Hilltop repeater"),
+    role: "REPEATER",
+    observer: true,
+    coordinates: [24.01, 54.93],
+    assessment: { nodeId: "hill", selected: true, supportCount: 3 },
+};
+const east: PacketPathCandidate = {
+    ...candidate("E7", 1, "Weak", "East relay · Community radio station"),
+    role: "REPEATER",
+    coordinates: [24.08, 54.96],
+};
+const first: PacketPathHop = {
+    id: "hop-1",
+    prefix: "B4",
+    outcome: "Ambiguous",
+    candidates: [north, river, unlocated],
+    preferredPublicKey: north.publicKey,
+};
+
+export const investigatedPath = {
+    source: { name: "Market square", coordinates: [23.84, 54.9] as const },
+    observer: { name: "KUN", coordinates: [24.12, 54.98] as const },
+    hops: [
+        first,
+        {
+            id: "hop-2",
+            prefix: "2C",
+            outcome: "Resolved",
+            candidates: [hill],
+            preferredPublicKey: hill.publicKey,
+        },
+        {
+            ...first,
+            id: "hop-3",
+            candidates: [
+                north,
+                { ...river, assessment: { nodeId: "river", selected: false, supportCount: 7 } },
+                unlocated,
+            ],
+            preferredPublicKey: river.publicKey,
+        },
+        {
+            id: "hop-4",
+            prefix: "E7",
+            outcome: "Ambiguous",
+            candidates: [east, candidate("E7", 2, "Weak", "Depot relay")],
+            preferredPublicKey: east.publicKey,
+        },
+    ] satisfies PacketPathHop[],
+};
+
+export const incompletePath = {
+    hops: [
+        {
+            id: "hop-1",
+            prefix: "B4",
+            outcome: "Unresolved",
+            candidates: [unlocated],
+            preferredPublicKey: unlocated.publicKey,
+        },
+        { id: "hop-2", prefix: "AC", outcome: "Unknown", candidates: [] },
+        {
+            id: "hop-3",
+            prefix: "E7",
+            outcome: "Unknown",
+            candidates: [],
+            candidateNote: "Candidate evidence unavailable",
+        },
+    ] satisfies PacketPathHop[],
+};
 
 export const densityPaths = (
     [

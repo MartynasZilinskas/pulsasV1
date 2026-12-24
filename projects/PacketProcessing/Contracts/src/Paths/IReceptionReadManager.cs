@@ -44,6 +44,29 @@ public interface IReceptionReadManager
     public record ReadPathAssessmentResult(
         Instant AssessedAt,
         string PolicyVersion,
-        PathAssessmentResult Result
+        AssessmentSummary Result
+    );
+
+    public record AssessmentSummary(
+        PathAssessmentKind PathKind,
+        PathAssessmentStatus Status,
+        ImmutableArray<HopSummary> Hops
+    );
+
+    public record HopSummary(
+        int Position,
+        int Width,
+        string Prefix,
+        PathHopOutcome Outcome,
+        ImmutableArray<CandidateSummary> Candidates
+    );
+
+    public record CandidateSummary(
+        Guid NodeId,
+        string PublicKey,
+        PathCandidateConfidence Confidence,
+        bool Selected,
+        ImmutableArray<PathCandidateReason> Reasons,
+        int SupportCount
     );
 }

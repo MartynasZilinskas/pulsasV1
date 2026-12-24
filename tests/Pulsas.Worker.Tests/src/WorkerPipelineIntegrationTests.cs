@@ -56,7 +56,10 @@ public partial class WorkerPipelineIntegrationTests
     )
     {
         var oldBinary = Environment.GetEnvironmentVariable("PULSAS_PREVIOUS_WORKER_DLL");
-        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(100));
+        // The full channel rotation can use most of the generator's 120-second budget.
+        using var deadline = new CancellationTokenSource(
+            TimeSpan.FromSeconds(region == "Lithuania" ? 150 : 100)
+        );
         var token = deadline.Token;
         var endpoint = Environment.GetEnvironmentVariable("PULSAS_WORKER_MQTT_ENDPOINT")!;
         Assert.True(new Uri(endpoint).IsLoopback);
@@ -564,13 +567,24 @@ public partial class WorkerPipelineIntegrationTests
                 {
                     settings[$"DummyMqtt__AdditionalRegions__{i - 1}"] = regions[i];
                 }
-                settings["chat__hashtags__0"] = region
-                    is "Conversations"
-                        or "KaunasV2"
-                        or "Kaunas"
-                        or "Lithuania"
-                    ? "#test"
-                    : "#qualification";
+                if (region == "Lithuania")
+                {
+                    settings["AspireFixture__LithuaniaChat"] = "true";
+                    settings["GeographyCatalogue"] = Path.Combine(
+                        root,
+                        "geography",
+                        "catalogue.json"
+                    );
+                }
+                else
+                {
+                    settings["chat__hashtags__0"] = region
+                        is "Conversations"
+                            or "KaunasV2"
+                            or "Kaunas"
+                        ? "#test"
+                        : "#qualification";
+                }
                 settings["ReportDelivery__PollDelayMilliseconds"] = "25";
                 settings["ReportDelivery__ContentConcurrency"] = "4";
                 settings["ReportDelivery__Enabled"] = "true";

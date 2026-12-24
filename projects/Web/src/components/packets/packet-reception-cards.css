@@ -4,6 +4,7 @@
     overflow: auto;
     overflow-anchor: none;
     overscroll-behavior: contain;
+    scroll-padding-block-start: 3.25rem;
     padding: 0.5rem 0.75rem;
     background: var(--ks-paper);
 }

@@ -20,6 +20,7 @@ query NodeRegistry($after: Cursor) {
         edges {
             node {
                 ...RegistryNode
+                lastReceivedAt
             }
         }
         pageInfo {
@@ -32,6 +33,7 @@ query NodeRegistry($after: Cursor) {
 subscription NodeRegistryChanges {
     meshNodeChanged {
         ...RegistryNode
+        lastReceivedAt
     }
 }
 

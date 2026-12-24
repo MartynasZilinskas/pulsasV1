@@ -147,6 +147,7 @@ test("the Packets histogram refreshes its own rolling tail and zooms to the samp
     await page.route("**/*", async (route) => {
         const url = new URL(route.request().url());
         if (url.origin !== origin) return route.abort();
+        if (url.pathname === "/geography/areas.geojson") return route.fulfill({ status: 404 });
         if (url.pathname !== "/graphql") return route.continue();
         const { operationName, variables, query } = route.request().postDataJSON();
         if (operationName === "NodeRegistry")
@@ -661,6 +662,7 @@ test(
         await page.route("**/*", async (route) => {
             const url = new URL(route.request().url());
             if (url.origin !== origin) return route.abort();
+            if (url.pathname === "/geography/areas.geojson") return route.fulfill({ status: 404 });
             if (url.pathname !== "/graphql") return route.continue();
             const { operationName, variables, query } = route.request().postDataJSON();
             requests.push({ operationName, variables, query });
@@ -801,6 +803,9 @@ test(
                                                   width: 1,
                                                   prefix: "ab",
                                                   outcome: "RESOLVED",
+                                                  preferredCandidate: {
+                                                      publicKey: registryNode.publicKey,
+                                                  },
                                               },
                                               {
                                                   position: 1,
@@ -1135,9 +1140,9 @@ test(
         await waitForOperation(3);
         const paused = status("paused").first();
         const interruption = await paused.getByRole("time").first().getAttribute("datetime");
-        assert.doesNotMatch(await paused.innerText(), /Resumed at/);
+        assert.equal(await status("resumed").count(), 0);
         addLive(initial[0]);
-        await paused.getByText(/Resumed at/).waitFor();
+        await status("resumed").waitFor();
         assert.equal(await paused.getByRole("time").first().getAttribute("datetime"), interruption);
         assert.equal(sentHistory().length, historyCount);
 
@@ -1297,7 +1302,10 @@ test(
         await packetFacts.getByText("WirePacketCode").waitFor();
         assert.equal(await packetFacts.locator('dt:text-is("RSSI") + dd').innerText(), "-91 dBm");
         assert.equal(await packetFacts.locator('dt:text-is("SNR") + dd').innerText(), "2 dB");
-        assert.doesNotMatch(await packetFacts.innerText(), /Heard by observer/);
+        assert.equal(
+            await packetFacts.locator('dt:text-is("Heard by observer") + dd').innerText(),
+            "Unknown",
+        );
         assert.equal(await page.getByRole("button", { name: /Browse .* hearings/ }).count(), 0);
         await overview.getByText("Loading candidates…", { exact: true }).waitFor();
         const pathDetails = overview.getByRole("region", { name: "Path", exact: true });
@@ -1313,23 +1321,35 @@ test(
         });
         assert.equal(await unknown.evaluate((el) => getComputedStyle(el).borderStyle), "dashed");
         await unknown.click();
-        await overview.getByText(/No candidates for this prefix/).waitFor();
+        await page.getByText(/No candidates for this prefix/).waitFor();
         await page.keyboard.press("Escape");
         const hop = overview.getByRole("button", {
             name: /Inspect hop 1: ab \+1, Resolved, 2 candidates/i,
         });
         await hop.press("Enter");
-        const candidate = page.getByRole("button", { name: /Known repeater/ });
+        const candidate = page.getByRole("button", {
+            name: /Open Node overview for Known repeater/,
+        });
         await candidate.waitFor();
-        const evidence = await candidate.innerText();
-        assert.ok(evidence.includes(registryNode.publicKey));
+        const picker = page.getByRole("radiogroup", { name: "Active candidate for hop 1" });
+        const preferred = picker.getByRole("radio", { name: /Known repeater/ });
+        const alternative = picker.getByRole("radio", { name: /Unnamed node/ });
+        assert.ok(await preferred.isChecked());
+        assert.doesNotMatch(await picker.innerText(), /abcdabcd|ef01|No location|Assessment pick/);
+        await page.getByRole("button", { name: "Evidence", exact: true }).click();
+        const evidence = await picker
+            .getByRole("list", { name: "Evidence for Known repeater" })
+            .innerText();
         assert.match(evidence, /Assessment pick/);
         assert.match(evidence, /Support: 0/);
         assert.match(evidence, /Prefix match/);
-        await page
-            .getByRole("code")
-            .filter({ hasText: /^ef01$/ })
-            .waitFor();
+        await alternative.click();
+        assert.ok(await alternative.isChecked());
+        await page.getByRole("button", { name: "Reset", exact: true }).click();
+        await hop.and(page.locator(":focus")).waitFor();
+        await hop.press("Enter");
+        assert.ok(await preferred.isChecked());
+        await alternative.click();
         const candidatePages = requests.filter(
             ({ operationName }) => operationName === "PacketPathCandidates",
         );
@@ -1340,7 +1360,7 @@ test(
         await page.keyboard.press("Escape");
         await hop.and(page.locator(":focus")).waitFor();
         await hop.press("Enter");
-        await candidate.press("Enter");
+        await candidate.click();
         await page.getByRole("heading", { name: registryNode.name }).waitFor();
         const nodeGrip = page.getByRole("separator", { name: "Resize node overview" });
         await nodeGrip.press("End");
@@ -1367,6 +1387,7 @@ test(
         );
         await page.getByRole("button", { name: "Back to reception", exact: true }).click();
         await hop.and(page.locator(":focus")).waitFor();
+        assert.match(await hop.getAttribute("aria-label"), /Manual choice/);
         assert.equal(await overview.getAttribute("data-overview-reception"), uuid("history-12"));
         await page.getByText("Group unavailable", { exact: true }).waitFor();
         await page
@@ -1433,9 +1454,13 @@ test(
             }),
         );
         await status("lost-connection").first().waitFor();
-        await setPaused(true);
-        await setPaused(false);
+        const toggle = page.getByRole("button", { name: /^Live updates/ });
+        await toggle.click();
+        await toggle.click();
         await waitForOperation(6);
+        addLive(reception("recovered"));
+        await row("recovered").waitFor();
+        await status("resumed").first().waitFor();
         await page.getByRole("link", { name: "Nodes", exact: true }).click();
         await page.waitForURL(`${origin}/nodes`);
         assert.equal(activeLive().length, 0);
@@ -1464,9 +1489,17 @@ test(
         );
         assert.equal(await row("history-3").count(), 1);
 
+        const jump = page.getByRole("button", { name: "Jump to start" });
+        await jump.tap();
+        await jump.waitFor({ state: "hidden" });
+        assert.equal(
+            await page.locator("[data-packet-cards-scroll]").evaluate((el) => el.scrollTop),
+            0,
+        );
         await row("history-12").tap();
         await hop.tap();
-        await page.getByRole("button", { name: /View node Still syncing/ }).tap();
+        assert.ok(await picker.getByRole("radio", { name: /Still syncing/ }).isChecked());
+        await page.getByRole("button", { name: /Open Node overview for Still syncing/ }).tap();
         const nodeDrawer = page.getByRole("dialog", { name: "Node overview" });
         await nodeDrawer.getByRole("heading", { name: "Still syncing" }).waitFor();
         assert.ok(await nodeDrawer.evaluate((el) => el.scrollWidth <= el.clientWidth));

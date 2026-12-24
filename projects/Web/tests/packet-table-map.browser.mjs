@@ -131,6 +131,12 @@ test("Map table transport and type badges remain separate from reception activat
         await tooltip.waitFor({ state: "hidden" });
         await page.keyboard.press("Shift+Tab");
         assert.ok(await type.evaluate((node) => node === document.activeElement));
+        await tooltip.filter({ hasText: "TXT_MSG" }).waitFor();
+        assert.equal(await type.getAttribute("aria-describedby"), await tooltip.getAttribute("id"));
+        assert.notEqual(
+            await transport.getAttribute("aria-describedby"),
+            await tooltip.getAttribute("id"),
+        );
         await page.keyboard.press("Shift+Tab");
         assert.ok(await row.evaluate((node) => node === document.activeElement));
 
@@ -190,8 +196,10 @@ test("Map table touch tooltips stay inside the viewport and do not open receptio
                 await tooltip.waitFor({ state: "hidden" });
             }
             await type.tap();
-            await tooltip.waitFor();
+            await tooltip.filter({ hasText: "TXT_MSG" }).waitFor();
             await checkBounds();
+            await type.tap();
+            await tooltip.waitFor({ state: "hidden" });
         });
     }
 });

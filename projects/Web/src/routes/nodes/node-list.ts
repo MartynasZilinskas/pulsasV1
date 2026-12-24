@@ -23,6 +23,10 @@ export function nodePrefix({ advertPathPrefixWidth, publicKey }: MeshNodeRecord)
     return bytes && publicKey.length >= bytes * 2 ? publicKey.slice(0, bytes * 2) : undefined;
 }
 
+export function hasPrefixWarning(prefix: string | undefined, minimum: number | null) {
+    return !!prefix && minimum !== null && prefix.length / 2 < minimum;
+}
+
 export function listNodes(
     nodesById: ReadonlyMap<string, MeshNodeRecord>,
     query: string,

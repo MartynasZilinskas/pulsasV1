@@ -53,7 +53,8 @@ const packetsHeading = (page) =>
     page.getByRole("heading", { name: "Packets", exact: true, level: 1 });
 const packetsWorkspace = (page) =>
     page.getByRole("region", { name: "Packets workspace", exact: true });
-const appearanceControl = (page) => page.getByRole("combobox", { name: "Appearance", exact: true });
+const appearanceControl = (page) =>
+    page.getByRole("button", { name: "Personalization", exact: true });
 
 async function openPackets(context, { agent = false } = {}) {
     const page = await context.newPage();
@@ -90,7 +91,8 @@ async function assertTheme(page, theme, appearance) {
 
 async function chooseAppearance(page, label) {
     await appearanceControl(page).click();
-    await page.getByRole("option", { name: label, exact: true }).click();
+    await page.getByRole("radio", { name: label, exact: true }).click();
+    await page.keyboard.press("Escape");
 }
 
 const colors = (locator) =>
@@ -214,16 +216,32 @@ test("keyboard appearance selection fits narrow fine-pointer and touch screens a
             async (context) => {
                 const page = await openPackets(context);
                 const appearance = appearanceControl(page);
-                const listbox = page.getByRole("listbox", { name: "Appearance", exact: true });
+                const ghost = await appearance.evaluate((button) => {
+                    const style = getComputedStyle(button);
+                    return (
+                        style.backgroundColor === "rgba(0, 0, 0, 0)" &&
+                        (style.borderTopWidth === "0px" ||
+                            style.borderTopColor === "rgba(0, 0, 0, 0)")
+                    );
+                });
+                assert.ok(ghost, "The idle cog has no visible fill or border");
+                const gear = await appearance.locator("svg").evaluate((icon) => {
+                    const { width, height } = icon.getBBox();
+                    return { width, height };
+                });
+                assert.ok(Math.abs(gear.width - gear.height) < 1, "The gear outline is square");
+                const panel = page.getByRole("dialog", { name: "Personalization", exact: true });
                 await appearance.focus();
-                await appearance.press("ArrowDown");
-                await listbox.waitFor();
-                const bounds = await listbox.boundingBox();
+                await appearance.press("Enter");
+                await panel.waitFor();
+                const bounds = await panel.boundingBox();
                 assert.ok(bounds.x >= 0 && bounds.x + bounds.width <= 320);
-                await page.keyboard.press("End");
-                await page.keyboard.press("Enter");
+                assert.ok(bounds.height < 210);
+                await panel.getByRole("radio", { name: "System" }).press("ArrowRight");
+                await page.keyboard.press("ArrowRight");
                 await assertTheme(page, "dark", "dark");
-                await listbox.waitFor({ state: "hidden" });
+                await page.keyboard.press("Escape");
+                await panel.waitFor({ state: "hidden" });
                 assert.ok(await appearance.evaluate((node) => node === document.activeElement));
                 assert.equal(
                     await page.evaluate(() => document.documentElement.scrollWidth > innerWidth),
@@ -305,16 +323,11 @@ test("SDK agents can discover and change the appearance preference", async () =>
             const page = await openPackets(context, { agent: true });
             const result = await page.evaluate(async () => {
                 const { agent } = await import("/tests/app-agent.mjs");
-                const appearance = agent
-                    .snapshot()
-                    .find((entry) => !entry.offPage && entry.label === "Appearance");
-                if (!appearance)
-                    return {
-                        ok: false,
-                        error: { message: "Appearance is missing from the SDK snapshot" },
-                    };
                 return agent.act({
-                    steps: [{ ref: appearance.ref, action: "setValue", args: ["dark"] }],
+                    steps: [
+                        { ref: "Personalization", action: "setOpen", args: [true] },
+                        { ref: "Theme", action: "setValue", args: ["dark"] },
+                    ],
                 });
             });
             assert.equal(result.ok, true, result.error?.message);

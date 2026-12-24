@@ -12,7 +12,7 @@ test("selected markers stay compact across the dot threshold while unselected ro
         optimizeDeps: { noDiscovery: true },
     });
     try {
-        const { applyMapPreviewTheme, offlineStyle } = await vite.ssrLoadModule(
+        const { applyMapPreviewTheme, branchProperties, offlineStyle } = await vite.ssrLoadModule(
             "/src/components/map/map-preview-style.ts",
         );
         const evaluate = (input, zoom, properties) => {
@@ -34,6 +34,20 @@ test("selected markers stay compact across the dot threshold while unselected ro
             const style = offlineStyle(theme);
             assert.deepEqual(validateStyleMin(style), []);
             const layer = (id) => style.layers.find((layer) => layer.id === id);
+            const branches = Array.from({ length: 65 }, (_, i) => branchProperties(i - 1));
+            const markers = branches.map((properties) =>
+                evaluate(layer("preview-branch").paint["circle-color"], 8, properties),
+            );
+            for (const id of ["preview-path", "preview-path-weak"]) {
+                const paint = layer(id).paint["line-color"];
+                const colors = branches.map((properties) => evaluate(paint, 8, properties));
+                assert.deepEqual(colors, markers);
+                assert.equal(
+                    new Set(colors.map((color) => JSON.stringify(color))).size,
+                    colors.length,
+                    `${theme} ${id} distinct branches and trunk`,
+                );
+            }
             for (const properties of [
                 {},
                 { confidence: "strong" },
@@ -132,7 +146,7 @@ test("selected markers stay compact across the dot threshold while unselected ro
                             zoom,
                             properties,
                         ),
-                        [0, (zoom < 9 ? 26 : evidence ? 22 : 20) / 12],
+                        [0, (evidence ? 22 : 20) / 12],
                     );
                 }
             }
@@ -184,28 +198,26 @@ test("selected markers stay compact across the dot threshold while unselected ro
             assert.equal(evaluate(roleFilter, 9, { presentation: "gap" }), false);
             assert.equal(layer("preview-name").minzoom, 12);
             assert.equal(layer("preview-evidence-name").minzoom, undefined);
-            assert.equal(evaluate(layer("preview-marker").paint["circle-radius"], 8.5, {}), 5);
-            assert.equal(
-                evaluate(layer("preview-marker").paint["circle-radius"], 8.5, {
-                    confidence: "weak",
-                }),
-                6,
-            );
+            const dot = layer("preview-dot");
+            assert.equal(dot.maxzoom, 9);
+            assert.deepEqual(dot.filter, roleFilter);
             assert.equal(
                 evaluate(layer("preview-confidence-ring").paint["circle-radius"], 8.5, {
                     confidence: "weak",
                 }),
                 10,
             );
-            assert.equal(evaluate(layer("preview-marker").paint["circle-opacity"], 8.5, {}), 1);
+            const hit = layer("preview-marker").paint;
+            assert.equal(hit["circle-opacity"], 0);
+            assert.equal(hit["circle-stroke-opacity"], 0);
             for (const properties of [{}, { confidence: "weak" }]) {
-                const hit = layer("preview-marker").paint;
+                const radius = properties.confidence ? 6 : 5;
+                assert.equal(evaluate(dot.paint["circle-radius"], 8.99, properties), radius);
+                assert.equal(evaluate(hit["circle-radius"], 8.99, properties), radius);
                 assert.equal(
                     evaluate(hit["circle-radius"], 9, properties),
                     properties.confidence ? 16 : 18,
                 );
-                assert.equal(evaluate(hit["circle-opacity"], 9, properties), 0);
-                assert.equal(evaluate(hit["circle-stroke-opacity"], 9, properties), 0);
             }
             assert.deepEqual(
                 layer("preview-raised-label").layout["icon-text-fit-padding"],

@@ -35,6 +35,12 @@
     gap: 0.25rem;
     padding-inline: 0.375rem;
 }
+@container packet-details (width < 16rem) {
+    .packet-identity .packet-identity-line .ks-type-badge {
+        gap: 0.125rem;
+        padding-inline: 0.1875rem;
+    }
+}
 :is(.packet-group-overview, .packet-inspection-facts) .group-routing {
     display: flex;
     align-items: center;
@@ -273,7 +279,8 @@
     padding-block: 0.5rem 0.25rem;
     border-block-start: 1px solid var(--ks-rule);
 }
-.group-section-heading .packets-view-overview {
+.group-section-heading .packets-view-overview,
+.group-observations .panel-section-trailing {
     margin-inline-end: -0.375rem;
 }
 .group-evidence-link {
@@ -309,6 +316,108 @@
 .group-region .group-hint {
     justify-self: end;
     min-block-size: var(--packets-reception-target);
+}
+.group-region-table {
+    inline-size: 100%;
+    border-spacing: 0;
+    table-layout: fixed;
+    text-align: end;
+}
+.group-region-table :is(th, td) {
+    padding-inline: 0.125rem;
+    text-align: inherit;
+}
+.group-region-table tbody :is(th, td) {
+    padding-block: 0;
+}
+.group-region-table th:first-child {
+    inline-size: 29%;
+    padding-inline-start: 0;
+    text-align: start;
+}
+.group-region-table :is(th, td):nth-child(2) {
+    text-align: center;
+}
+.group-region-table :is(th, td):last-child {
+    inline-size: max(29%, 4.75rem);
+    padding-inline-end: 0;
+}
+.group-region-table thead th {
+    padding-block: 0 0.25rem;
+    color: var(--ks-muted);
+    font-weight: 500;
+}
+.group-region-table [role="heading"] {
+    display: block;
+    color: var(--ks-ink);
+    font: 650 0.8125rem/1.35 var(--ks-sans);
+}
+.group-region-table thead [aria-hidden] {
+    display: none;
+}
+@container packet-details (width < 21rem) {
+    .group-region-table thead th:nth-child(2) span:first-child {
+        display: none;
+    }
+    .group-region-table thead [aria-hidden] {
+        display: inline;
+    }
+}
+.group-region-table tbody tr {
+    position: relative;
+    isolation: isolate;
+}
+/* Paint behind the cells so the pressed fill never covers the code or count. */
+.group-region-table tbody th::before {
+    z-index: -1;
+    pointer-events: none;
+}
+.group-region-table th button {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.25rem;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: var(--ks-accent);
+    font: inherit;
+    text-align: start;
+    overflow-wrap: anywhere;
+    cursor: pointer;
+}
+/* Stretch the region action across the row, leaving the timestamp independently operable. */
+.group-region-table tbody th::before,
+.group-region-table th button::before {
+    content: "";
+    position: absolute;
+    inset-block: 0;
+    inset-inline: calc(-1 * var(--bleed));
+}
+.group-region-table th button span {
+    font: 1.25rem/1 var(--ks-sans);
+}
+.group-region-table .group-hint {
+    position: relative;
+    min-inline-size: var(--packets-reception-target);
+    min-block-size: var(--packets-reception-target);
+    max-inline-size: 100%;
+    text-align: end;
+    overflow-wrap: anywhere;
+}
+@media (pointer: fine) and (not (any-pointer: coarse)) {
+    .packet-group-overview[data-complete-group] :is(.group-regions, .group-observations) {
+        --packets-reception-target: 1.5rem;
+    }
+    .packet-group-overview[data-complete-group] .group-observations .group-path {
+        padding-block: 0.0625rem;
+    }
+}
+.group-region-table th button:focus-visible {
+    outline: none;
+}
+.group-region-table th button:focus-visible::before {
+    outline: 2px solid var(--ks-focus);
+    outline-offset: -2px;
 }
 .group-arrivals .group-hint,
 .group-region .group-hint {
@@ -389,7 +498,10 @@
 .group-placeholders[data-kind="receptions"] .group-placeholder::after {
     inline-size: 70%;
 }
-.group-placeholders[data-kind="regions"] .group-placeholder + .group-placeholder {
+.packet-group-overview:not([data-complete-group])
+    .group-placeholders[data-kind="regions"]
+    .group-placeholder
+    + .group-placeholder {
     margin-block-start: 1px;
 }
 .group-placeholders[data-kind="paths"] .group-placeholder {
@@ -455,18 +567,36 @@
         min-block-size: 5.875rem;
     }
 }
+.group-region-table tbody th::before,
+.group-region-table th button::before,
 .group-observations .group-path {
     --bleed: 0.375rem;
+    border-radius: 0.375rem;
+}
+.group-observations .group-path {
     inline-size: calc(100% + 2 * var(--bleed));
     margin-inline: calc(-1 * var(--bleed));
     padding: 0.25rem calc(var(--bleed) + 0.125rem);
     border: 0;
-    border-radius: 0.375rem;
     align-items: center;
     font-weight: 620;
 }
+.group-region-table th:has(button:active)::before,
 .group-observations .group-path:active {
     background: var(--ks-accent-wash);
+}
+.group-observations .group-path:has(> .group-path-dot) {
+    grid-template-columns: 0.625rem 7px minmax(0, 1fr) fit-content(40%);
+}
+.group-path-dot {
+    block-size: 7px;
+    border-radius: 50%;
+}
+.map-workspace-view:has(.map-preview[data-map-theme="dark"]) .group-path-dot {
+    color-scheme: dark;
+}
+.map-workspace-view:has(.map-preview[data-map-theme="light"]) .group-path-dot {
+    color-scheme: light;
 }
 .group-observations .group-path-label {
     display: flex;
@@ -494,6 +624,7 @@
     margin-block-start: 0.25rem;
 }
 @media (hover: hover) {
+    .group-region-table tbody tr:hover th:not(:has(button:active))::before,
     .group-observations .group-path:not([data-open], :active):hover {
         background: color-mix(in srgb, var(--ks-ink) 6%, transparent);
     }

@@ -1,4 +1,5 @@
 using System.Text.Json;
+using Pulsas.MeshCore.Cryptography;
 using Pulsas.MeshCore.Packets;
 using Pulsas.MeshCore.Payloads.Adverts;
 using Pulsas.TrafficGenerator.Simulation;
@@ -9,6 +10,94 @@ namespace Pulsas.TrafficGenerator.Tests;
 public class LithuaniaNetworkTests
 {
     private static readonly DateTimeOffset Noon = new(2026, 11, 2, 10, 0, 0, TimeSpan.Zero);
+
+    [Fact]
+    public void Seed_shuffles_the_channel_rotation_and_each_cycle_draws_new_messages()
+    {
+        static string[][] Rotation(int seed)
+        {
+            using var run = new NetworkScenario(new() { Seed = seed, Rounds = 24 });
+            return run.Schedule(Noon, CancellationToken.None)
+                .Select(report =>
+                {
+                    Assert.True(
+                        PacketCodec.TryDecode(Convert.FromHexString(report.Raw), out var frame)
+                    );
+                    return (Round: report.CompletedRounds!.Value - 1, Frame: frame);
+                })
+                .Where(r => r.Frame.PacketType == PacketType.GroupText)
+                .GroupBy(r => r.Round / 12)
+                .Select(cycle =>
+                    cycle.Select(r => r.Frame.Payload[0].ToString("X2")).Distinct().ToArray()
+                )
+                .ToArray();
+        }
+
+        var cycles = Rotation(42);
+        Assert.Equal(2, cycles.Length);
+        Assert.All(cycles, channels => Assert.Equal(25, channels.Length));
+        Assert.Equal(cycles[0], Rotation(42)[0]);
+        Assert.NotEqual(cycles[0], Rotation(97)[0]);
+        Assert.NotEqual(cycles[0], cycles[1]);
+    }
+
+    [Fact]
+    public void County_and_regional_chats_are_heard_only_within_their_forwarding_area()
+    {
+        using var run = new NetworkScenario(new() { Rounds = 36 });
+        var observers = run.Observers;
+        var reports = run.Schedule(Noon, CancellationToken.None)
+            .Select(r =>
+            {
+                Assert.True(PacketCodec.TryDecode(Convert.FromHexString(r.Raw), out var frame));
+                return (Frame: frame, Observer: observers[r.ObserverIndex]);
+            })
+            .Where(r => r.Frame.PacketType == PacketType.GroupText)
+            .ToLookup(r => r.Frame.Payload[0], r => r.Observer);
+
+        foreach (
+            var (channel, city) in new[]
+            {
+                ("#vilnius", "Vilnius"),
+                ("#kaunas", "Kaunas"),
+                ("#klaipeda", "Klaipėda"),
+                ("#siauliai", "Šiauliai"),
+                ("#panevezys", "Panevėžys"),
+                ("#utena", "Utena"),
+                ("#alytus", "Alytus"),
+                ("#marijampole", "Marijampolė"),
+                ("#taurage", "Tauragė"),
+                ("#telsiai", "Telšiai"),
+            }
+        )
+        {
+            using var key = GroupChannelKey.FromHashtag(channel);
+            var receivers = reports[key.ChannelHash];
+            Assert.Contains(receivers, observer => observer.Name == city);
+            Assert.All(receivers, observer =>
+                Assert.StartsWith(city, observer.Name, StringComparison.Ordinal)
+            );
+        }
+        foreach (
+            var (channel, region) in new[]
+            {
+                ("#rytu-lietuva", "VNO"),
+                ("#pietu-lietuva", "KUN"),
+                ("#vakaru-lietuva", "PLQ"),
+                ("#siaures-lietuva", "SQQ"),
+                ("#testing", "KUN"),
+            }
+        )
+        {
+            using var key = GroupChannelKey.FromHashtag(channel);
+            var receivers = reports[key.ChannelHash];
+            Assert.Equal(region, Assert.Single(receivers.Select(o => o.Region).Distinct()));
+            Assert.True(
+                receivers.Select(o => o.Name.Split(' ')[0]).Distinct().Count() >= 2,
+                channel
+            );
+        }
+    }
 
     [Fact]
     public void Stations_report_distinct_board_firmware_and_client_profiles()
@@ -142,7 +231,12 @@ public class LithuaniaNetworkTests
             Assert.Single(group.Select(r => r.Observer.Region).Distinct());
             Assert.All(group, r => Assert.Equal(0, r.Frame.PathCount));
         }
-        var floods = reports.Where(r => r.Frame.PacketType == PacketType.GroupText).ToArray();
+        using var test = GroupChannelKey.FromHashtag("#test");
+        var floods = reports
+            .Where(r =>
+                r.Frame.PacketType == PacketType.GroupText && r.Frame.Payload[0] == test.ChannelHash
+            )
+            .ToArray();
         Assert.Equal(
             new[] { "KUN", "PLQ", "SQQ", "VNO" },
             floods.Select(r => r.Observer.Region).Distinct().Order()
