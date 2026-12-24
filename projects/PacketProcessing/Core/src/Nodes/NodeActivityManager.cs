@@ -20,7 +20,7 @@ public class NodeActivityManager(
 ) : INodeActivityManager
 {
     private static IQueryable<MeshPacketReception> Adverts(TrackingDbContext db) =>
-        db.MeshPacketReceptions.Where(row =>
+        db.RetainedReceptions.Where(row =>
             row.Packet != null
             && row.Packet.Content.Type == PacketType.Advert
             && row.Packet.Content.PayloadVersion == MeshCorePacket.SupportedPayloadVersion
@@ -165,16 +165,16 @@ public class NodeActivityManager(
         CancellationToken cancellationToken
     )
     {
-        var admitted =
-            from observation in db.NeighbourObservations
-            join assessment in db.ReceptionPathAssessments
-                on observation.SourceReceptionId equals assessment.ReceptionId
-            join reception in db.MeshPacketReceptions
-                on observation.SourceReceptionId equals reception.Id
-            where
-                assessment.AdmitsNeighbourEvidence
-                && reception.Association != PacketAssociation.Unverified
-            select observation;
+        var admitted = db.NeighbourObservations.Where(o =>
+            db.RetainedReceptions.Any(r =>
+                r.PacketId == o.SourcePacketId
+                && r.ObserverId == o.ObserverId
+                && r.Association != PacketAssociation.Unverified
+                && db.ReceptionPathAssessments.Any(a =>
+                    a.ReceptionId == r.Id && a.AdmitsNeighbourEvidence
+                )
+            )
+        );
         var direct =
             from observation in admitted
             join observer in db.Observers on observation.ObserverId equals observer.Id

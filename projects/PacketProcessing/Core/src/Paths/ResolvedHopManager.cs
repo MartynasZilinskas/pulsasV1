@@ -18,7 +18,7 @@ public class ResolvedHopManager(
 
     private static IQueryable<Hop> Details(TrackingDbContext db, IQueryable<ResolvedHop> hops) =>
         from h in hops
-        join r in db.MeshPacketReceptions on h.ReceptionId equals r.Id
+        join r in db.RetainedReceptions on h.ReceptionId equals r.Id
         orderby h.ReceptionId, h.Position
         select new Hop(
             h.NodeId,
@@ -37,7 +37,10 @@ public class ResolvedHopManager(
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(input.Limit);
         ArgumentOutOfRangeException.ThrowIfGreaterThan(input.Limit, 500);
         await using var db = await factory.CreateDbContextAsync(cancellationToken);
-        var matches = Active(db, policy).Where(h => h.NodeId == input.NodeId);
+        var matches = Active(db, policy)
+            .Where(h =>
+                h.NodeId == input.NodeId && db.RetainedReceptions.Any(r => r.Id == h.ReceptionId)
+            );
         var page = input.After.Match(
             none: () => matches,
             some: after =>
@@ -64,14 +67,17 @@ public class ResolvedHopManager(
         await using var db = await factory.CreateDbContextAsync(cancellationToken);
         var matches = Active(db, policy);
         var row = await db
-            .ReceptionPathAssessments.Where(a => a.ReceptionId == input.ReceptionId)
+            .ReceptionPathAssessments.Where(a =>
+                a.ReceptionId == input.ReceptionId
+                && db.RetainedReceptions.Any(r => r.Id == a.ReceptionId)
+            )
             .Select(a => new
             {
                 a.HopsProjected,
                 Hops = (
                     from h in matches
                     where h.ReceptionId == a.ReceptionId
-                    join r in db.MeshPacketReceptions on h.ReceptionId equals r.Id
+                    join r in db.RetainedReceptions on h.ReceptionId equals r.Id
                     orderby h.Position
                     select new Hop(
                         h.NodeId,

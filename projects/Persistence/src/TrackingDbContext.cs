@@ -17,8 +17,16 @@ using Pulsas.Persistence.Telemetry;
 
 namespace Pulsas.Persistence;
 
-public class TrackingDbContext(DbContextOptions<TrackingDbContext> options) : DbContext(options)
+public class TrackingDbContext(
+    DbContextOptions<TrackingDbContext> options,
+    PacketHistory? history = null
+) : DbContext(options)
 {
+    private readonly Instant? historyStart = history?.Cutoff;
+    public IQueryable<MeshPacketReception> RetainedReceptions =>
+        historyStart is { } cutoff
+            ? MeshPacketReceptions.Where(r => r.ArrivedAt >= cutoff)
+            : MeshPacketReceptions;
     public DbSet<MeshPacket> MeshPackets => Set<MeshPacket>();
     public DbSet<StoredPacketContent> PacketContents => Set<StoredPacketContent>();
     public DbSet<PacketContentTag> PacketContentTags => Set<PacketContentTag>();
@@ -41,6 +49,7 @@ public class TrackingDbContext(DbContextOptions<TrackingDbContext> options) : Db
     public DbSet<StoredObserver> Observers => Set<StoredObserver>();
     public DbSet<DeviceMeasurement> DeviceMeasurements => Set<DeviceMeasurement>();
     public DbSet<TrafficHour> TrafficHours => Set<TrafficHour>();
+    public DbSet<TrafficPruningHour> TrafficPruningHours => Set<TrafficPruningHour>();
     public DbSet<ObserverTrafficHour> ObserverTrafficHours => Set<ObserverTrafficHour>();
     public DbSet<RelayTrafficHour> RelayTrafficHours => Set<RelayTrafficHour>();
     public DbSet<StoredBroker> Brokers => Set<StoredBroker>();
@@ -94,6 +103,7 @@ public class TrackingDbContext(DbContextOptions<TrackingDbContext> options) : Db
             .HasForeignKey(row => row.NodeId)
             .OnDelete(DeleteBehavior.Cascade);
         var packet = model.Entity<MeshPacket>();
+        packet.HasIndex(p => new { p.RetentionDeferred, p.Id });
         packet.ToTable("packets", table =>
         {
             table.HasCheckConstraint(
@@ -148,6 +158,7 @@ public class TrackingDbContext(DbContextOptions<TrackingDbContext> options) : Db
         packet.Property(x => x.Type).HasConversion<short>().HasColumnType("smallint");
         packet.Property(x => x.RouteType).HasConversion<short>().HasColumnType("smallint");
         var content = model.Entity<StoredPacketContent>();
+        content.HasIndex(c => new { c.RetentionDeferred, c.Id });
         content.ComplexProperty(
             x => x.SignatureVerification,
             verification =>
@@ -380,6 +391,7 @@ public class TrackingDbContext(DbContextOptions<TrackingDbContext> options) : Db
         reception.HasIndex(x => new { x.ArrivedAt, x.Id });
         reception.HasIndex(x => new { x.TrafficCompacted, x.ArrivedAt });
 
+        model.Entity<TrafficPruningHour>().ToTable("traffic_pruning_hours").HasKey(h => h.Start);
         var hour = model.Entity<TrafficHour>();
         hour.ToTable("traffic_hours");
         hour.HasKey(x => x.Start);

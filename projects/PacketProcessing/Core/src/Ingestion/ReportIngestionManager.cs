@@ -236,6 +236,23 @@ public class ReportIngestionManager(
                 {
                     throw new InvalidOperationException("Packet digest collision.");
                 }
+                // A protected advert may survive cleanup without its path. Serialize reuse
+                // with retirement so a new hearing cannot lose the path it just assessed.
+                if (
+                    packet.Type == PacketType.Advert
+                    && await database
+                        .MeshPackets.Where(p => p.Id == packet.Id)
+                        .ExecuteUpdateAsync(
+                            set =>
+                                set.SetProperty(p => p.RetentionDeferred, p => p.RetentionDeferred),
+                            cancellationToken
+                        ) == 0
+                )
+                {
+                    return Either<IngestReportError, IngestReportResult>.Left(
+                        new IngestReportError.ConcurrentCreation()
+                    );
+                }
                 packet.Content = content;
             }
         }

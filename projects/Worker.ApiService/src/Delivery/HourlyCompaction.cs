@@ -7,22 +7,41 @@ namespace Pulsas.Worker.ApiService.Delivery;
 public class HourlyCompaction(
     IClock clock,
     ITrafficCompactionManager traffic,
+    IPacketRetentionManager packets,
     ILogger<HourlyCompaction> logger
 ) : BackgroundService
 {
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
+        LocalDate? lastCleanup = null;
         while (!stoppingToken.IsCancellationRequested)
         {
             var now = clock.GetCurrentInstant();
             try
             {
                 await CompactTrafficAsync(now, stoppingToken);
+                var today = now.InUtc().Date;
+                if (today != lastCleanup)
+                {
+                    var result = await packets.CleanAsync(new(now), stoppingToken);
+                    logger.LogInformation(
+                        "Expired {Removed} packet receptions.",
+                        result.ReceptionsRemoved
+                    );
+                    if (result.Backlog > 0)
+                    {
+                        logger.LogWarning(
+                            "{Backlog} expired packet receptions await aggregation or retained dependencies. Retrying daily.",
+                            result.Backlog
+                        );
+                    }
+                    lastCleanup = today;
+                }
             }
             catch (Exception error) when (!stoppingToken.IsCancellationRequested)
             {
                 logger.LogError(
-                    "Traffic compaction run failed: {ErrorType}. Retrying next hour.",
+                    "Traffic compaction or packet cleanup failed: {ErrorType}. Retrying next hour.",
                     error.GetType().Name
                 );
             }
@@ -43,10 +62,15 @@ public class HourlyCompaction(
         {
             try
             {
-                if (
-                    await traffic.CompactAsync(new(start, now), cancellationToken)
-                    == Outcome.AwaitingProcessing
-                )
+                var outcome = await traffic.CompactAsync(new(start, now), cancellationToken);
+                if (outcome == Outcome.AlreadyPruned)
+                {
+                    logger.LogWarning(
+                        "Traffic hour {Hour} has changes after pruning. Exact replacement is unavailable; retaining remaining detail.",
+                        start
+                    );
+                }
+                if (outcome == Outcome.AwaitingProcessing)
                 {
                     pending++;
                 }

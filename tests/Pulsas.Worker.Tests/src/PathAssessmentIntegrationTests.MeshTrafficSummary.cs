@@ -444,7 +444,8 @@ public partial class PathAssessmentIntegrationTests
 
     private static WebApplication BuildTrafficGateway(
         TestDatabase database,
-        DbCommandInterceptor reads
+        DbCommandInterceptor reads,
+        DateTimeOffset? now = null
     ) =>
         GatewayApplication.Build(
             new WebApplicationOptions { EnvironmentName = "Development" },
@@ -459,6 +460,12 @@ public partial class PathAssessmentIntegrationTests
                         ["ConnectionStrings:pulsas"] = database.ConnectionString,
                     }
                 );
+                if (now is { } time)
+                {
+                    builder.Services.AddSingleton<IClock>(
+                        new FixedAssessmentClock(Instant.FromDateTimeOffset(time))
+                    );
+                }
                 builder.Services.ConfigureDbContext<TrackingDbContext>(options =>
                     options.AddInterceptors(reads)
                 );

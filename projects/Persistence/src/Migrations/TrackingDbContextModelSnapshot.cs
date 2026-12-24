@@ -246,6 +246,15 @@ namespace Pulsas.Persistence.Migrations
                 b.ToTable("traffic_hours", (string)null);
             });
 
+            modelBuilder.Entity("Pulsas.Persistence.Analytics.TrafficPruningHour", b =>
+            {
+                b.Property<Instant>("Start").HasColumnType("timestamp with time zone");
+
+                b.HasKey("Start");
+
+                b.ToTable("traffic_pruning_hours", (string)null);
+            });
+
             modelBuilder.Entity("Pulsas.Persistence.Brokers.StoredBroker", b =>
             {
                 b.Property<Guid>("Id").HasColumnType("uuid");
@@ -464,6 +473,8 @@ namespace Pulsas.Persistence.Migrations
 
                 b.Property<byte[]>("RawPacket").IsRequired().HasColumnType("bytea");
 
+                b.Property<bool>("RetentionDeferred").HasColumnType("boolean");
+
                 b.Property<short>("RouteType").HasColumnType("smallint");
 
                 b.Property<Guid?>("ScopeId").HasColumnType("uuid");
@@ -499,6 +510,8 @@ namespace Pulsas.Persistence.Migrations
                 b.HasIndex("ShortHash").IsUnique().HasDatabaseName("ux_packets_short_hash");
 
                 b.HasIndex("LastPathStepId", "ContentId");
+
+                b.HasIndex("RetentionDeferred", "Id");
 
                 b.HasIndex("Type", "PayloadHash");
 
@@ -582,6 +595,8 @@ namespace Pulsas.Persistence.Migrations
 
                 b.Property<short>("PayloadVersion").HasColumnType("smallint");
 
+                b.Property<bool>("RetentionDeferred").HasColumnType("boolean");
+
                 b.Property<short>("Type").HasColumnType("smallint");
 
                 b.Property<string>("VerifiedAdvertKey")
@@ -630,6 +645,8 @@ namespace Pulsas.Persistence.Migrations
                 b.HasIndex("VerifiedAdvertKey").HasFilter("\"VerifiedAdvertKey\" IS NOT NULL");
 
                 b.HasIndex("VerifiedAdvertName").HasFilter("\"VerifiedAdvertName\" IS NOT NULL");
+
+                b.HasIndex("RetentionDeferred", "Id");
 
                 b.HasIndex("Type", "PayloadVersion", "PayloadHash").IsUnique();
 

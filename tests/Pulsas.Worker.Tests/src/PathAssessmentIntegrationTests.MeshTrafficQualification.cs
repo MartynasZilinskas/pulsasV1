@@ -30,7 +30,7 @@ public partial class PathAssessmentIntegrationTests(ITestOutputHelper output)
 
         var commandTimes = new List<TimeSpan>();
         var reads = new TrafficReadInterceptor(measure: commandTimes.Add);
-        await using var gateway = BuildTrafficGateway(database, reads);
+        await using var gateway = BuildTrafficGateway(database, reads, end);
         gateway.Urls.Add("http://127.0.0.1:0");
         await gateway.StartAsync(token);
         using var client = new HttpClient(new HttpClientHandler { UseProxy = false })

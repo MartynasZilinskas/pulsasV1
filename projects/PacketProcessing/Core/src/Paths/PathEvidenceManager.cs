@@ -54,7 +54,7 @@ public partial class PathEvidenceManager(
             cancellationToken
         );
         var arrivals = ReceptionPredicates.Apply(
-            db.MeshPacketReceptions,
+            db.RetainedReceptions,
             [],
             [],
             [],

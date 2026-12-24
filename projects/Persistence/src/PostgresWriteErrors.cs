@@ -5,6 +5,25 @@ namespace Pulsas.Persistence;
 
 public static class PostgresWriteErrors
 {
+    public static bool PacketRetired(DbUpdateException exception) =>
+        exception.InnerException
+            is PostgresException
+            {
+                SqlState: PostgresErrorCodes.ForeignKeyViolation,
+                SchemaName: "public"
+            } error
+        && (error.TableName, error.ConstraintName)
+            is
+                ("packets", "FK_packets_packet_contents_ContentId")
+                or
+                ("packet_receptions", "FK_packet_receptions_packets_PacketId")
+                or
+                ("path_steps", "FK_path_steps_path_steps_ParentStepId_ContentId")
+                or
+                ("path_segments", "FK_path_segments_path_steps_PathStepId")
+                or
+                ("packets", "FK_packets_path_steps_LastPathStepId_ContentId");
+
     public static bool MeasurementConflict(DbUpdateException exception) =>
         PublicUniqueViolation(exception)
             is ("device_measurements", "ux_device_measurements_sample");

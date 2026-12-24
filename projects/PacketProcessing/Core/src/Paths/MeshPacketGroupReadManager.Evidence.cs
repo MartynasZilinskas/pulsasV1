@@ -78,7 +78,7 @@ public partial class MeshPacketGroupReadManager
     }
 
     private IQueryable<MeshPacketReception> Evidence(TrackingDbContext db, EvidencePage page) =>
-        (page.Full ? db.MeshPacketReceptions.AsNoTracking() : Matching(db, page.Filter)).Where(r =>
+        (page.Full ? db.RetainedReceptions.AsNoTracking() : Matching(db, page.Filter)).Where(r =>
             r.Packet!.ContentId == page.GroupId
         );
 
@@ -244,7 +244,7 @@ public partial class MeshPacketGroupReadManager
 
         var ids = keys.Select(k => k.Id).ToArray();
         var receptions = await db
-            .MeshPacketReceptions.Where(r => ids.Contains(r.Id))
+            .RetainedReceptions.Where(r => ids.Contains(r.Id))
             .Select(ReceptionReadManager.Reception)
             .ToDictionaryAsync(r => r.Id, cancellationToken);
         var matches = page.Full

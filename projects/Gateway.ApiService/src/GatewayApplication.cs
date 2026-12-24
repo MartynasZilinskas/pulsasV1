@@ -8,6 +8,7 @@ using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Net.Http.Headers;
 using NodaTime;
 using Npgsql;
+using Pulsas.PacketProcessing.Contracts.Analytics;
 using Pulsas.PacketProcessing.Contracts.Chat;
 using Pulsas.PacketProcessing.Contracts.Nodes;
 using Pulsas.PacketProcessing.Contracts.Paths;
@@ -19,6 +20,7 @@ using Pulsas.PacketProcessing.Core.Paths;
 using Pulsas.PacketProcessing.Core.Telemetry;
 using Pulsas.PacketProcessing.GraphQL;
 using Pulsas.Persistence;
+using Pulsas.Persistence.Analytics;
 using Pulsas.ServiceDefaults;
 
 namespace Pulsas.Gateway.ApiService;
@@ -45,6 +47,13 @@ public static class GatewayApplication
         if (readsEnabled)
         {
             builder.Services.AddSingleton(MapConfiguration.Read(builder.Configuration));
+            builder.Services.AddSingleton(
+                new HistoryRetention(
+                    builder.Configuration[HistoryRetention.DetailKey],
+                    builder.Configuration[HistoryRetention.TotalKey]
+                )
+            );
+            builder.Services.AddSingleton<PacketHistory>();
             builder.Services.AddSingleton(AdvertPrefixPolicy.Read(builder.Configuration));
             builder.Services.AddSingleton(
                 NodeLifecycleConfiguration.Read(key => builder.Configuration[key])

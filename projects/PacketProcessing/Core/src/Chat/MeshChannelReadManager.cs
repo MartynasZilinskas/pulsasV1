@@ -150,7 +150,7 @@ public class MeshChannelReadManager(IDbContextFactory<TrackingDbContext> dbFacto
         Guid[]? messageIds = null
     )
     {
-        var receptions = db.MeshPacketReceptions.Where(reception => reception.PacketId != null);
+        var receptions = db.RetainedReceptions.Where(reception => reception.PacketId != null);
         if (messageIds is not null)
         {
             // EF ranks first arrivals in a separate window. Restrict its input too,
@@ -252,7 +252,7 @@ public class MeshChannelReadManager(IDbContextFactory<TrackingDbContext> dbFacto
                 )
                 : null;
         var linked = db
-            .MeshPacketReceptions.AsNoTracking()
+            .RetainedReceptions.AsNoTracking()
             .Where(reception =>
                 reception.PacketId != null
                 && reception.Packet!.Content.ChatMessage != null
@@ -285,7 +285,7 @@ public class MeshChannelReadManager(IDbContextFactory<TrackingDbContext> dbFacto
         var rows = await branches
             .Aggregate((left, right) => left.Concat(right))
             .Join(
-                db.MeshPacketReceptions.AsNoTracking(),
+                db.RetainedReceptions.AsNoTracking(),
                 row => row.Id,
                 reception => reception.Id,
                 (row, reception) =>

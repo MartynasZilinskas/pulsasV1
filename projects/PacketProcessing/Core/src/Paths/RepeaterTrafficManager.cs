@@ -106,7 +106,7 @@ public class RepeaterTrafficManager(
             return Option<Traffic>.None;
         }
         var arrivals = ReceptionPredicates.Apply(
-            db.MeshPacketReceptions,
+            db.RetainedReceptions,
             [],
             [],
             [],

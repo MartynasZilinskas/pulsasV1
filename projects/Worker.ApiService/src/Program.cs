@@ -50,6 +50,7 @@ if (deliveryEnabled)
         )
     );
     builder.Services.AddSingleton<ITrafficCompactionManager, TrafficCompactionManager>();
+    builder.Services.AddSingleton<IPacketRetentionManager, PacketRetentionManager>();
     builder.Services.AddScoped<IAdvertNodeManager, AdvertNodeManager>();
     builder.Services.AddSingleton(
         HopPrefixPolicy.Read(builder.Configuration[HopPrefixPolicy.ConfigurationKey])

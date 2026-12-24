@@ -551,7 +551,8 @@ public partial class PathAssessmentIntegrationTests
     private static WebApplication BuildLiveGateway(
         TestDatabase database,
         StalledSocketSend? stalledSend = null,
-        IClock? clock = null
+        IClock? clock = null,
+        string? detail = null
     ) =>
         GatewayApplication.Build(
             new WebApplicationOptions { EnvironmentName = "Development" },
@@ -565,6 +566,7 @@ public partial class PathAssessmentIntegrationTests
                         ["Gateway:CursorSigningKey"] = ReceptionGraphQLTests.TestCursorKey,
                         ["ConnectionStrings:pulsas"] = database.ConnectionString,
                         ["Paths:MinimumHopPrefixBytes"] = database.Policy.MinimumBytes.ToString(),
+                        ["Retention:Detail"] = detail,
                     }
                 );
                 if (clock is not null)

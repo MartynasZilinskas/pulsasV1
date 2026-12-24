@@ -26,13 +26,10 @@ public class TrafficCompactionManager(
     {
         await using var db = await factory.CreateDbContextAsync(cancellationToken);
         var end = HistoryRetention.Hour(run.Now);
-        var start = HistoryRetention.Hour(run.Now - retention.Total);
         return
         [
             .. await db
-                .MeshPacketReceptions.Where(r =>
-                    !r.TrafficCompacted && r.ArrivedAt >= start && r.ArrivedAt < end
-                )
+                .MeshPacketReceptions.Where(r => !r.TrafficCompacted && r.ArrivedAt < end)
                 .Select(r => ArrivalBuckets.Bin(Width, r.ArrivedAt, NodaConstants.UnixEpoch))
                 .Distinct()
                 .OrderBy(h => h)
@@ -61,15 +58,15 @@ public class TrafficCompactionManager(
         {
             return Outcome.Open;
         }
-        if (end <= hour.Now - retention.Total)
-        {
-            return Outcome.OutsideRetention;
-        }
         await using var db = await factory.CreateDbContextAsync(cancellationToken);
         await using var transaction = await db.Database.BeginTransactionAsync(
             IsolationLevel.RepeatableRead,
             cancellationToken
         );
+        if (await db.TrafficPruningHours.AnyAsync(h => h.Start == start, cancellationToken))
+        {
+            return Outcome.AlreadyPruned;
+        }
         var rows = db.MeshPacketReceptions.Where(r => r.ArrivedAt >= start && r.ArrivedAt < end);
         if (
             await rows.AnyAsync(
@@ -169,12 +166,19 @@ public class TrafficCompactionManager(
             }
         );
         db.RelayTrafficHours.AddRange(relays);
-        await rows.Where(r => !r.TrafficCompacted)
-            .ExecuteUpdateAsync(
-                set => set.SetProperty(r => r.TrafficCompacted, true),
-                cancellationToken
-            );
+        // Touch all inputs, including previously compacted rows. A concurrent first prune
+        // must conflict even when the previous summary has already expired.
+        await rows.ExecuteUpdateAsync(
+            set => set.SetProperty(r => r.TrafficCompacted, true),
+            cancellationToken
+        );
         await db.SaveChangesAsync(cancellationToken);
+        if (end <= hour.Now - retention.Total)
+        {
+            await db
+                .TrafficHours.Where(h => h.Start == start)
+                .ExecuteDeleteAsync(cancellationToken);
+        }
         await transaction.CommitAsync(cancellationToken);
         return Outcome.Completed;
     }

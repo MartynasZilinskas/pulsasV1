@@ -9,6 +9,7 @@ namespace Pulsas.Persistence.Packets;
 public class StoredPacketContent
 {
     public required Guid Id { get; set; }
+    public bool RetentionDeferred { get; set; }
 
     // Historical rows are not backfilled. New content is issued a code before insertion.
     public string? DisplayAlias { get; init; }

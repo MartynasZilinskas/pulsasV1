@@ -30,7 +30,8 @@ public partial class PathAssessmentIntegrationTests
         var sqlTimes = new List<TimeSpan>();
         await using var gateway = BuildTrafficGateway(
             database,
-            new TrafficReadInterceptor(measure: sqlTimes.Add)
+            new TrafficReadInterceptor(measure: sqlTimes.Add),
+            start.AddDays(QualificationDays)
         );
         gateway.Urls.Add("http://127.0.0.1:0");
         await gateway.StartAsync(token);

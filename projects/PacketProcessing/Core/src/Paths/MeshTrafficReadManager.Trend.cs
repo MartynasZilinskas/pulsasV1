@@ -17,7 +17,7 @@ public partial class MeshTrafficReadManager
     {
         await using var db = await dbFactory.CreateDbContextAsync(cancellationToken);
         return await ReadBucketsAsync(
-            FilterReceptions(db.MeshPacketReceptions, input.Window),
+            FilterReceptions(db.RetainedReceptions, input.Window),
             input.BucketWidth,
             cancellationToken
         );

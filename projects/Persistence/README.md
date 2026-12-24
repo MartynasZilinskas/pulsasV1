@@ -45,12 +45,13 @@ not authenticated nodes or radio-hearing timestamps.
 
 ## Hourly traffic history
 
-Migrate `HourlyTraffic` before starting the updated Worker. Configure `Retention:Detail`
+Migrate `HourlyTraffic` and `PacketRetention` before starting the updated Worker
+and Gateway together. Configure `Retention:Detail`
 (default `30.00:00:00`) and `Retention:Total` (default `730.00:00:00`) on the
-Worker or AppHost. Use invariant positive `[days.]hh:mm:ss` durations. Total age
+AppHost or identically on Worker and Gateway. Use positive invariant `[days.]hh:mm:ss` durations. Total age
 includes the detail period, not two more years after it. The Worker checks for
 unfinished UTC hours at startup and on the hour. A whole hour expires once its
-end is at or before the total-age cutoff. This job does not delete receptions.
+end is at or before the total-age cutoff.
 
 `traffic_hours` contains network counts, signal ranges and path quality by
 width, with no identity, region, scope, prefix or packet keys. Identifiable
@@ -61,7 +62,7 @@ Do not sum distinct counts or average shares across hours. Current views use
 retained evidence for exact selected-window counts. Missing hours do not prove
 silence; even completed hours cannot establish coverage outside Pulsas.
 
-Only `TrafficCoverage.Complete` checks both the saved hour and the absence of
+`TrafficCoverage.Complete` checks both the saved hour and the absence of
 uncompacted arrivals. A late reception starts unmarked. Linked receptions need
 a projected assessment or a per-reception terminal advert rejection. Historical
 missing assessments and legacy rejections without terminal evidence keep their
@@ -70,6 +71,32 @@ by hand. Correct retained reports and call `TrafficCoverage.InvalidateAsync` in
 one transaction; the next run replaces the hour from detail. Hop rebuilds also
 invalidate their affected receptions. Failed replacements roll back together
 with the markers. Hourly summaries are not a substitute for source evidence.
+
+## Packet retention
+
+Gateway history and statistics use server arrival at or after `now − Detail`,
+even before cleanup. The Worker runs cleanup after startup compaction and once
+per UTC day in transactions of up to 100 receptions. It reports the remaining
+backlog and retries failed runs at the next hourly tick. Within total retention,
+the complete aggregate must exist. Even beyond total age, each hearing must
+have been successfully processed and compacted. Overdue hours can still be
+compacted, but their out-of-date totals are discarded in the same transaction.
+
+The first deletion permanently marks the UTC hour in `traffic_pruning_hours`.
+This timestamp alone cannot reconstruct traffic. After pruning, late arrivals
+or invalidation block further pruning of that hour and produce a warning:
+do not replace totals with the remaining subset or treat them as complete.
+Investigate this backlog and legacy supports referencing still-retained packets.
+Extending the configured window cannot recover deleted data. Do not downgrade
+across `PacketRetention` after pruning: it would lose the pruning record.
+
+The latest accepted advert stays linked to its node, regardless of age, without
+keeping expired duplicates or their path assessments. Replacement releases this
+exception on the next cleanup. The job never removes registry entries, messages
+or measurements. It keeps content needed for measurement provenance and channel
+deduplication. Channel history requires retained packet evidence: a message with
+no remaining reception is absent from the feed, but a new hearing of that same
+payload links to the original message. Queue archives have separate limits.
 
 ## Advert age and expiry dates
 

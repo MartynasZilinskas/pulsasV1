@@ -22,7 +22,7 @@ public partial class MeshPacketGroupReadManager(
         var rows = ReceptionReadManager.ApplyFilter(
             db,
             policy,
-            db.MeshPacketReceptions.AsNoTracking(),
+            db.RetainedReceptions.AsNoTracking(),
             filter
         );
         // Exact search precedence is global to the filtered feed, even for one selected group.
@@ -83,7 +83,7 @@ public partial class MeshPacketGroupReadManager(
         var rows = ReceptionReadManager.ApplyFilter(
             db,
             policy,
-            db.MeshPacketReceptions,
+            db.RetainedReceptions,
             filter with
             {
                 ArrivedFrom = from,
@@ -211,14 +211,14 @@ public partial class MeshPacketGroupReadManager(
             && f.RegionCodes.IsEmpty
             && f.PacketTypes.IsEmpty
                 ? selected
-                : await SummariesAsync(db.MeshPacketReceptions, groups, cancellationToken);
+                : await SummariesAsync(db.RetainedReceptions, groups, cancellationToken);
         var aliases = await db
             .PacketContents.Where(c => groups.Contains(c.Id))
             .ToDictionaryAsync(c => c.Id, c => c.DisplayAlias, cancellationToken);
         var firstIds = keys.Select(a => a.Kind == 0 ? selected[a.Id].FirstReceptionId : a.Id)
             .ToArray();
         var first = await db
-            .MeshPacketReceptions.Where(r => firstIds.Contains(r.Id))
+            .RetainedReceptions.Where(r => firstIds.Contains(r.Id))
             .Select(ReceptionReadManager.Reception)
             .ToDictionaryAsync(r => r.Id, cancellationToken);
         await snapshot.CommitAsync(cancellationToken);

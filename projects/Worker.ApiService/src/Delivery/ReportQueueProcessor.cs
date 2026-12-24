@@ -532,6 +532,7 @@ public class ReportQueueProcessor(
 
     private static bool IsWriteContention(Exception exception) =>
         exception is DbUpdateConcurrencyException
+        || (exception is DbUpdateException update && PostgresWriteErrors.PacketRetired(update))
         || (
             exception as PostgresException ?? exception.InnerException as PostgresException
         )?.SqlState == PostgresErrorCodes.DeadlockDetected;

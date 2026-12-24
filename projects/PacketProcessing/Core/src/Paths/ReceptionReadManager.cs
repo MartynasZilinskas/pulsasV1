@@ -108,7 +108,7 @@ public class ReceptionReadManager(
         return
         [
             .. await db
-                .MeshPacketReceptions.Where(row => keys.Contains(row.Id))
+                .RetainedReceptions.Where(row => keys.Contains(row.Id))
                 .Select(Reception)
                 .ToArrayAsync(cancellationToken),
         ];
@@ -124,7 +124,7 @@ public class ReceptionReadManager(
     )
     {
         await using var db = await dbFactory.CreateDbContextAsync(cancellationToken);
-        var receptions = db.MeshPacketReceptions.AsNoTracking();
+        var receptions = db.RetainedReceptions.AsNoTracking();
         var query = ApplyFilter(db, policy, receptions, filter);
         if (filter.Search is { } search)
         {
@@ -231,7 +231,7 @@ public class ReceptionReadManager(
         return await ApplyFilter(
                 db,
                 policy,
-                db.MeshPacketReceptions.AsNoTracking().Where(row => row.Id == id),
+                db.RetainedReceptions.AsNoTracking().Where(row => row.Id == id),
                 filter
             )
             .Select(Reception)
@@ -519,7 +519,7 @@ public class ReceptionReadManager(
         return
         [
             .. await db
-                .MeshPacketReceptions.Where(row => keys.Contains(row.ObserverId))
+                .RetainedReceptions.Where(row => keys.Contains(row.ObserverId))
                 .GroupBy(row => row.ObserverId)
                 .Select(group => new ObserverPacketStats(
                     group.Key,
@@ -583,7 +583,7 @@ public class ReceptionReadManager(
         var query = ApplyFilter(
             db,
             policy,
-            db.MeshPacketReceptions,
+            db.RetainedReceptions,
             filter with
             {
                 ArrivedFrom = from,
@@ -616,7 +616,10 @@ public class ReceptionReadManager(
         var keys = receptionIds.ToArray();
         // Bound the JSONB transfer without treating an oversized row as missing.
         return await db
-            .ReceptionPathAssessments.Where(row => keys.Contains(row.ReceptionId))
+            .ReceptionPathAssessments.Where(row =>
+                keys.Contains(row.ReceptionId)
+                && db.RetainedReceptions.Any(r => r.Id == row.ReceptionId)
+            )
             .Select(row => new
             {
                 row.ReceptionId,

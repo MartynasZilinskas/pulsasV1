@@ -33,6 +33,7 @@ foreach (var field in new[] { "Detail", "Total" })
     if (builder.Configuration[$"Retention:{field}"] is { } duration)
     {
         worker.WithEnvironment($"Retention__{field}", duration);
+        gateway.WithEnvironment($"Retention__{field}", duration);
     }
 }
 if (builder.Configuration["Paths:MinimumHopPrefixBytes"] is { } minimum)

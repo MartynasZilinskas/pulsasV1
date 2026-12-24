@@ -14,7 +14,7 @@ public interface ITrafficCompactionManager
         Completed,
         AwaitingProcessing,
         NoEvidence,
-        OutsideRetention,
+        AlreadyPruned,
         Open,
     }
 

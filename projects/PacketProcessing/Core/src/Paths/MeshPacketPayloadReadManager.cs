@@ -5,6 +5,7 @@ using Microsoft.EntityFrameworkCore.Query;
 using NodaTime;
 using Pulsas.PacketProcessing.Contracts.Paths;
 using Pulsas.Persistence;
+using Pulsas.Persistence.Packets;
 using Pulsas.Persistence.Receptions;
 using static Pulsas.PacketProcessing.Contracts.Paths.IMeshPacketPayloadReadManager;
 using static Pulsas.PacketProcessing.Contracts.Paths.IReceptionBrowserManager;
@@ -14,6 +15,14 @@ namespace Pulsas.PacketProcessing.Core.Paths;
 public class MeshPacketPayloadReadManager(IDbContextFactory<TrackingDbContext> dbFactory)
     : IMeshPacketPayloadReadManager
 {
+    // Unknown legacy variants can still belong to a visible group. A variant with
+    // only expired hearings, including a protected advert, is not ordinary history.
+    private static IQueryable<MeshPacket> VisibleVariants(TrackingDbContext db) =>
+        db.MeshPackets.Where(p =>
+            db.RetainedReceptions.Any(r => r.PacketId == p.Id)
+            || (!p.RetentionDeferred && !db.MeshPacketReceptions.Any(r => r.PacketId == p.Id))
+        );
+
     public Task<ImmutableArray<PayloadRow>> ReadPayloadsAsync(
         int limit,
         Position? after,
@@ -34,7 +43,8 @@ public class MeshPacketPayloadReadManager(IDbContextFactory<TrackingDbContext> d
     {
         await using var db = await dbFactory.CreateDbContextAsync(cancellationToken);
         var packets = db.MeshPackets.AsNoTracking();
-        var receptions = db.MeshPacketReceptions.AsNoTracking();
+        var receptions = db.RetainedReceptions.AsNoTracking();
+        var variants = VisibleVariants(db);
         if (ids is not null)
         {
             var keys = ids.ToArray();
@@ -99,7 +109,7 @@ public class MeshPacketPayloadReadManager(IDbContextFactory<TrackingDbContext> d
                 content.Id,
                 (short)content.Type,
                 content.PayloadVersion,
-                db.MeshPackets.LongCount(sibling => sibling.ContentId == payload.Id),
+                variants.LongCount(sibling => sibling.ContentId == payload.Id),
                 stats.Count,
                 payload.First,
                 stats.Last,
@@ -145,9 +155,11 @@ public class MeshPacketPayloadReadManager(IDbContextFactory<TrackingDbContext> d
             .Select(
                 (page, pageIndex) =>
                 {
-                    var packets = db.MeshPackets.Where(packet =>
-                        packet.ContentId == page.PayloadId
-                    );
+                    var packets = VisibleVariants(db)
+                        .Where(packet =>
+                            packet.ContentId == page.PayloadId
+                            && db.RetainedReceptions.Any(r => r.Packet!.ContentId == page.PayloadId)
+                        );
                     if (page.After is { } after)
                     {
                         packets = packets.Where(packet => packet.Id.CompareTo(after) > 0);
@@ -163,7 +175,7 @@ public class MeshPacketPayloadReadManager(IDbContextFactory<TrackingDbContext> d
             from key in keys
             join packet in db.MeshPackets on key.Id equals packet.Id
             from stats in db
-                .MeshPacketReceptions.Where(row => row.PacketId == packet.Id)
+                .RetainedReceptions.Where(row => row.PacketId == packet.Id)
                 .GroupBy(_ => 1)
                 .Select(rows => new
                 {
@@ -210,16 +222,13 @@ public class MeshPacketPayloadReadManager(IDbContextFactory<TrackingDbContext> d
         var keys = ids.ToArray();
         return
         [
-            .. await db
-                .MeshPackets.AsNoTracking()
+            .. await VisibleVariants(db)
+                .AsNoTracking()
                 .Where(packet => keys.Contains(packet.Id))
-                // Retention applies to the shared payload, not the selected wire variant.
                 .Where(packet =>
                     db.MeshPackets.Any(sibling =>
                         sibling.ContentId == packet.ContentId
-                        && db.MeshPacketReceptions.Any(reception =>
-                            reception.PacketId == sibling.Id
-                        )
+                        && db.RetainedReceptions.Any(reception => reception.PacketId == sibling.Id)
                     )
                 )
                 .Select(packet => new PacketRow(
@@ -263,8 +272,8 @@ public class MeshPacketPayloadReadManager(IDbContextFactory<TrackingDbContext> d
                 (page, pageIndex) =>
                 {
                     var receptions = page.ForPacket
-                        ? db.MeshPacketReceptions.Where(row => row.PacketId == page.ParentId)
-                        : db.MeshPacketReceptions.Where(row =>
+                        ? db.RetainedReceptions.Where(row => row.PacketId == page.ParentId)
+                        : db.RetainedReceptions.Where(row =>
                             row.Packet!.ContentId == page.ParentId
                         );
                     if (page.After is { } after)
@@ -287,7 +296,7 @@ public class MeshPacketPayloadReadManager(IDbContextFactory<TrackingDbContext> d
         return
         [
             .. await keys.Join(
-                    db.MeshPacketReceptions,
+                    db.RetainedReceptions,
                     key => key.Id,
                     reception => reception.Id,
                     (key, reception) =>
@@ -338,7 +347,7 @@ public class MeshPacketPayloadReadManager(IDbContextFactory<TrackingDbContext> d
         return
         [
             .. await db
-                .MeshPacketReceptions.Where(row =>
+                .RetainedReceptions.Where(row =>
                     row.PacketId.HasValue && keys.Contains(row.PacketId.Value)
                 )
                 .GroupBy(row => row.PacketId!.Value)

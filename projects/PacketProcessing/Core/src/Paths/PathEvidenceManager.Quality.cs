@@ -23,7 +23,7 @@ public partial class PathEvidenceManager
             cancellationToken
         );
         var floods = ReceptionPredicates.FloodHistory(
-            ReceptionPredicates.Apply(db.MeshPacketReceptions, [], [], [], window.From, window.To)
+            ReceptionPredicates.Apply(db.RetainedReceptions, [], [], [], window.From, window.To)
         );
         var options = await floods
             .Select(r => new { r.RegionCode, r.ObserverId })

@@ -452,12 +452,17 @@ public class PathAssessmentManager(TrackingDbContext database, IClock clock, Hop
             .MeshNodes.Where(n => n.PublicKey == key)
             .Select(n => n.Id)
             .SingleAsync(cancellationToken);
-        if (
-            !await database.NeighbourObservations.AnyAsync(
-                o => o.SourcePacketId == reception.PacketId && o.ObserverId == reception.ObserverId,
-                cancellationToken
+        // Serialize admission with retirement of the previous hearing. If cleanup won,
+        // this transaction must recreate the observation rather than just observe it.
+        var retained = await database
+            .NeighbourObservations.Where(o =>
+                o.SourcePacketId == reception.PacketId && o.ObserverId == reception.ObserverId
             )
-        )
+            .ExecuteUpdateAsync(
+                set => set.SetProperty(o => o.SourceReceptionId, o => o.SourceReceptionId),
+                cancellationToken
+            );
+        if (retained == 0)
         {
             database.NeighbourObservations.Add(
                 new StoredNeighbourObservation

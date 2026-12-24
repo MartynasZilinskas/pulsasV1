@@ -20,7 +20,7 @@ public partial class MeshTrafficReadManager
             cancellationToken
         );
         var receptions = FilterReceptions(
-            db.MeshPacketReceptions,
+            db.RetainedReceptions,
             new(input.From, input.To, [input.ObserverId], input.RegionCodes, input.PacketTypes)
         );
         var totals = await receptions

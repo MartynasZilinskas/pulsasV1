@@ -2,6 +2,7 @@ using System.Collections.Immutable;
 using NodaTime;
 using Pulsas.MeshCore.Packets;
 using Pulsas.Persistence;
+using Pulsas.Persistence.Analytics;
 using Pulsas.Persistence.Receptions;
 
 namespace Pulsas.PacketProcessing.Core.Paths;
@@ -84,15 +85,6 @@ internal static class ReceptionPredicates
         return query;
     }
 
-    // Round both bounds up to the next representable PostgreSQL instant so that
-    // inclusive lower and exclusive upper comparisons retain their membership.
-    internal static Instant StoredBoundary(Instant instant)
-    {
-        const int ticksPerMicrosecond = 10;
-        var ticks = instant.ToUnixTimeTicks();
-        var floor = Instant.FromUnixTimeTicks(
-            ticks - ((ticks % ticksPerMicrosecond + ticksPerMicrosecond) % ticksPerMicrosecond)
-        );
-        return floor == instant ? floor : floor + Duration.FromTicks(ticksPerMicrosecond);
-    }
+    internal static Instant StoredBoundary(Instant instant) =>
+        PacketHistory.StoredBoundary(instant);
 }

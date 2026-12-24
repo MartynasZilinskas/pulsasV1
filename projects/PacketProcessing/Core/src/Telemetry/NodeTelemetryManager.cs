@@ -177,7 +177,7 @@ public class NodeTelemetryManager(IDbContextFactory<TrackingDbContext> factory)
         var from = ReceptionPredicates.StoredBoundary(selection.Buckets[0].From);
         var to = ReceptionPredicates.StoredBoundary(selection.Buckets[^1].To);
         var direct = ReceptionPredicates
-            .DirectAdverts(db, db.MeshPacketReceptions)
+            .DirectAdverts(db, db.RetainedReceptions)
             .Where(x => x.AdvertiserNodeId == selection.NodeId && x.Reception.ArrivedAt < to)
             .Select(x => x.Reception);
         var signals = new Dictionary<(Guid, string), TelemetrySeries>();
