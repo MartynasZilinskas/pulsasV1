@@ -852,6 +852,89 @@ test("Live draws only new packet routes, clears on pause and reports socket loss
                     window.flow.some((f) => f.route === route && f.kind === "head" && f.cx !== cx),
                 head,
             );
+            const zoomPaints = await overlay.evaluate(async (canvas) => {
+                const map = window.workspaceMap;
+                const frames = new Set();
+                const ctx = canvas.getContext("2d");
+                const drawImage = ctx.drawImage;
+                let viewportCopies = 0;
+                ctx.drawImage = function (source, ...args) {
+                    if (
+                        map.isZooming() &&
+                        source.width === canvas.width &&
+                        source.height === canvas.height
+                    )
+                        viewportCopies++;
+                    return drawImage.call(this, source, ...args);
+                };
+                let paints = 0;
+                const record = () => {
+                    if (!map.isZooming()) return;
+                    frames.add(document.timeline.currentTime);
+                    paints++;
+                };
+                canvas.addEventListener("map-live-flow-rendered", record);
+                const done = map.once("zoomend");
+                map.zoomTo(map.getZoom() + 1, { duration: 400 });
+                await done;
+                canvas.removeEventListener("map-live-flow-rendered", record);
+                ctx.drawImage = drawImage;
+                return { paints, frames: frames.size, viewportCopies };
+            });
+            assert.ok(zoomPaints.frames > 1);
+            assert.equal(
+                zoomPaints.paints,
+                zoomPaints.frames,
+                "one live overlay paint per zoom frame",
+            );
+            assert.equal(zoomPaints.viewportCopies, 0, "no full-canvas mask copies while zooming");
+            // Mouse moves can arrive less often than animation frames on a fast display.
+            const pan = await page.evaluate(async () => {
+                const map = window.workspaceMap;
+                const canvas = map.getCanvas();
+                const frame = () => new Promise(requestAnimationFrame);
+                const mouse = (type, x, y) =>
+                    canvas.dispatchEvent(
+                        new MouseEvent(type, {
+                            view: window,
+                            bubbles: true,
+                            clientX: x,
+                            clientY: y,
+                            buttons: type === "mouseup" ? 0 : 1,
+                        }),
+                    );
+                let drags = 0;
+                const count = () => drags++;
+                const paints = [];
+                const record = () => paints.push(document.timeline.currentTime);
+                document.addEventListener("map-live-flow-rendered", record);
+                map.on("drag", count);
+                mouse("mousedown", 850, 300);
+                const offsets = [];
+                // Change both axes every frame, with occasional gaps between inputs.
+                for (let step = 1; step <= 16; step++) {
+                    if (step % 4 === 1) {
+                        await frame();
+                        await frame();
+                    }
+                    const angle = (step * Math.PI) / 8;
+                    mouse("mousemove", 750 + 100 * Math.cos(angle), 300 + 100 * Math.sin(angle));
+                    await frame();
+                    const start = map.project([21.14, 55.71]);
+                    const trail = window.flow.find((shape) => shape.kind === "trail");
+                    offsets.push(Math.hypot(trail.x1 - start.x, trail.y1 - start.y));
+                }
+                const held = paints.length;
+                for (let i = 0; i < 6; i++) await frame();
+                document.removeEventListener("map-live-flow-rendered", record);
+                mouse("mouseup", 850, 300);
+                map.off("drag", count);
+                return { drags, offsets, paints, held };
+            });
+            assert.ok(pan.drags > 1);
+            assert.ok(Math.max(...pan.offsets) < 1, `Trail lagged behind drag: ${pan.offsets}`);
+            assert.equal(pan.paints.length, new Set(pan.paints).size);
+            assert.ok(pan.paints.length > pan.held + 1, "playback continues while holding still");
             send({ ...incoming(204), pathAssessment: null });
             await toggle.click();
             await page.getByRole("button", { name: /^Live updates/, pressed: false }).waitFor();
@@ -951,6 +1034,28 @@ test("Live draws only new packet routes, clears on pause and reports socket loss
                 ),
             );
             assert.equal(await painted(), true);
+            // Sample the middle of dashes and gaps back from the onscreen arrival.
+            // The phase starts at the original, now offscreen, route origin.
+            const dashPairs = await overlay.evaluate((canvas) => {
+                const { x1, y1, x2, y2 } = window.flow.find((shape) => shape.kind === "trail");
+                const length = Math.hypot(x2 - x1, y2 - y1);
+                const { width, height } = canvas;
+                const pixels = canvas.getContext("2d").getImageData(0, 0, width, height).data;
+                const alpha = (distance) => {
+                    const x = x1 + ((x2 - x1) * distance) / length;
+                    const y = y1 + ((y2 - y1) * distance) / length;
+                    const col = Math.floor((x * width) / canvas.clientWidth);
+                    const row = Math.floor((y * height) / canvas.clientHeight);
+                    return pixels[(row * width + col) * 4 + 3];
+                };
+                const end = Math.floor(length / 10.5);
+                let pairs = 0;
+                for (let i = end - 20; i < end - 10; i++) {
+                    if (alpha(i * 10.5 + 3) > 100 && alpha(i * 10.5 + 8.25) < 40) pairs++;
+                }
+                return pairs;
+            });
+            assert.ok(dashPairs >= 9, `Expected aligned trail dashes, saw ${dashPairs}/10`);
             await socket.close({ code: 4000, reason: "Interrupted" });
             await page.getByRole("button", { name: /Live updates.*Disconnected/i }).waitFor();
             await cleared();
@@ -2880,6 +2985,65 @@ test("workspace starts with individual nodes rather than clusters", async () => 
             },
         );
     }
+});
+
+test("the first role icons are prepared offscreen without changing dot picks", async () => {
+    await withMap(
+        desktop,
+        async (page) => {
+            await page.waitForFunction(() => window.preparedIcons?.removed);
+            const result = await page.evaluate(async () => {
+                const map = window.workspaceMap;
+                const before = window.renderedMap;
+                const idle = map.once("idle");
+                map.jumpTo({ center: [23.9, 54.9], zoom: 9.5 });
+                await idle;
+                return {
+                    ...window.preparedIcons,
+                    resized: window.resizedDuringPreparation,
+                    dots: before.markerIds.length,
+                    early: before.roleIds,
+                    roles: window.renderedMap.roleIds.length,
+                };
+            });
+            assert.equal(result.resized, true);
+            assert.ok(result.dots > 0);
+            assert.deepEqual(result.early, []);
+            assert.equal(result.picks, 0);
+            assert.ok(result.roles > 0);
+        },
+        async (page) => {
+            await exposeWorkspaceMap(page);
+            await page.addInitScript(() => {
+                function observeIcons() {
+                    const map = window.workspaceMap;
+                    const id = "preview-role-warmup";
+                    // The initial dock resize can land between adding the layer and its first draw.
+                    map.on("idle", () => {
+                        queueMicrotask(() => {
+                            if (!window.resizedDuringPreparation && map.getLayer(id)) {
+                                window.resizedDuringPreparation = true;
+                                map.resize();
+                            }
+                        });
+                    });
+                    const check = () => {
+                        if (map.getLayer(id)) {
+                            window.preparedIcons ??= { picks: 0, removed: false };
+                            window.preparedIcons.picks += map.queryRenderedFeatures({
+                                layers: [id],
+                            }).length;
+                        } else if (window.preparedIcons) {
+                            window.preparedIcons.removed = true;
+                            map.off("render", check);
+                        }
+                    };
+                    map.on("render", check);
+                }
+                document.addEventListener("map-preview-rendered", observeIcons, { once: true });
+            });
+        },
+    );
 });
 
 test("zooming out with a node selected never paints the other nodes' hit areas", async () => {

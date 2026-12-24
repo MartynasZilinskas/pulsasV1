@@ -19,10 +19,22 @@ const trailDash = [6, 4.5];
 const dashPeriod = trailDash[0] + trailDash[1];
 const margin = 5;
 
-// Canvas can tessellate every dash before clipping, even far outside the viewport.
+// Stroke a single segment rather than tessellating hundreds of individual dashes.
+// Two texels per CSS pixel keep the half-pixel gap exact at any display scale.
+function trailPattern(ctx: CanvasRenderingContext2D, color: string) {
+    const tile = document.createElement("canvas");
+    tile.width = dashPeriod * 2;
+    tile.height = 1;
+    const ink = tile.getContext("2d")!;
+    ink.fillStyle = color;
+    ink.fillRect(0, 0, trailDash[0] * 2, 1);
+    return ctx.createPattern(tile, "repeat")!;
+}
+
 // Intersect the segment's parameter range with both padded axes in CSS pixels.
 function strokeTrail(
     ctx: CanvasRenderingContext2D,
+    pattern: CanvasPattern | undefined,
     from: Point,
     to: Point,
     width: number,
@@ -53,14 +65,28 @@ function strokeTrail(
     else if (to.y > bottom) leave = Math.min(leave, (bottom - from.y) / dy);
     if (enter >= leave || (!dx && !dy)) return false;
 
-    // Start partway through the original dash pattern, not at a new dash on the edge.
-    ctx.lineDashOffset = enter ? (enter * Math.hypot(dx, dy)) % dashPeriod : 0;
+    // Keep the original phase, even when the start is far offscreen.
+    const x = from.x + enter * dx;
+    const y = from.y + enter * dy;
+    const length = Math.hypot(dx, dy);
+    const phase = (enter * length) % dashPeriod;
+    if (pattern) {
+        const ux = dx / length;
+        const uy = dy / length;
+        pattern.setTransform({
+            a: ux / 2,
+            b: uy / 2,
+            c: -uy / 2,
+            d: ux / 2,
+            e: x - ux * phase,
+            f: y - uy * phase,
+        });
+    } else {
+        ctx.lineDashOffset = phase;
+    }
     ctx.beginPath();
     // Roundoff after interpolating very long segments can put a point just beyond the margin.
-    ctx.moveTo(
-        Math.max(-margin, Math.min(right, from.x + enter * dx)),
-        Math.max(-margin, Math.min(bottom, from.y + enter * dy)),
-    );
+    ctx.moveTo(Math.max(-margin, Math.min(right, x)), Math.max(-margin, Math.min(bottom, y)));
     ctx.lineTo(
         Math.max(-margin, Math.min(right, from.x + leave * dx)),
         Math.max(-margin, Math.min(bottom, from.y + leave * dy)),
@@ -69,8 +95,13 @@ function strokeTrail(
     return true;
 }
 
-// Rasterize marker and nameplate cutouts once per map change, not per packet frame.
-function markerMask(map: MapLibre, mask: CanvasRenderingContext2D) {
+type Cutout =
+    | { x: number; y: number; radius: number }
+    | { x: number; y: number; width: number; height: number };
+
+// Cache CSS-pixel geometry rather than copying a viewport-sized mask between canvases.
+function markerCutouts(map: MapLibre, ctx: CanvasRenderingContext2D) {
+    const cutouts: Cutout[] = [];
     const large = map.getZoom() >= roleZoom;
     const layers = [
         markerLayer,
@@ -84,35 +115,34 @@ function markerMask(map: MapLibre, mask: CanvasRenderingContext2D) {
         ambiguousLayer,
         raisedAmbiguousLayer,
     ];
-    mask.font = "12px sans-serif";
+    ctx.font = "12px sans-serif";
     for (const { layer, geometry, properties } of map.queryRenderedFeatures({ layers })) {
         if (geometry.type !== "Point") continue;
         const { x, y } = map.project([geometry.coordinates[0], geometry.coordinates[1]]);
         if (layer.id === hopLayer || layer.id === raisedHopLayer) {
-            const width = mask.measureText(String(properties.hopLabel)).width + 6;
+            const width = ctx.measureText(String(properties.hopLabel)).width + 6;
             const offset = layer.id === raisedHopLayer ? 15.5 : large ? 13.75 : 11.25;
-            mask.fillRect(x - width / 2, y - offset - 9, width, 18);
+            cutouts.push({ x: x - width / 2, y: y - offset - 9, width, height: 18 });
         } else if (layer.id === ambiguousLayer || layer.id === raisedAmbiguousLayer) {
-            mask.fillRect(x + 5, y - 10, 18, 20);
+            cutouts.push({ x: x + 5, y: y - 10, width: 18, height: 20 });
         } else if (layer.type === "symbol") {
             const name = String(properties.name ?? "");
             const hop = String(properties.hopLabel ?? "");
-            const nameWidth = mask.measureText(name).width;
+            const nameWidth = ctx.measureText(name).width;
             // MapLibre wraps names at 14 em in the 12px name style.
-            const width = Math.max(nameWidth, mask.measureText(hop).width) + 16;
+            const width = Math.max(nameWidth, ctx.measureText(hop).width) + 16;
             const height = 20 * (Math.max(1, Math.ceil(nameWidth / 168)) + Number(!!hop));
             const top = layer.id === raisedLabelLayer ? 17 : large ? 12 : 9;
-            mask.fillRect(x - width / 2, y + top, width, height);
+            cutouts.push({ x: x - width / 2, y: y + top, width, height });
         } else {
             let radius = large ? 10 : 7;
             if (properties.confidence) radius = large ? 16 : 13;
             if (layer.id === raisedLayer) radius = properties.confidence ? 19 : 15;
             if (layer.id === clusterLayer) radius = 19;
-            mask.beginPath();
-            mask.arc(x, y, radius, 0, Math.PI * 2);
-            mask.fill();
+            cutouts.push({ x, y, radius });
         }
     }
+    return cutouts;
 }
 
 export function mountLiveFlow(map: MapLibre, subscribe: LiveFlowSource, diagnostics: boolean) {
@@ -121,35 +151,41 @@ export function mountLiveFlow(map: MapLibre, subscribe: LiveFlowSource, diagnost
     canvas.setAttribute("aria-hidden", "true");
     canvas.style.cssText = "position:absolute;inset:0;width:100%;height:100%;pointer-events:none";
     const ctx = canvas.getContext("2d")!;
-    const mask = document.createElement("canvas").getContext("2d")!;
-    map.getCanvasContainer().append(canvas);
+    const container = map.getCanvasContainer();
+    container.append(canvas);
     let color = "",
         casing = "";
+    // Both engines support both APIs, but native dashes are faster in Gecko
+    // while Chromium can stall tessellating even viewport-clipped dashes.
+    const nativeDashes = /\bGecko\//.test(navigator.userAgent);
+    let pattern: CanvasPattern | undefined;
+    let cutouts: Cutout[] | undefined;
     let dirty = true;
     let width = 0;
     let height = 0;
     let frame: FlowFrame | undefined;
+    let pending = 0;
+    let lastPaint: CSSNumberish | null = null;
     function theme() {
-        color = String(map.getPaintProperty("preview-flow-head", "circle-color"));
+        const next = String(map.getPaintProperty("preview-flow-head", "circle-color"));
+        if (!nativeDashes && next !== color) pattern = trailPattern(ctx, next);
+        color = next;
         casing = String(map.getPaintProperty("preview-flow-head", "circle-stroke-color"));
         dirty = true;
     }
     theme();
     function draw(data: FlowFrame) {
-        frame = data;
         if (dirty && data.features.length) {
             const surface = map.getCanvas();
             if (canvas.width !== surface.width || canvas.height !== surface.height) {
-                canvas.width = mask.canvas.width = surface.width;
-                canvas.height = mask.canvas.height = surface.height;
+                canvas.width = surface.width;
+                canvas.height = surface.height;
             }
             width = surface.clientWidth;
             height = surface.clientHeight;
             const sx = surface.width / Math.max(1, width);
             const sy = surface.height / Math.max(1, height);
-            mask.setTransform(sx, 0, 0, sy, 0, 0);
-            mask.clearRect(0, 0, width, height);
-            markerMask(map, mask);
+            cutouts = undefined;
             ctx.setTransform(sx, 0, 0, sy, 0, 0);
             dirty = false;
         }
@@ -159,19 +195,19 @@ export function mountLiveFlow(map: MapLibre, subscribe: LiveFlowSource, diagnost
         ctx.restore();
         const detail: object[] | undefined = diagnostics ? [] : undefined;
         let painted = false;
-        ctx.strokeStyle = color;
+        ctx.strokeStyle = pattern ?? color;
         ctx.lineWidth = 3;
-        ctx.setLineDash(trailDash);
+        if (!pattern) ctx.setLineDash(trailDash);
         for (const { geometry, properties } of data.features) {
             if (geometry.type !== "LineString") continue;
             const [start, end] = geometry.coordinates;
             const from = map.project([start[0], start[1]]);
             const to = map.project([end[0], end[1]]);
             ctx.globalAlpha = properties.opacity;
-            if (strokeTrail(ctx, from, to, width, height)) painted = true;
+            if (strokeTrail(ctx, pattern, from, to, width, height)) painted = true;
             detail?.push({ ...properties, x1: from.x, y1: from.y, x2: to.x, y2: to.y });
         }
-        ctx.setLineDash([]);
+        if (!pattern) ctx.setLineDash([]);
         ctx.fillStyle = color;
         for (const { geometry, properties } of data.features) {
             if (geometry.type !== "Point" || properties.kind === "schematic") continue;
@@ -194,10 +230,19 @@ export function mountLiveFlow(map: MapLibre, subscribe: LiveFlowSource, diagnost
         }
         if (painted) {
             ctx.save();
-            ctx.resetTransform();
             ctx.globalAlpha = 1;
+            ctx.fillStyle = "black";
             ctx.globalCompositeOperation = "destination-out";
-            ctx.drawImage(mask.canvas, 0, 0);
+            cutouts ??= markerCutouts(map, ctx);
+            for (const shape of cutouts) {
+                if ("radius" in shape) {
+                    ctx.beginPath();
+                    ctx.arc(shape.x, shape.y, shape.radius, 0, Math.PI * 2);
+                    ctx.fill();
+                } else {
+                    ctx.fillRect(shape.x, shape.y, shape.width, shape.height);
+                }
+            }
             ctx.restore();
         }
         if (detail)
@@ -211,16 +256,59 @@ export function mountLiveFlow(map: MapLibre, subscribe: LiveFlowSource, diagnost
     function changed({ sourceId }: { sourceId: string }) {
         if (sourceId === "markers" || sourceId === chosenSource) invalidate();
     }
+    // MapLibre applies camera changes in its own RAF. During a gesture, let render
+    // consume the latest sample; keep a fallback RAF for gaps between input events.
+    function paint() {
+        if (pending) cancelAnimationFrame(pending);
+        pending = 0;
+        if (!frame?.features.length) return;
+        const now = document.timeline.currentTime;
+        if (now !== null && lastPaint === now) {
+            pending = requestAnimationFrame(paint);
+            return;
+        }
+        lastPaint = now;
+        draw(frame);
+    }
     function refresh() {
-        if (dirty && frame?.features.length) draw(frame);
+        if (dirty || pending) paint();
+    }
+    // Input can queue a camera frame after the fallback was already requested.
+    // Follow MapLibre's input listeners (including drags outside the canvas) so
+    // the fallback never paints the old projection ahead of that camera frame.
+    function deferFallback() {
+        if (!pending) return;
+        cancelAnimationFrame(pending);
+        pending = requestAnimationFrame(paint);
+    }
+    function drag() {
+        if (pending && map.dragPan.isActive()) deferFallback();
+    }
+    function playback(data: FlowFrame) {
+        frame = data;
+        if (!data.features.length) {
+            cancelAnimationFrame(pending);
+            pending = 0;
+            draw(data);
+        } else if (map.isMoving() || map.dragPan.isActive() || map.touchZoomRotate.isActive()) {
+            pending ||= requestAnimationFrame(paint);
+        } else {
+            paint();
+        }
     }
     map.on("styledata", theme);
     map.on("move", invalidate);
     map.on("resize", invalidate);
     map.on("sourcedata", changed);
     map.on("render", refresh);
-    const stop = playLiveFlows(draw, subscribe);
+    container.ownerDocument.addEventListener("mousemove", drag, { capture: true, passive: true });
+    container.addEventListener("touchmove", deferFallback, { passive: true });
+    container.addEventListener("wheel", deferFallback, { passive: true });
+    const stop = playLiveFlows(playback, subscribe);
     return () => {
+        container.ownerDocument.removeEventListener("mousemove", drag, true);
+        container.removeEventListener("touchmove", deferFallback);
+        container.removeEventListener("wheel", deferFallback);
         map.off("styledata", theme);
         map.off("move", invalidate);
         map.off("resize", invalidate);

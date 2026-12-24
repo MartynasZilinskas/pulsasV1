@@ -374,6 +374,45 @@ function frameDiagnosticsEnabled() {
     return new URLSearchParams(window.location.search).has("mapDiagnostics");
 }
 
+// Compile the role icon shader at idle, not on the first frame across roleZoom.
+// Zero opacity skips the draw, so translate one real marker beyond the viewport.
+function prepareRoleIcons(map: MapLibre) {
+    const id = "preview-role-warmup";
+    function cleanup() {
+        map.off("idle", prepare);
+        map.off("idle", cleanup);
+        if (map.getLayer(id)) map.removeLayer(id);
+    }
+    function prepare() {
+        if (map.getZoom() >= roleZoom) return;
+        const { clientWidth, clientHeight } = map.getCanvas();
+        if (!clientWidth || !clientHeight) return;
+        const marker = map.queryRenderedFeatures({ layers: [markerLayer] })[0];
+        const key: unknown = marker?.properties[previewId];
+        if (typeof key !== "string") return;
+        const role = map.getStyle().layers.find((layer) => layer.id === roleLayer);
+        if (role?.type !== "symbol") return;
+        // A startup resize fires movestart before the first draw. Keep the layer until
+        // idle and shift it beyond the entire non-wrapping world below roleZoom.
+        const offset = 512 * 2 ** roleZoom + Math.max(clientWidth, clientHeight);
+        map.addLayer({
+            ...role,
+            id,
+            minzoom: 0,
+            maxzoom: roleZoom,
+            filter: ["==", ["get", previewId], key],
+            paint: {
+                "icon-translate-anchor": "viewport",
+                "icon-translate": [offset, offset],
+            },
+        });
+        map.once("idle", cleanup);
+    }
+    map.once("idle", prepare);
+    if (map.loaded()) map.triggerRepaint();
+    return cleanup;
+}
+
 function measureAreaInsets(banner: HTMLDivElement | null) {
     const view = banner?.closest<HTMLElement>(".map-workspace-view");
     if (!view) return;
@@ -1194,6 +1233,12 @@ export function MapPreview({
                 loadedMap.fire(new MapLibreErrorEvent(error));
         });
     }, [loadedMap, roleColors, markerIndex, clustered]);
+
+    const registrySettled = initialCamera?.registryComplete || initialCamera?.registryInterrupted;
+    useLayoutEffect(() => {
+        if (loadedMap && presentation === "workspace" && registrySettled)
+            return prepareRoleIcons(loadedMap);
+    }, [loadedMap, presentation, registrySettled]);
 
     useEffect(() => {
         const paths = loadedMap?.getSource<GeoJSONSource>("paths");

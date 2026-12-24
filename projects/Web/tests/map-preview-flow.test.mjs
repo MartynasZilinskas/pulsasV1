@@ -122,7 +122,15 @@ test("live traffic bursts let moving packets arrive before reusing a slot", asyn
         advance(4100);
         assert.deepEqual(frame, []);
         send("fresh");
-        advance(4200);
+        // A 240 Hz display gets a new head position on every tick, not a 60 Hz cap.
+        let longitude = 23;
+        for (let i = 1; i <= 24; i++) {
+            advance(4100 + (i * 1000) / 240);
+            const head = frame.find(({ properties }) => properties.kind === "head");
+            assert.ok(head.geometry.coordinates[0] > longitude);
+            longitude = head.geometry.coordinates[0];
+        }
+        assert.equal(longitude, 23 + 100 / 950);
         assert.deepEqual([...new Set(frame.map(({ properties }) => properties.route))], ["fresh"]);
     } finally {
         stop();
