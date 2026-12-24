@@ -159,6 +159,17 @@ type Query {
     to: Instant!
     filter: MeshObserverActivityFilterInput
   ): MeshObserverFloodOverlapResult @cost(weight: "12001")
+  "Directed evidence by type in [from, to) server arrivals. Listener identity and signal samples belong only to directly received adverts."
+  meshNodeNeighbours(nodeId: ID!, from: Instant!, to: Instant!): [MeshNeighbourLink!]!
+    @cost(weight: "12001")
+    @listSize(assumedSize: 100, requireOneSlicingArgument: false)
+  "Flood hop occurrences in [from, to) server arrivals, by saved assessment and current width policy. Catalogue collisions describe possibilities, not packet loss."
+  meshPathQuality(
+    from: Instant!
+    to: Instant!
+    regionCode: String
+    observerId: ID
+  ): MeshPathQuality! @cost(weight: "12001")
   "Observed flood participation in the [from, to) server-arrival window, at most 30 days. Null for an unknown node. Counts are not transmission or delivery estimates."
   meshRepeaterTraffic(nodeId: ID!, from: Instant!, to: Instant!): MeshRepeaterTraffic
     @cost(weight: "12001")
@@ -340,6 +351,23 @@ type MeshChannelMessageReceptionEdge {
 
 type MeshChannelNotFoundError {
   message: String!
+}
+
+type MeshNeighbourLink {
+  fromId: ID!
+  toId: ID
+  listenerId: ID
+  evidence: MeshNeighbourEvidence!
+  firstAt: Instant!
+  lastAt: Instant!
+  payloadCount: Long!
+  observerCount: Long!
+  receptionCount: Long!
+  averageSnr: Float
+  averageRssi: Float
+  snrCount: Long!
+  rssiCount: Long!
+  reciprocal: Boolean!
 }
 
 type MeshNode {
@@ -807,6 +835,40 @@ type MeshPacketReceptionTypeCount {
   count: Long!
 }
 
+type MeshPathCollision {
+  width: Int!
+  prefix: String!
+  ambiguous: Long!
+  candidateIds: [ID!]!
+    @listSize(assumedSize: 8, requireOneSlicingArgument: false)
+  catalogueIds: [ID!]!
+    @listSize(assumedSize: 8, requireOneSlicingArgument: false)
+}
+
+type MeshPathQuality {
+  minimumHopPrefixBytes: Int!
+  widths: [MeshPathWidthQuality!]!
+    @listSize(assumedSize: 4, requireOneSlicingArgument: false)
+  regions: [String!]!
+    @listSize(assumedSize: 100, requireOneSlicingArgument: false)
+  observers: [ID!]!
+    @listSize(assumedSize: 100, requireOneSlicingArgument: false)
+  collisions: [MeshPathCollision!]!
+    @listSize(assumedSize: 256, requireOneSlicingArgument: false)
+}
+
+type MeshPathWidthQuality {
+  width: Int!
+  resolved: Long!
+  ambiguous: Long!
+  unresolved: Long!
+  unknown: Long!
+  pending: Long!
+  excluded: Long!
+  unsupported: Long!
+  rejected: Long!
+}
+
 type MeshRepeaterTraffic {
   network: MeshRepeaterTrafficSlice!
   regions: [MeshRepeaterTrafficSlice!]!
@@ -1136,6 +1198,12 @@ enum MeshForwardingKind {
   ALL
   NON_ADVERT
   ADVERT
+}
+
+enum MeshNeighbourEvidence {
+  DIRECT_ADVERT
+  ADVERT_FIRST_HOP
+  CONSECUTIVE_HOPS
 }
 
 enum MeshNodeRole {

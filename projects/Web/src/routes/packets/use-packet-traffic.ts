@@ -1,4 +1,3 @@
-import { useQuery } from "@tanstack/react-query";
 import { useMemo, useState } from "react";
 import { useStore } from "zustand";
 import type { PacketTypeCode } from "../../components/packets/packet-type-badge";
@@ -8,7 +7,8 @@ import {
     useInvestigationSearch,
     validateInvestigationSearch,
 } from "../../receptions/investigation-search";
-import { packetTypes, readPacketFilterOptions } from "../../receptions/packet-data";
+import { packetTypes } from "../../receptions/packet-data";
+import { usePacketFilterOptions } from "../../receptions/use-packet-filter-options";
 import { parsePacketSearch } from "../../receptions/packet-search";
 import { useReceptionTraffic } from "../../receptions/use-reception-traffic";
 import { usePacketHistogram } from "./use-packet-histogram";
@@ -75,19 +75,7 @@ export function usePacketFilters(range: HistogramRange | null, loadOptions: bool
         }),
         [observerIds, regionCodes, types],
     );
-    const {
-        data: options,
-        isSuccess,
-        isFetching,
-    } = useQuery({
-        queryKey: ["packet-reception-filter-options"],
-        enabled: loadOptions,
-        queryFn: ({ signal }) => readPacketFilterOptions(signal),
-        staleTime: 0,
-        refetchOnWindowFocus: false,
-        refetchOnReconnect: false,
-        retry: false,
-    });
+    const { data: options, isSuccess, isFetching } = usePacketFilterOptions(loadOptions);
     const optionsReady = isSuccess && !isFetching;
     const filterGroups: readonly TrafficFilterGroup[] = useMemo(
         () => [

@@ -1,0 +1,238 @@
+using System.Collections.Immutable;
+using System.Data;
+using Funcky.Monads;
+using Microsoft.EntityFrameworkCore;
+using NodaTime;
+using Pulsas.MeshCore.Nodes;
+using Pulsas.PacketProcessing.Contracts.Paths;
+using Pulsas.Persistence;
+using Pulsas.Persistence.Receptions;
+using static Pulsas.PacketProcessing.Contracts.Paths.IPathEvidenceManager;
+
+namespace Pulsas.PacketProcessing.Core.Paths;
+
+public partial class PathEvidenceManager(
+    IDbContextFactory<TrackingDbContext> factory,
+    HopPrefixPolicy policy
+) : IPathEvidenceManager
+{
+    private async Task<ILookup<string, Guid>> CatalogueAsync(
+        TrackingDbContext db,
+        CancellationToken cancellationToken
+    )
+    {
+        var repeaters = await db
+            .MeshNodes.Where(n => n.Role == NodeRole.Repeater)
+            .Select(n => new { n.Id, n.PublicKey })
+            .ToArrayAsync(cancellationToken);
+        return (
+            from node in repeaters
+            from width in Enumerable.Range(policy.MinimumBytes, 4 - policy.MinimumBytes)
+            select (Prefix: Convert.ToHexStringLower(node.PublicKey.AsSpan(0, width)), node.Id)
+        ).ToLookup(pair => pair.Prefix, pair => pair.Id, StringComparer.Ordinal);
+    }
+
+    private record Direction(Guid From, Guid? To, Guid? Listener, Evidence Kind);
+
+    private record Hearing(
+        Guid Reception,
+        Guid Payload,
+        Guid Observer,
+        Instant At,
+        double? Snr,
+        int? Rssi
+    );
+
+    public async Task<ImmutableArray<Link>> ReadNeighboursAsync(
+        Neighbours selection,
+        CancellationToken cancellationToken
+    )
+    {
+        await using var db = await factory.CreateDbContextAsync(cancellationToken);
+        await using var snapshot = await db.Database.BeginTransactionAsync(
+            IsolationLevel.RepeatableRead,
+            cancellationToken
+        );
+        var arrivals = ReceptionPredicates.Apply(
+            db.MeshPacketReceptions,
+            [],
+            [],
+            [],
+            selection.From,
+            selection.To
+        );
+        var node = selection.NodeId;
+        var catalogue = await CatalogueAsync(db, cancellationToken);
+        var unique = catalogue.Where(g => g.Count() == 1).ToDictionary(g => g.Key, g => g.Single());
+        var incoming = unique
+            .Where(kv => kv.Value == node)
+            .Select(kv => Convert.FromHexString(kv.Key))
+            .ToArray();
+        // An observation identifies a packet/observer pair, not every arrival of that pair.
+        // Require independent admission and window membership for each supporting hearing.
+        var adverts =
+            from observation in db.NeighbourObservations
+            join r in arrivals
+                on new
+                {
+                    PacketId = (Guid?)observation.SourcePacketId,
+                    observation.ObserverId,
+                } equals new { r.PacketId, r.ObserverId }
+            join assessment in db.ReceptionPathAssessments on r.Id equals assessment.ReceptionId
+            join receiver in db.MeshNodes
+                on r.Observer.PublicKey equals receiver.PublicKey
+                into known
+            from receiver in known.DefaultIfEmpty()
+            where
+                assessment.AdmitsNeighbourEvidence
+                && r.Association != PacketAssociation.Unverified
+                && (
+                    observation.AdvertiserNodeId == node
+                    || (
+                        observation.FirstHopPrefix == null
+                            ? receiver.Id == node
+                            : incoming.Contains(observation.FirstHopPrefix)
+                    )
+                )
+            select new
+            {
+                From = observation.AdvertiserNodeId,
+                Receiver = (Guid?)receiver.Id,
+                Prefix = observation.FirstHopPrefix,
+                Row = new Hearing(
+                    r.Id,
+                    r.Packet!.ContentId,
+                    r.ObserverId,
+                    r.ArrivedAt,
+                    r.Signal.Snr,
+                    r.Signal.Rssi
+                ),
+            };
+        var links = new Dictionary<Direction, Support>();
+        await foreach (
+            var advert in adverts.AsAsyncEnumerable().WithCancellation(cancellationToken)
+        )
+        {
+            if (advert.Prefix is null)
+            {
+                Add(
+                    new(advert.From, advert.Receiver, advert.Row.Observer, Evidence.DirectAdvert),
+                    advert.Row
+                );
+            }
+            else if (
+                advert.Prefix.Length >= policy.MinimumBytes
+                && unique.TryGetValue(Convert.ToHexStringLower(advert.Prefix), out var first)
+            )
+            {
+                Add(new(advert.From, first, null, Evidence.AdvertFirstHop), advert.Row);
+            }
+        }
+
+        var hops = ResolvedHopManager.Active(db, policy);
+        var adjacent =
+            from a in hops
+            join b in hops on a.ReceptionId equals b.ReceptionId
+            join r in arrivals on a.ReceptionId equals r.Id
+            where
+                b.Position == a.Position + 1
+                && (a.NodeId == node || b.NodeId == node)
+                && a.NodeId != b.NodeId
+            select new
+            {
+                From = a.NodeId,
+                To = b.NodeId,
+                Row = new Hearing(r.Id, r.Packet!.ContentId, r.ObserverId, r.ArrivedAt, null, null),
+            };
+        await foreach (var edge in adjacent.AsAsyncEnumerable().WithCancellation(cancellationToken))
+        {
+            Add(new(edge.From, edge.To, null, Evidence.ConsecutiveHops), edge.Row);
+        }
+        await snapshot.CommitAsync(cancellationToken);
+        var directions = links.Keys.Select(k => (k.From, k.To)).ToHashSet();
+        return
+        [
+            .. links
+                .Select(pair =>
+                    pair.Value.Build(
+                        pair.Key,
+                        pair.Key.To is { } to && directions.Contains((to, pair.Key.From))
+                    )
+                )
+                .OrderByDescending(l => l.LastAt)
+                .ThenBy(l => l.FromId)
+                .ThenBy(l => l.ToId.ToNullable())
+                .ThenBy(l => l.ListenerId.ToNullable())
+                .ThenBy(l => l.Evidence),
+        ];
+
+        void Add(Direction direction, Hearing row)
+        {
+            if (direction.From == direction.To)
+            {
+                return;
+            }
+
+            if (!links.TryGetValue(direction, out var support))
+            {
+                links[direction] = support = new();
+            }
+
+            support.Record(row, direction.Kind == Evidence.DirectAdvert);
+        }
+    }
+
+    private class Support
+    {
+        private readonly HashSet<Guid> receptions = [];
+        private readonly HashSet<Guid> payloads = [];
+        private readonly HashSet<Guid> observers = [];
+        private Instant first = Instant.MaxValue;
+        private Instant last = Instant.MinValue;
+        private double snr,
+            rssi;
+        private long snrCount,
+            rssiCount;
+
+        public void Record(Hearing row, bool direct)
+        {
+            if (!receptions.Add(row.Reception))
+            {
+                return;
+            }
+
+            payloads.Add(row.Payload);
+            observers.Add(row.Observer);
+            first = Instant.Min(first, row.At);
+            last = Instant.Max(last, row.At);
+            if (direct && row.Snr is { } noise)
+            {
+                snr += noise;
+                snrCount++;
+            }
+            if (direct && row.Rssi is { } strength)
+            {
+                rssi += strength;
+                rssiCount++;
+            }
+        }
+
+        public Link Build(Direction key, bool reciprocal) =>
+            new(
+                key.From,
+                Option.FromNullable(key.To),
+                Option.FromNullable(key.Listener),
+                key.Kind,
+                first,
+                last,
+                payloads.Count,
+                observers.Count,
+                receptions.Count,
+                snrCount == 0 ? Option<double>.None : snr / snrCount,
+                rssiCount == 0 ? Option<double>.None : rssi / rssiCount,
+                snrCount,
+                rssiCount,
+                reciprocal
+            );
+    }
+}

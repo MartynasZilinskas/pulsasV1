@@ -147,6 +147,51 @@ query RepeaterTraffic($nodeId: ID!, $from: Instant!, $to: Instant!) {
     }
 }
 
+query NodeNeighbours($nodeId: ID!, $from: Instant!, $to: Instant!) {
+    meshNodeNeighbours(nodeId: $nodeId, from: $from, to: $to) {
+        fromId
+        toId
+        listenerId
+        evidence
+        firstAt
+        lastAt
+        payloadCount
+        observerCount
+        receptionCount
+        averageSnr
+        averageRssi
+        snrCount
+        rssiCount
+        reciprocal
+    }
+}
+
+query PathQuality($from: Instant!, $to: Instant!, $regionCode: String, $observerId: ID) {
+    meshPathQuality(from: $from, to: $to, regionCode: $regionCode, observerId: $observerId) {
+        minimumHopPrefixBytes
+        widths {
+            width
+            resolved
+            ambiguous
+            unresolved
+            unknown
+            pending
+            excluded
+            rejected
+            unsupported
+        }
+        regions
+        observers
+        collisions {
+            width
+            prefix
+            ambiguous
+            candidateIds
+            catalogueIds
+        }
+    }
+}
+
 query NodeObserverReceptions($id: ID!, $after: Cursor) {
     meshPacketReceptions(first: 3, after: $after, filter: { observerIds: [$id] }) {
         edges {

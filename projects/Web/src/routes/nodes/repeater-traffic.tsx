@@ -3,7 +3,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { Button } from "@ui-sdk/react/button";
-import { SegmentedControl, SegmentedControlItem } from "@ui-sdk/react/segmented-control";
 import { useState } from "react";
 import { createTimestampFormatter } from "../../components/ui/timestamp-format";
 import {
@@ -13,14 +12,13 @@ import {
     type RepeaterTrafficSliceFragment as Slice,
 } from "../../generated/graphql";
 import { packetGraphQL } from "../../receptions/packet-data";
+import { ObservationPeriod, observationRange, type Period } from "../observation-period";
 import { trafficTimeZone } from "../packets/packet-traffic-receptions";
 import { packetCount } from "./observer-values";
 import "./repeater-traffic.css";
 
-const days = { "24h": 1, "7d": 7, "30d": 30 };
 const timestamp = createTimestampFormatter(trafficTimeZone);
 const percent = new Intl.NumberFormat(undefined, { style: "percent", maximumFractionDigits: 1 });
-type Period = keyof typeof days;
 type Window = { nodeId: string; from: string; to: string };
 type Traffic = NonNullable<RepeaterTrafficQuery["meshRepeaterTraffic"]>;
 
@@ -29,12 +27,7 @@ export function RepeaterTraffic({ nodeId }: { nodeId: string }) {
     const query = useQuery({
         queryKey: ["repeater-traffic", nodeId, period],
         queryFn: async ({ signal }) => {
-            const end = Date.now();
-            const range = {
-                nodeId,
-                from: new Date(end - days[period] * 86_400_000).toISOString(),
-                to: new Date(end).toISOString(),
-            };
+            const range = { nodeId, ...observationRange(period) };
             const { meshRepeaterTraffic } = await packetGraphQL().request({
                 document: RepeaterTrafficDocument,
                 variables: range,
@@ -49,20 +42,7 @@ export function RepeaterTraffic({ nodeId }: { nodeId: string }) {
         <section className="repeater-traffic" aria-label="Repeater traffic">
             <div className="node-section-title">
                 <h3>Repeater traffic</h3>
-                <SegmentedControl<Period>
-                    className="packets-segments"
-                    aria-label="Forwarding period"
-                    value={period}
-                    onValueChange={(next) => {
-                        if (next) setPeriod(next);
-                    }}
-                >
-                    {Object.keys(days).map((value) => (
-                        <SegmentedControlItem key={value} value={value}>
-                            {value}
-                        </SegmentedControlItem>
-                    ))}
-                </SegmentedControl>
+                <ObservationPeriod label="Forwarding period" value={period} onChange={setPeriod} />
             </div>
             {query.isPending ? (
                 <p role="status">Loading repeater traffic…</p>

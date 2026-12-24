@@ -48,6 +48,9 @@ For repeater traffic, set `PULSAS_REPEATER_WEB_SMOKE=1` and filter to
 all three windows and follows the scoped share into the packet browser. The
 `Mesh_traffic_reads_stay` test measures all three windows on a synthetic month.
 
+For directed neighbors and flood hop quality, set `PULSAS_EVIDENCE_WEB_SMOKE=1`
+and filter to `FullyQualifiedName~Directed_evidence` with the same prerequisites.
+
 ## Broker and executable
 
 Set `PULSAS_WORKER_MQTT_ENDPOINT` to the approved disposable WebSocket broker

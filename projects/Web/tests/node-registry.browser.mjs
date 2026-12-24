@@ -88,6 +88,8 @@ test(
             location: { latitude: 54.9, longitude: 23.9 },
         };
         const received = "2026-03-15T12:15:00Z";
+        const neighborWindows = [];
+        const listenerId = "706d69b6-fba0-4d4a-8d55-f92bac784777";
         const receptionIds = Array.from(
             { length: 6 },
             (_, index) => `1fede147-d765-485d-bb7e-618453fe800${index}`,
@@ -129,6 +131,53 @@ test(
             if (url.pathname !== "/graphql") return route.continue();
             const { operationName, query, variables } = route.request().postDataJSON();
             const empty = { edges: [], pageInfo: { hasNextPage: false, endCursor: null } };
+            if (operationName === "NodeNeighbours") {
+                assert.equal(variables.nodeId, relay.id);
+                const days = (Date.parse(variables.to) - Date.parse(variables.from)) / 86400000;
+                neighborWindows.push(days);
+                const adjacent = {
+                    fromId: secondRelay.id,
+                    toId: relay.id,
+                    listenerId: null,
+                    evidence: "CONSECUTIVE_HOPS",
+                    firstAt: variables.from,
+                    lastAt: variables.from,
+                    payloadCount: 2,
+                    observerCount: 3,
+                    receptionCount: 6,
+                    reciprocal: true,
+                    averageSnr: null,
+                    snrCount: 0,
+                    averageRssi: null,
+                    rssiCount: 0,
+                };
+                const meshNodeNeighbours =
+                    days === 1
+                        ? []
+                        : [
+                              adjacent,
+                              {
+                                  ...adjacent,
+                                  fromId: relay.id,
+                                  toId: secondRelay.id,
+                                  evidence: "ADVERT_FIRST_HOP",
+                              },
+                              {
+                                  ...adjacent,
+                                  fromId: relay.id,
+                                  toId: null,
+                                  evidence: "DIRECT_ADVERT",
+                                  listenerId,
+                                  observerCount: 1,
+                                  reciprocal: false,
+                                  averageSnr: 0,
+                                  snrCount: 3,
+                                  averageRssi: -93.5,
+                                  rssiCount: 2,
+                              },
+                          ];
+                return route.fulfill({ json: { data: { meshNodeNeighbours } } });
+            }
             if (operationName === "RepeaterTraffic") {
                 assert.equal(variables.nodeId, relay.id);
                 const network = {
@@ -965,6 +1014,33 @@ test(
         await page.waitForURL(`${origin}/nodes/${relay.id}`);
         await page.reload();
         const full = main.getByRole("region", { name: "Node details" });
+        const neighbors = full.getByRole("region", { name: "Neighbors" });
+        await neighbors.getByText("No neighbor links observed in this period.").waitFor();
+        await neighbors.getByRole("radio", { name: "24h", checked: true }).press("ArrowRight");
+        const incoming = neighbors.getByRole("list", { name: "Incoming links" });
+        const outgoing = neighbors.getByRole("list", { name: "Outgoing links" });
+        await incoming.getByText("Inferred adjacent hops").waitFor();
+        assert.equal(neighborWindows.at(-1), 7);
+        assert.equal(
+            await incoming.getByRole("link").getAttribute("href"),
+            `/nodes/${secondRelay.id}`,
+        );
+        await outgoing.getByText("Advert to first hop").waitFor();
+        assert.equal(await neighbors.getByText("Reciprocal", { exact: true }).count(), 2);
+        const direct = outgoing
+            .getByRole("listitem")
+            .filter({ hasText: "Direct advert to listener" });
+        assert.equal(
+            await direct.getByRole("link").getAttribute("href"),
+            `/nodes?view=observers&observer=${listenerId}`,
+        );
+        await direct.getByText("0 dB · n = 3").waitFor();
+        await direct.getByText("-93.5 dBm · n = 2").waitFor();
+        assert.equal(await neighbors.getByText("Mean SNR").count(), 1);
+        assert.equal(await neighbors.getByText("Mean RSSI").count(), 1);
+        await neighbors.getByRole("radio", { name: "30d" }).click();
+        await direct.waitFor();
+        assert.equal(neighborWindows.at(-1), 30);
         const forwarding = full.getByRole("region", { name: "Repeater traffic" });
         await forwarding.getByRole("radio", { name: "24h", checked: true }).press("ArrowRight");
         await forwarding.getByRole("radio", { name: "7d", checked: true }).waitFor();

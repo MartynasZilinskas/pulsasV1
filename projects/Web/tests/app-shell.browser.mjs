@@ -18,7 +18,7 @@ after(async () => {
     await browser?.close();
 });
 
-async function withShell(options, verify, useAgent = false) {
+async function withShell(options, verify, useAgent = false, quality) {
     const page = await browser.newPage({ ...options, reducedMotion: "reduce" });
     const errors = [];
     const disallowedRequests = [];
@@ -29,7 +29,17 @@ async function withShell(options, verify, useAgent = false) {
         const target = new URL(request.url());
         if (target.origin === origin && target.pathname === "/graphql") {
             const empty = { edges: [], pageInfo: { hasNextPage: false, endCursor: null } };
-            const { query, operationName } = request.postDataJSON();
+            const { query, operationName, variables } = request.postDataJSON();
+            if (operationName === "PathQuality") {
+                const meshPathQuality = quality?.(variables) ?? {
+                    minimumHopPrefixBytes: 2,
+                    regions: [],
+                    observers: [],
+                    widths: [],
+                    collisions: [],
+                };
+                return route.fulfill({ json: { data: { meshPathQuality } } });
+            }
             if (operationName === "InitialMapCenter")
                 return route.fulfill({ json: { data: { initialMapCenter: null } } });
             if (operationName === "NodeRegistry")
@@ -110,9 +120,9 @@ async function assertSection(page, name) {
         await page.getByRole("main").getByRole("searchbox").waitFor();
         return;
     }
-    assert.match(await page.getByRole("main").innerText(), /not built yet/);
-    assert.match(await page.getByRole("main").innerText(), /no live data connection/);
-    assert.equal(await page.getByRole("main").getByRole("link").count(), 0);
+    await page.getByRole("heading", { name: "Flood hop quality" }).waitFor();
+    await page.getByText("No flood hops observed for this selection.").waitFor();
+    await page.getByText("No current catalogue collisions.").waitFor();
 }
 
 async function assertNoOverflow(page) {
@@ -121,6 +131,87 @@ async function assertNoOverflow(page) {
         "The shell must not overflow horizontally",
     );
 }
+
+test("Analytics keeps excluded floods visible and separates filtered ambiguity from catalogue collisions", async () => {
+    const observerId = "706d69b6-fba0-4d4a-8d55-f92bac784777";
+    const saved = "60ef744b-47b6-4e16-a4cf-dca35bb75df1";
+    const current = "984ae81a-ed3d-4c33-aa01-2f9e6142cbed";
+    const both = "22773009-2e47-4e15-95bb-f57d79725dff";
+    const windows = [];
+    await withShell(
+        { viewport: { width: 320, height: 600 } },
+        async (page) => {
+            await page.goto(`${origin}/analytics`);
+            const table = page.getByRole("table", { name: "Hops by prefix width" });
+            await table.getByRole("columnheader", { name: /1 byte Disabled/ }).waitFor();
+            const counts = (name) =>
+                table.getByRole("row", { name }).getByRole("cell").allTextContents();
+            assert.deepEqual(await counts(/^Policy excluded/), ["11", "0"]);
+            assert.deepEqual(await counts(/^Ambiguous/), ["0", "3"]);
+            assert.deepEqual(await counts(/^Unassessed/), ["0", "4"]);
+            assert.deepEqual(await counts(/^Rejected advert/), ["0", "5"]);
+            const observed = page.getByRole("region", { name: "Observed ambiguity" });
+            const possible = page.getByRole("region", { name: "Possible catalogue collisions" });
+            assert.deepEqual(await observed.getByRole("link").allTextContents(), [saved, both]);
+            assert.deepEqual(await possible.getByRole("link").allTextContents(), [both, current]);
+            await assertNoOverflow(page);
+            for (const [label, days] of [
+                ["24h", 1],
+                ["7d", 7],
+                ["30d", 30],
+            ]) {
+                await page.getByRole("radio", { name: label }).click();
+                await table.waitFor();
+                const { from, to } = windows.at(-1);
+                assert.equal(Date.parse(to) - Date.parse(from), days * 86400000);
+            }
+            await page.getByRole("combobox", { name: /Region/ }).press("Enter");
+            await page.getByRole("option", { name: "KUN" }).click();
+            await table.waitFor();
+            await page.getByRole("combobox", { name: /Observer/ }).press("Enter");
+            await page.getByRole("option", { name: observerId }).click();
+            await observed.getByText("No ambiguous prefixes observed.").waitFor();
+            assert.equal(windows.at(-1).observerId, observerId);
+            assert.equal(windows.at(-1).regionCode, "KUN");
+            assert.deepEqual(await counts(/^Ambiguous/), ["0", "0"]);
+            assert.deepEqual(await possible.getByRole("link").allTextContents(), [both, current]);
+            await assertNoOverflow(page);
+        },
+        false,
+        (variables) => {
+            windows.push(variables);
+            const ambiguous = variables.observerId ? 0 : 3;
+            const zero = {
+                resolved: 0,
+                ambiguous: 0,
+                unresolved: 0,
+                unknown: 0,
+                pending: 0,
+                excluded: 0,
+                rejected: 0,
+                unsupported: 0,
+            };
+            return {
+                minimumHopPrefixBytes: 2,
+                regions: ["KUN"],
+                observers: [observerId],
+                widths: [
+                    { ...zero, width: 1, excluded: 11 },
+                    { ...zero, width: 2, resolved: 8, ambiguous, pending: 4, rejected: 5 },
+                ],
+                collisions: [
+                    {
+                        width: 2,
+                        prefix: "AA01",
+                        ambiguous,
+                        candidateIds: ambiguous ? [saved, both] : [],
+                        catalogueIds: [both, current],
+                    },
+                ],
+            };
+        },
+    );
+});
 
 test("desktop header reaches every section and keeps an understated footer at the bottom", async () => {
     await withShell({ viewport: { width: 1440, height: 900 } }, async (page) => {
@@ -355,14 +446,14 @@ test("small and enlarged-text layouts scroll content clear of the bottom navigat
             await assertSection(page, "Analytics");
             await page.evaluate(() => {
                 document.documentElement.style.fontSize = "20px";
-                const content = document.querySelector(".app-section-message");
+                const content = document.querySelector(".path-quality");
                 const paragraph = document.createElement("p");
                 paragraph.textContent = "Long content for shell scrolling verification. ".repeat(
                     120,
                 );
                 content.prepend(paragraph);
             });
-            const lastMessage = page.getByText("The Analytics view has no live data connection.", {
+            const lastMessage = page.getByText("No current catalogue collisions.", {
                 exact: true,
             });
             await lastMessage.scrollIntoViewIfNeeded();

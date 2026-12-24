@@ -2752,6 +2752,12 @@ public partial class PathAssessmentIntegrationTests
         Assert.Equal(raw, (await verified.MeshPackets.SingleAsync(token)).RawPacket);
         Assert.Empty(await verified.PathHops.ToArrayAsync(token));
         Assert.Empty(await verified.NeighbourObservations.ToArrayAsync(token));
+        var now = SystemClock.Instance.GetCurrentInstant();
+        var quality = await new PathEvidenceManager(database, database.Policy).ReadQualityAsync(
+            new(now - Duration.FromHours(1), now + Duration.FromHours(1), [], [], []),
+            token
+        );
+        Assert.Equal(1, Assert.Single(quality.Widths).Unsupported);
     }
 
     [PathPgmqTheory]
@@ -2838,6 +2844,40 @@ public partial class PathAssessmentIntegrationTests
         Assert.Equal(8, await db.MeshPacketReceptions.CountAsync(token));
         Assert.Equal(7, await db.MeshPackets.CountAsync(token));
         Assert.Equal(5, await db.MeshPackets.Select(p => p.ContentId).Distinct().CountAsync(token));
+        var evidence = new PathEvidenceManager(database, database.Policy);
+        var quality = await evidence.ReadQualityAsync(
+            new(start, start + Duration.FromHours(1), [], [], []),
+            token
+        );
+        Assert.Equal(3, quality.Widths.Length);
+        foreach (var row in quality.Widths)
+        {
+            Assert.Equal(row.Width < minimum ? 2 : 0, row.Excluded);
+            Assert.Equal(row.Width == 1 && minimum == 1 ? 2 : 0, row.Ambiguous);
+            Assert.Equal(row.Width > 1 && row.Width >= minimum ? 2 : 0, row.Resolved);
+        }
+        if (minimum == 1)
+        {
+            var collision = Assert.Single(quality.Collisions);
+            Assert.Equal(2, collision.Ambiguous);
+            Assert.Equal(2, collision.CandidateIds.Length);
+            Assert.Equal(collision.CandidateIds.ToArray(), collision.CatalogueIds);
+            var before = await evidence.ReadQualityAsync(
+                new(start, start + Duration.FromSeconds(1), [], [], []),
+                token
+            );
+            Assert.Equal(0, Assert.Single(before.Collisions).Ambiguous);
+            var disabled = await new PathEvidenceManager(database, new(2)).ReadQualityAsync(
+                new(start, start + Duration.FromHours(1), [], [], []),
+                token
+            );
+            Assert.Empty(disabled.Collisions);
+            Assert.Equal(2, disabled.Widths.Single(w => w.Width == 1).Excluded);
+        }
+        else
+        {
+            Assert.Empty(quality.Collisions);
+        }
         foreach (
             var id in await db.ResolvedHops.Select(h => h.NodeId).Distinct().ToArrayAsync(token)
         )
@@ -3017,6 +3057,25 @@ public partial class PathAssessmentIntegrationTests
         Assert.Equal(credits.Count, traffic.Network.LastHopCount);
         Assert.Equal(0, traffic.Network.FirstHopCount);
         Assert.Equal(credits.Count, traffic.Network.AdvertWirePacketCount);
+        var evidence = new PathEvidenceManager(database, database.Policy);
+        var neighbours = await evidence.ReadNeighboursAsync(
+            new(nodeId, start, start + Duration.FromHours(1)),
+            token
+        );
+        Assert.DoesNotContain(neighbours, n =>
+            n.Evidence == IPathEvidenceManager.Evidence.ConsecutiveHops
+        );
+        var quality = await evidence.ReadQualityAsync(
+            new(start, start + Duration.FromHours(1), [], [], []),
+            token
+        );
+        Assert.Equal(credits.Count, quality.Widths.Sum(w => w.Resolved));
+        Assert.Equal(
+            probePathCounts.Values.Sum(),
+            quality.Widths.Sum(w =>
+                w.Resolved + w.Unknown + w.Ambiguous + w.Unresolved + w.Excluded
+            )
+        );
         Assert.Equal(
             credits.Select(h => h.ContentId).Distinct().Count(),
             traffic.Network.AdvertPayloadCount

@@ -35,13 +35,13 @@ import {
     validateInvestigationSearch,
 } from "./receptions/investigation-search";
 import { subscribeToLivePacketReceptions } from "./receptions/live-packet-receptions";
-import { SectionPage } from "./routes/section-page";
 
 const MapPage = lazy(() => import("./routes/map/page"));
 const PacketsPage = lazy(() => import("./routes/packets/page"));
 const ChannelsPage = lazy(() => import("./routes/channels/page"));
 const NodesPage = lazy(() => import("./routes/nodes/page"));
 const FullNodePage = lazy(() => import("./routes/nodes/full-page"));
+const AnalyticsPage = lazy(() => import("./routes/analytics/page"));
 const SimulatedObservers =
     import.meta.env.DEV && import.meta.env.VITE_SIMULATED_STATUS === "true"
         ? lazy(() => import("./routes/observers/simulated-observers"))
@@ -295,7 +295,12 @@ const simulator = createRoute({
 const analytics = createRoute({
     getParentRoute: () => appRoute,
     path: "/analytics",
-    component: () => <SectionPage section="Analytics" />,
+    component: () => (
+        <Suspense fallback={<LoadingState label="Loading analytics" />}>
+            <AnalyticsPage />
+        </Suspense>
+    ),
+    errorComponent: RouteFailure,
 });
 const router = createRouter({
     parseSearch: parseInvestigationUrl,

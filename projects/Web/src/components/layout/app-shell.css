@@ -333,20 +333,6 @@ body:has(.app-shell) {
     font-weight: 680;
     letter-spacing: -0.025em;
 }
-.app-section-message {
-    padding-block-start: 2rem;
-}
-.app-section-message p {
-    max-inline-size: 55ch;
-    color: var(--ks-muted);
-}
-.app-section-message p + p {
-    margin-block-start: 0.5rem;
-}
-.app-section-message p:first-child {
-    color: var(--ks-ink);
-    font-weight: 600;
-}
 
 @media (min-width: 64rem) and (max-width: 74.99rem) {
     .app-navigation .app-nav-link svg {

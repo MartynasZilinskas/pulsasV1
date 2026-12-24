@@ -175,11 +175,13 @@ function Neighbors({
 
 export function NodeActivity({
     details,
+    showNeighbors,
     onSelect,
     now,
     layout,
 }: {
     details: Details;
+    showNeighbors: boolean;
     onSelect?: (id: string) => void;
     now: string;
     layout?: EvidenceLayout["activity"];
@@ -301,11 +303,13 @@ export function NodeActivity({
                             <p>No regions recorded.</p>
                         )}
                     </section>
-                    <Neighbors
-                        neighbors={activity?.neighbors}
-                        onSelect={onSelect}
-                        layout={layout?.neighbors}
-                    />
+                    {showNeighbors && (
+                        <Neighbors
+                            neighbors={activity?.neighbors}
+                            onSelect={onSelect}
+                            layout={layout?.neighbors}
+                        />
+                    )}
                 </>
             )}
         </>

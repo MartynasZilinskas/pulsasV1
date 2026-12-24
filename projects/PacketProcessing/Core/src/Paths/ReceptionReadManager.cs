@@ -23,7 +23,7 @@ public class ReceptionReadManager(
     HopPrefixPolicy policy
 ) : IReceptionReadManager, IReceptionBrowserManager, IReceptionLiveReadManager
 {
-    private const int MaximumAssessmentBytes = 4 * 1024 * 1024;
+    internal const int MaximumAssessmentBytes = 4 * 1024 * 1024;
 
     internal static readonly Expression<Func<MeshPacketReception, ReadReceptionResult>> Reception =
         row =>
