@@ -41,6 +41,7 @@ public partial class PathAssessmentIntegrationTests
             start.ArgumentList.Add(argument);
         }
         start.Environment["ConnectionStrings__pulsas"] = database.ConnectionString;
+        start.Environment["Deletion__BackupHandling"] = "NoCopies";
         start.Environment["Paths__MinimumHopPrefixBytes"] = database.Policy.MinimumBytes.ToString();
         using var process = Process.Start(start)!;
         var output = process.StandardOutput.ReadToEndAsync(cancellationToken);

@@ -75,6 +75,8 @@ public class ReportQueueProcessor(
         var connection = (NpgsqlConnection)database.Database.GetDbConnection();
         var queue = new NpgmqClient(connection);
         var history = new ReportQueueHistory(connection, queue, options.Value);
+        // Deletion also visits queue rows. Always take the identity gate before a claim.
+        await IdentityGate.AcquireAsync(database, false, cancellationToken);
         var message =
             queueName == options.Value.ContentQueue
                 ? (
@@ -86,7 +88,6 @@ public class ReportQueueProcessor(
             return false;
         }
 
-        await IdentityGate.AcquireAsync(database, false, cancellationToken);
         // Claim/read count survives work rollback, so poison messages cannot retry forever.
         await transaction.CreateSavepointAsync("delivery_work", cancellationToken);
         var issue = await ProcessWorkAsync();

@@ -127,9 +127,25 @@ public class PacketRetentionManager(
             )
             .Select(p => p.Id)
             .ToArrayAsync(cancellationToken);
-        if (!await RetireObservationsAsync(db, ids, retiring, cancellationToken))
+        var deleted = await RetireAsync(db, ids, retiring, cancellationToken);
+        if (deleted == null)
         {
             return (0, next);
+        }
+        await transaction.CommitAsync(cancellationToken);
+        return (deleted.Value, next);
+    }
+
+    internal static async Task<int?> RetireAsync(
+        TrackingDbContext db,
+        Guid[] ids,
+        Guid[] retiring,
+        CancellationToken cancellationToken
+    )
+    {
+        if (!await RetireObservationsAsync(db, ids, retiring, cancellationToken))
+        {
+            return null;
         }
         await db.SaveChangesAsync(cancellationToken);
         await db
@@ -148,8 +164,7 @@ public class PacketRetentionManager(
                 );
             await RetirePacketsAsync(db, retiring, cancellationToken);
         }
-        await transaction.CommitAsync(cancellationToken);
-        return (deleted, next);
+        return deleted;
     }
 
     private static async Task<bool> RetireObservationsAsync(

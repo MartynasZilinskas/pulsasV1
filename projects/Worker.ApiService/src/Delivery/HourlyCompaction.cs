@@ -1,5 +1,6 @@
 using NodaTime;
 using Pulsas.PacketProcessing.Contracts.Analytics;
+using Pulsas.PacketProcessing.Contracts.Nodes;
 using static Pulsas.PacketProcessing.Contracts.Analytics.ITrafficCompactionManager;
 
 namespace Pulsas.Worker.ApiService.Delivery;
@@ -8,6 +9,7 @@ public class HourlyCompaction(
     IClock clock,
     ITrafficCompactionManager traffic,
     IPacketRetentionManager packets,
+    IIdentityDeletionManager identities,
     ILogger<HourlyCompaction> logger
 ) : BackgroundService
 {
@@ -33,6 +35,18 @@ public class HourlyCompaction(
                         logger.LogWarning(
                             "{Backlog} expired packet receptions await aggregation or retained dependencies. Retrying daily.",
                             result.Backlog
+                        );
+                    }
+                    var expiry = await identities.ExpireAsync(now, stoppingToken);
+                    logger.LogInformation(
+                        "Expired {Count} non-observer identities.",
+                        expiry.Removed
+                    );
+                    if (expiry.Deferred > 0)
+                    {
+                        logger.LogWarning(
+                            "Deferred {Count} expirations. Check recovery, delivery, shared dependencies and Deletion:BackupHandling with an identity preview.",
+                            expiry.Deferred
                         );
                     }
                     lastCleanup = today;

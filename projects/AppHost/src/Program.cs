@@ -41,6 +41,10 @@ if (builder.Configuration["Paths:MinimumHopPrefixBytes"] is { } minimum)
     worker.WithEnvironment("Paths__MinimumHopPrefixBytes", minimum);
     gateway.WithEnvironment("Paths__MinimumHopPrefixBytes", minimum);
 }
+if (builder.Configuration["Deletion:BackupHandling"] is { } handling)
+{
+    worker.WithEnvironment("Deletion__BackupHandling", handling);
+}
 foreach (var role in new[] { "Repeater", "RoomServer", "Sensor", "Companion" })
 {
     foreach (var field in new[] { "StaleAfter", "PendingAfter", "GracePeriod" })
@@ -48,6 +52,7 @@ foreach (var role in new[] { "Repeater", "RoomServer", "Sensor", "Companion" })
         if (builder.Configuration[$"NodeLifecycle:{role}:{field}"] is { } duration)
         {
             gateway.WithEnvironment($"NodeLifecycle__{role}__{field}", duration);
+            worker.WithEnvironment($"NodeLifecycle__{role}__{field}", duration);
         }
     }
 }

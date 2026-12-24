@@ -8,8 +8,8 @@ reset the volume to update the schema. `TrackingDbContextFactory` is for design
 time, not for connecting to that database. Inspect generated migrations first:
 
 ```sh
-dotnet ef migrations add <Name> --project projects/Persistence --output-dir src/Migrations --namespace Pulsas.Persistence.Migrations
-dotnet ef migrations has-pending-model-changes --project projects/Persistence
+dotnet ef migrations add <Name> --project projects/Persistence --context TrackingDbContext --output-dir src/Migrations --namespace Pulsas.Persistence.Migrations
+dotnet ef migrations has-pending-model-changes --project projects/Persistence --context TrackingDbContext
 ```
 
 - `DurableReportQueues` deliberately refuses to drop accepted work on downgrade.
@@ -152,14 +152,62 @@ telemetry and forwarding do not refresh it. Stale describes advert age, not
 confirmed downtime. An observer identity (even with another role), unknown role
 or missing timestamp has no automatic schedule.
 
-Configure the Gateway or AppHost with `NodeLifecycle:<role>:<field>` using
+Configure the Gateway and Worker identically, or use AppHost, with `NodeLifecycle:<role>:<field>` using
 invariant `[days.]hh:mm:ss` durations, e.g. `NodeLifecycle__Sensor__StaleAfter=3.00:00:00`.
 `Repeater`, `RoomServer` and `Sensor` independently default to `StaleAfter`
 50 hours and `PendingAfter` 30 days. `Companion` (client) defaults to 30 and
 90 days. Both are measured from the advert. `GracePeriod` defaults to 14 days
 from pending. Each threshold is inclusive. Durations must be positive, stale
 must precede pending and the deletion date must be representable. A due date
-alone neither removes a node nor excludes it from path evidence.
+alone neither removes a node nor excludes it from path evidence. When backup
+handling is confirmed, the Worker checks on startup and daily after packet
+cleanup. It rechecks the ID, role, signed timestamp, current deadline and
+observer exemption under the same exclusive transaction as removal. Pending
+reports defer expiry. Expiration never creates a block.
+
+## Verified removal requests
+
+Verify the requester's authority and the **full** public key outside the CLI.
+Use the identity command prerequisites above with matching service versions and
+the standard migrated queues only. Preview is read-only. Check the database,
+operation, affected counts and existing restrictions. Pass the resulting
+`Preview` digest, **not the key**, to confirm that plan. A change of operation
+or evidence can require a new preview. Stop on any blocker. Omit confirmation
+to cancel. Use the same preview/confirmation sequence for `delete-and-block`.
+
+```sh
+dotnet run --project projects/DatabaseSetup -- identity delete "$key"
+dotnet run --project projects/DatabaseSetup -- identity delete "$key" --confirm "$preview"
+dotnet run --project projects/DatabaseSetup -- identity delete-and-block "$key"
+```
+
+Removal is **disabled by default** for both commands and expiry. Set
+`Deletion__BackupHandling` only after the responsible operator verifies
+`NoCopies` (no external copies) or `ManagedExpiryAndRestore` (documented
+expiry deadlines for backups, replicas, exports, logs and retained broker
+data, with a controlled deletion record and restore procedure). Before
+connecting a restored database to readers or writers, reapply removals and
+blocks in isolation and verify the outcome; do not restore old queues into a
+running service. This setting attests to external controls; it does not purge
+backups. If controls are unknown, leave it unset and report the constraint.
+Never certify erasure while identifiable copies remain.
+
+Manual requests bypass age and observer exemptions. Plain deletion permits
+rediscovery unless a prior block remains. Delete-and-block retains the key
+and suppression flag, not the profile. The transaction removes identifying
+adverts (including protected variants), discovery responses with full keys,
+anonymous requests carrying the key, observer receptions, linked delivery
+work, archives, quarantine, target readings and identity-specific summaries.
+Independent readings lose the reporter reference; shared packets, unrelated
+hearings and anonymous prefixes survive. A name or prefix alone cannot
+establish identity. Review ambiguous mentions, opaque data, external stores
+and any nonstandard queues separately. Do not bypass a shared-data refusal.
+Use a maintenance window: snapshot and queue inspection can delay delivery.
+
+After commit, closed unpruned hours are rebuilt from remaining evidence;
+unfinished hours are retried by the Worker. Pruned anonymous totals cannot be
+corrected from partial detail. If interrupted, preview again to determine
+whether the transaction committed and check Worker compaction diagnostics.
 
 ## Passive device measurements
 

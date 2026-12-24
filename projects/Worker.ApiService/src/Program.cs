@@ -51,6 +51,13 @@ if (deliveryEnabled)
     );
     builder.Services.AddSingleton<ITrafficCompactionManager, TrafficCompactionManager>();
     builder.Services.AddSingleton<IPacketRetentionManager, PacketRetentionManager>();
+    builder.Services.AddSingleton(
+        NodeLifecycleConfiguration.Read(key => builder.Configuration[key])
+    );
+    builder.Services.AddSingleton(
+        new BackupHandling(builder.Configuration["Deletion:BackupHandling"])
+    );
+    builder.Services.AddSingleton<IIdentityDeletionManager, IdentityDeletionManager>();
     builder.Services.AddScoped<IAdvertNodeManager, AdvertNodeManager>();
     builder.Services.AddSingleton(
         HopPrefixPolicy.Read(builder.Configuration[HopPrefixPolicy.ConfigurationKey])

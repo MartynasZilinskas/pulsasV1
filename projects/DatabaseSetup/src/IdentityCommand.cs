@@ -25,15 +25,19 @@ internal static class IdentityCommand
             confirmation = Option.Some(key);
             args = args[..^2];
         }
+        var deletion = args is ["delete" or "delete-and-block", _];
         if (
-            args.Length < 2
-            || !Enum.GetNames<Operation>().Contains(args[0], StringComparer.OrdinalIgnoreCase)
+            !deletion
+            && (
+                args.Length < 2
+                || !Enum.GetNames<Operation>().Contains(args[0], StringComparer.OrdinalIgnoreCase)
+            )
         )
         {
             return Usage();
         }
 
-        var action = Enum.Parse<Operation>(args[0], true);
+        var action = deletion ? default : Enum.Parse<Operation>(args[0], true);
         Request? request = args switch
         {
             [_, var target] => new(action, target),
@@ -68,6 +72,36 @@ internal static class IdentityCommand
             configuration[HistoryRetention.TotalKey]
         );
         var policy = HopPrefixPolicy.Read(configuration[HopPrefixPolicy.ConfigurationKey]);
+        if (deletion)
+        {
+            var removal = new IdentityDeletionManager(
+                factory,
+                new TrafficCompactionManager(factory, retention, policy),
+                NodeLifecycleConfiguration.Read(k => configuration[k]),
+                new(configuration["Deletion:BackupHandling"]),
+                SystemClock.Instance
+            );
+            Console.WriteLine(
+                "Application stores only. A retained block keeps the full key. Expired statistics cannot be reconstructed. Backups must expire and restores must reapply removals before use."
+            );
+            var outcome = await removal.DeleteAsync(
+                new(args[1], args[0] == "delete-and-block", confirmation),
+                cancellationToken
+            );
+            return outcome.Match(
+                left: failure =>
+                {
+                    Console.Error.WriteLine(failure.Reason);
+                    return 2;
+                },
+                right: report =>
+                {
+                    Console.WriteLine(report.Applied ? "Applied" : "Preview only");
+                    Console.WriteLine(report);
+                    return report.Blocker == null ? 0 : 2;
+                }
+            );
+        }
         var manager = new IdentityPolicyManager(
             factory,
             new TrafficCompactionManager(factory, retention, policy),
@@ -94,6 +128,7 @@ internal static class IdentityCommand
 
     private static int Usage()
     {
+        Console.Error.WriteLine("identity {delete|delete-and-block} KEY [--confirm PREVIEW]");
         Console.Error.WriteLine(
             "identity {exclude|include|block|unblock|recalculate|removeSample|invalidateHop} KEY [SAMPLE_ID | RECEPTION_ID POSITION] [--confirm KEY]"
         );

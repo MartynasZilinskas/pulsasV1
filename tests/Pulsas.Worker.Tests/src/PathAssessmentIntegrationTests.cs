@@ -3510,7 +3510,7 @@ public partial class PathAssessmentIntegrationTests
         public string ConnectionString { get; } = connectionString;
         public KnowledgeReadInterceptor KnowledgeReads { get; } = new();
         public HopPrefixPolicy Policy { get; set; } = new();
-        public ReportDeliveryOptions Options { get; } =
+        public ReportDeliveryOptions Options { get; set; } =
             new()
             {
                 IngestionQueue = "path_in_" + Guid.NewGuid().ToString("N"),

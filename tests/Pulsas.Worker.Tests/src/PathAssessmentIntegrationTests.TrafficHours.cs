@@ -146,6 +146,7 @@ public partial class PathAssessmentIntegrationTests
                     database.Policy
                 ),
                 new PacketRetentionManager(database, new()),
+                Deletions(database, now),
                 NullLogger<HourlyCompaction>.Instance
             )
         )
