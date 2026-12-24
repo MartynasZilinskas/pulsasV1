@@ -39,13 +39,18 @@ public class NodeTelemetryManager(IDbContextFactory<TrackingDbContext> factory)
     {
         var from = ReceptionPredicates.StoredBoundary(selection.Buckets[0].From);
         var to = ReceptionPredicates.StoredBoundary(selection.Buckets[^1].To);
+        var floor = await db
+            .TelemetryBoundaries.Where(b => b.NodeId == selection.NodeId)
+            .Select(b => (Instant?)b.PrunedBefore)
+            .SingleOrDefaultAsync(cancellationToken)
+            ?? Instant.MinValue;
         var rows = db
             .DeviceMeasurements.AsNoTracking()
             .Where(m =>
                 !m.Removed
                 && !db.RestrictedNodes.Any(n => n.Id == m.NodeId || n.Id == m.ReporterNodeId)
             )
-            .Where(r => r.NodeId == selection.NodeId && r.SampledAt < to);
+            .Where(r => r.NodeId == selection.NodeId && r.SampledAt >= floor && r.SampledAt < to);
         var baselines = await rows.Where(r => r.SampledAt < from)
             .GroupBy(r => new { r.Metric, r.Source })
             .Select(g =>
@@ -58,22 +63,64 @@ public class NodeTelemetryManager(IDbContextFactory<TrackingDbContext> factory)
         var series = new Dictionary<(DeviceMetric, MeasurementSource), TelemetrySeries>();
         var uptimes = new Dictionary<MeasurementSource, decimal>();
         var reboots = new Dictionary<MeasurementSource, Instant>();
+        Instant? compactCounter = null;
+        if (floor > Instant.MinValue)
+        {
+            var prefix = db
+                .EligibleTelemetryHours.AsNoTracking()
+                .Where(h => h.NodeId == selection.NodeId && h.Start < floor && h.LastAt < to);
+            var older = await prefix
+                .Where(h => h.LastAt < from)
+                .GroupBy(h => new { h.Metric, h.Source })
+                .Select(g =>
+                    g.OrderByDescending(h => h.LastAt)
+                        .ThenByDescending(h => h.LastArrival)
+                        .ThenByDescending(h => h.LastSampleId)
+                        .First()
+                )
+                .ToArrayAsync(cancellationToken);
+            foreach (var hour in older)
+            {
+                Merge(hour);
+            }
+            var reset = await prefix
+                .Where(h => h.LastAt < from && h.Metric == DeviceMetric.Uptime)
+                .MaxAsync(h => h.LastResetAt, cancellationToken);
+            if (reset is { } lastReset)
+            {
+                reboots[MeasurementSource.ObserverStatus] = lastReset;
+            }
+            await foreach (
+                var hour in prefix
+                    .Where(h => h.LastAt >= from)
+                    .OrderBy(h => h.LastAt)
+                    .ThenBy(h => h.LastArrival)
+                    .ThenBy(h => h.LastSampleId)
+                    .AsAsyncEnumerable()
+                    .WithCancellation(cancellationToken)
+            )
+            {
+                Merge(hour);
+            }
+        }
         foreach (var row in baselines)
         {
-            Add(row);
+            // These are independent last values, not a chronological uptime history.
+            Add(row, baseline: true);
         }
 
         // A sparse counter can span an uptime-only reboot even before the left edge.
         var earliest = baselines
             .Where(r => r.Metric.Definition().Kind == MeasurementKind.Counter)
-            .Min(r => r.SampledAt);
+            .Select(r => r.SampledAt)
+            .Append(compactCounter)
+            .Min();
         if (
             earliest is { } start
             && baselines.Any(r => r.Metric == DeviceMetric.Uptime && r.SampledAt > start)
         )
         {
             var history = rows.Where(r => r.Metric == DeviceMetric.Uptime && r.SampledAt < from);
-            uptimes.Clear();
             foreach (
                 var row in await history
                     .Where(r => r.SampledAt <= start)
@@ -95,6 +142,10 @@ public class NodeTelemetryManager(IDbContextFactory<TrackingDbContext> factory)
             {
                 TrackBoot(row);
             }
+        }
+        foreach (var row in baselines.Where(r => r.Metric == DeviceMetric.Uptime))
+        {
+            uptimes[row.Source] = row.Value;
         }
         await foreach (
             var row in rows.Where(r => r.SampledAt >= from)
@@ -132,43 +183,68 @@ public class NodeTelemetryManager(IDbContextFactory<TrackingDbContext> factory)
             uptimes[row.Source] = row.Value;
         }
 
-        void Add(DeviceMeasurement row)
+        void Merge(TelemetryHour hour)
         {
-            if (row.Metric == DeviceMetric.Uptime)
+            if (hour.Metric == DeviceMetric.Uptime)
             {
-                TrackBoot(row);
+                uptimes[hour.Source] = hour.Last;
+                if (hour.LastResetAt is { } reset)
+                {
+                    reboots[hour.Source] = reset;
+                }
             }
+            if (
+                hour.Metric.Definition().Kind == MeasurementKind.Counter
+                && (compactCounter == null || hour.LastAt < compactCounter)
+            )
+            {
+                compactCounter = hour.LastAt;
+            }
+            GetSeries(hour.Metric, hour.Source).AddHour(hour);
+        }
 
-            var key = (row.Metric, row.Source);
+        TelemetrySeries GetSeries(DeviceMetric metric, MeasurementSource input)
+        {
+            var key = (metric, input);
             if (!series.TryGetValue(key, out var target))
             {
-                var (kind, unit) = row.Metric.Definition();
-                var source = row.Source switch
+                var (kind, unit) = metric.Definition();
+                var source = input switch
                 {
                     MeasurementSource.ObserverStatus => TelemetrySource.ObserverStatus,
                     MeasurementSource.SignedSensorAdvert => TelemetrySource.SignedSensorAdvert,
                     _ => throw new InvalidOperationException("Unknown measurement source."),
                 };
                 target = new(
-                    JsonNamingPolicy.SnakeCaseUpper.ConvertName(row.Metric.ToString()),
+                    JsonNamingPolicy.SnakeCaseUpper.ConvertName(metric.ToString()),
                     source,
                     kind,
                     unit,
                     default,
                     selection.Buckets,
-                    row.Metric is DeviceMetric.TransmitAirtime or DeviceMetric.ReceiveAirtime
+                    metric is DeviceMetric.TransmitAirtime or DeviceMetric.ReceiveAirtime
                 );
                 series.Add(key, target);
             }
-            target.Add(
-                new(
-                    (double)row.Value,
-                    Option.FromNullable(row.SampledAt),
-                    row.ArrivedAt,
-                    Option.FromNullable(row.ReporterNodeId)
-                ),
-                reboots.TryGetValue(row.Source, out var reboot) ? reboot : null
-            );
+            return target;
+        }
+
+        void Add(DeviceMeasurement row, bool baseline = false)
+        {
+            if (!baseline && row.Metric == DeviceMetric.Uptime)
+            {
+                TrackBoot(row);
+            }
+            GetSeries(row.Metric, row.Source)
+                .Add(
+                    new(
+                        (double)row.Value,
+                        Option.FromNullable(row.SampledAt),
+                        row.ArrivedAt,
+                        Option.FromNullable(row.ReporterNodeId)
+                    ),
+                    reboots.TryGetValue(row.Source, out var reboot) ? reboot : null
+                );
         }
     }
 

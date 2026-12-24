@@ -7,12 +7,14 @@ using Pulsas.PacketProcessing.Contracts.Chat;
 using Pulsas.PacketProcessing.Contracts.Ingestion;
 using Pulsas.PacketProcessing.Contracts.Nodes;
 using Pulsas.PacketProcessing.Contracts.Paths;
+using Pulsas.PacketProcessing.Contracts.Telemetry;
 using Pulsas.PacketProcessing.Core.Analytics;
 using Pulsas.PacketProcessing.Core.Chat;
 using Pulsas.PacketProcessing.Core.Ingestion;
 using Pulsas.PacketProcessing.Core.Interpretation;
 using Pulsas.PacketProcessing.Core.Nodes;
 using Pulsas.PacketProcessing.Core.Paths;
+using Pulsas.PacketProcessing.Core.Telemetry;
 using Pulsas.Persistence;
 using Pulsas.ServiceDefaults;
 using Pulsas.Worker.ApiService;
@@ -50,6 +52,7 @@ if (deliveryEnabled)
         )
     );
     builder.Services.AddSingleton<ITrafficCompactionManager, TrafficCompactionManager>();
+    builder.Services.AddSingleton<ITelemetryCompactionManager, TelemetryCompactionManager>();
     builder.Services.AddSingleton<IPacketRetentionManager, PacketRetentionManager>();
     builder.Services.AddSingleton(
         NodeLifecycleConfiguration.Read(key => builder.Configuration[key])

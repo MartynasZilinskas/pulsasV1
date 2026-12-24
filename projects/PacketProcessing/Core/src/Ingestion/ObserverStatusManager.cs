@@ -77,6 +77,12 @@ public class ObserverStatusManager(TrackingDbContext database, IClock clock)
                 clock,
                 cancellationToken
             );
+            await IdentityGate.CoordinateTelemetryAsync(
+                database,
+                node.Value,
+                false,
+                cancellationToken
+            );
             var stored = await database
                 .DeviceMeasurements.Where(row =>
                     row.NodeId == node.Value

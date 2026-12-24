@@ -118,7 +118,9 @@ public class IdentityPolicyManager(
             if (sample == null)
             {
                 return Either<Rejected, Report>.Left(
-                    new("No retained sample for this target and ID.")
+                    new(
+                        "No retained sample for this target and ID. Individual corrections are unavailable after detail cleanup."
+                    )
                 );
             }
 
@@ -126,12 +128,60 @@ public class IdentityPolicyManager(
                 $"Erase {sample.Metric} from {sample.Source} at {sample.SampledAt}; retain replay marker. Telemetry recalculates on read.";
             if (apply)
             {
-                await samples
-                    .Where(m => m.Id == evidence)
-                    .ExecuteUpdateAsync(
-                        set => set.SetProperty(m => m.Removed, true).SetProperty(m => m.Value, 0m),
-                        cancellationToken
-                    );
+                var floor = await db
+                    .TelemetryBoundaries.Where(b => b.NodeId == sample.NodeId)
+                    .Select(b => (Instant?)b.PrunedBefore)
+                    .SingleOrDefaultAsync(cancellationToken)
+                    ?? Instant.MinValue;
+                var outside = sample.SampledAt == null || sample.SampledAt < floor;
+                if (outside && sample.ContentId is { } content)
+                {
+                    // This fragment is behind the pruning boundary and will never enter a
+                    // normal cleanup page. Detach it without retaining the signed payload.
+                    var hash = await db
+                        .PacketContents.Where(c => c.Id == content)
+                        .Select(c => c.PayloadHash)
+                        .SingleAsync(cancellationToken);
+                    if (
+                        !await db.RemovedSensorAdverts.AnyAsync(
+                            m => m.NodeId == sample.NodeId && m.PayloadHash == hash,
+                            cancellationToken
+                        )
+                    )
+                    {
+                        db.RemovedSensorAdverts.Add(
+                            new() { NodeId = sample.NodeId, PayloadHash = hash }
+                        );
+                    }
+                    db.DeviceMeasurements.Remove(sample);
+                }
+                else
+                {
+                    await samples
+                        .Where(m => m.Id == evidence)
+                        .ExecuteUpdateAsync(
+                            set =>
+                                set.SetProperty(m => m.Removed, true)
+                                    .SetProperty(m => m.Value, 0m)
+                                    .SetProperty(m => m.Compacted, outside),
+                            cancellationToken
+                        );
+                }
+                if (sample.SampledAt is { } at && at >= floor)
+                {
+                    var start = HistoryRetention.Hour(at);
+                    await db
+                        .DeviceMeasurements.Where(m =>
+                            m.NodeId == sample.NodeId && m.SampledAt >= start && m.Compacted
+                        )
+                        .ExecuteUpdateAsync(
+                            set => set.SetProperty(m => m.Compacted, false),
+                            cancellationToken
+                        );
+                    await db
+                        .TelemetryHours.Where(h => h.NodeId == sample.NodeId && h.Start >= start)
+                        .ExecuteDeleteAsync(cancellationToken);
+                }
                 if (
                     sample.Metric == DeviceMetric.Uptime
                     && sample.Source == MeasurementSource.ObserverStatus
@@ -142,10 +192,20 @@ public class IdentityPolicyManager(
                             m.NodeId == node
                             && m.Source == sample.Source
                             && m.Metric == sample.Metric
-                            && m.SampledAt != null
+                            && m.SampledAt >= floor
                         )
                         .OrderByDescending(m => m.SampledAt)
                         .Select(m => (long?)m.Value)
+                        .FirstOrDefaultAsync(cancellationToken);
+                    value ??= await db
+                        .TelemetryHours.Where(h =>
+                            h.NodeId == node
+                            && h.Source == sample.Source
+                            && h.Metric == sample.Metric
+                            && h.Start < floor
+                        )
+                        .OrderByDescending(h => h.LastAt)
+                        .Select(h => (long?)h.Last)
                         .FirstOrDefaultAsync(cancellationToken);
                     await db
                         .Observers.Where(o => o.Id == observer)

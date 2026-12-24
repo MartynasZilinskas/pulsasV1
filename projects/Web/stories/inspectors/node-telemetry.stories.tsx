@@ -211,6 +211,15 @@ export const ReadingsAndHistory: StoryObj = {
         await expect(canvas.queryByText("3.8 V")).not.toBeInTheDocument();
         await choose("History metric", "Temperature");
         await expect(canvas.getByText("No samples in this period.")).toBeVisible();
+        const coverage = canvas.getByText(/Period totals include older hourly summaries/);
+        await expect(coverage).toBeVisible();
+        await expect(coverage).toHaveTextContent(
+            "with all samples in the period, even if they span chart intervals",
+        );
+        await expect(coverage).toHaveTextContent(
+            "Each interval includes only summaries that fit entirely within it",
+        );
+        await expect(coverage).toHaveTextContent("Partial hours may be unavailable");
         await expect(latest.getByText("8 °C")).toBeVisible();
         canvas.getByRole("radio", { name: "24h" }).focus();
         await userEvent.keyboard("{ArrowRight}");
@@ -228,6 +237,8 @@ export const ReadingsAndHistory: StoryObj = {
         await choose("History metric", "Charging");
         await expect(canvas.getByText("State changes")).toBeVisible();
         await choose("Telemetry source", "Direct advert");
+        await expect(canvas.getByText(/only retained receptions/)).toBeVisible();
+        await expect(canvas.getByText(/Gaps don’t mean zero/)).toBeVisible();
         await expect(canvas.getByRole("heading", { name: /Received by Riverside/ })).toBeVisible();
         const name = "SNR · Direct advert · Received by Hilltop";
         const result = await agent.act({

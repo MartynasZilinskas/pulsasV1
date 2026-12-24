@@ -9,7 +9,9 @@ using Pulsas.MeshCore.Packets;
 using Pulsas.PacketProcessing.Contracts.Analytics;
 using Pulsas.PacketProcessing.Core.Analytics;
 using Pulsas.PacketProcessing.Core.Paths;
+using Pulsas.PacketProcessing.Core.Telemetry;
 using Pulsas.Persistence.Analytics;
+using Pulsas.Persistence.Telemetry;
 using Pulsas.Worker.ApiService.Delivery;
 using Xunit;
 using static Pulsas.PacketProcessing.Contracts.Analytics.ITrafficCompactionManager;
@@ -147,6 +149,7 @@ public partial class PathAssessmentIntegrationTests
                 ),
                 new PacketRetentionManager(database, new()),
                 Deletions(database, now),
+                new TelemetryCompactionManager(database, new()),
                 NullLogger<HourlyCompaction>.Instance
             )
         )
@@ -279,7 +282,7 @@ public partial class PathAssessmentIntegrationTests
         Assert.Throws<InvalidOperationException>(() => new HistoryRetention(total: "bad"));
     }
 
-    private class HourCommit : DbTransactionInterceptor
+    private class HourCommit(bool requireTelemetry = false) : DbTransactionInterceptor
     {
         public TaskCompletionSource Completed { get; } =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -290,7 +293,13 @@ public partial class PathAssessmentIntegrationTests
             CancellationToken cancellationToken = default
         )
         {
-            Completed.TrySetResult();
+            if (
+                !requireTelemetry
+                || eventData.Context?.ChangeTracker.Entries<TelemetryHour>().Any() == true
+            )
+            {
+                Completed.TrySetResult();
+            }
             return Task.CompletedTask;
         }
     }

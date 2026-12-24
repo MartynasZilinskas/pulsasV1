@@ -171,6 +171,18 @@ export function NodeTelemetry({ nodeId, now }: { nodeId: string; now: string }) 
                         {intervalLabel(query.data.intervalSeconds)} intervals, clipped at the edges
                         <br />
                         <ArrivalRange {...query.data} />
+                        <br />
+                        Retention limits can shorten history. Gaps don’t mean zero.{" "}
+                        {history[0].observerId ? (
+                            "Signal history uses only retained receptions."
+                        ) : (
+                            <>
+                                Period totals include older hourly summaries with all samples in the
+                                period, even if they span chart intervals. Each interval includes
+                                only summaries that fit entirely within it. Partial hours may be
+                                unavailable.
+                            </>
+                        )}
                     </p>
                     {history[0].kind === "COUNTER" && (
                         <p>

@@ -1,9 +1,11 @@
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
+using NodaTime;
 using Pulsas.MeshCore.Cryptography;
 using Pulsas.MeshCore.Packets;
 using Pulsas.MeshCore.Payloads.Adverts;
+using Pulsas.PacketProcessing.Core.Telemetry;
 using Pulsas.Worker.ApiService.Delivery;
 using Xunit;
 
@@ -295,6 +297,37 @@ public partial class PathAssessmentIntegrationTests
                 "telemetry-live-smoke.mjs",
                 node.Id,
                 token
+            );
+        }
+        var compaction = new TelemetryCompactionManager(database, new("02:00:00"));
+        var result = await compaction.MaintainAsync(
+            new(node.Id, new(Instant.FromDateTimeOffset(to), true)),
+            token
+        );
+        Assert.True(result.Pruned > 0);
+        Assert.False(await check.DeviceMeasurements.AnyAsync(token));
+        foreach (var days in new[] { 1, 7, 30 })
+        {
+            rows = await Read(node.Id, to.AddDays(-days), to);
+            Assert.Equal(
+                11.5 / 3,
+                Find("BATTERY_VOLTAGE").GetProperty("summary").GetProperty("average").GetDouble(),
+                8
+            );
+            Assert.Equal(
+                6,
+                Find("TRANSMIT_AIRTIME")
+                    .GetProperty("summary")
+                    .GetProperty("utilizationPercent")
+                    .GetDouble()
+            );
+            Assert.Equal(1, Find("UPTIME").GetProperty("summary").GetProperty("resets").GetInt32());
+            Assert.Equal(
+                listener.Id,
+                Find("BATTERY_VOLTAGE", "SIGNED_SENSOR_ADVERT")
+                    .GetProperty("latest")
+                    .GetProperty("reporterNodeId")
+                    .GetGuid()
             );
         }
     }

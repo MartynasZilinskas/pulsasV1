@@ -94,6 +94,7 @@ public class AdvertNodeManager(TrackingDbContext database, IClock clock) : IAdve
                     ? null
                     : row.Observer.PublicKey,
                 row.Packet!.ContentId,
+                row.Packet.Content.PayloadHash,
                 row.Packet!.Content.PayloadFacts,
                 row.Packet.Id,
             })
@@ -149,17 +150,22 @@ public class AdvertNodeManager(TrackingDbContext database, IClock clock) : IAdve
             return result;
         }
         // Watermark and visible change govern node metadata, not historical samples.
+        var nodeId = await database
+            .MeshNodes.Where(n => n.PublicKey == target)
+            .Select(n => n.Id)
+            .SingleAsync(cancellationToken);
+        await IdentityGate.CoordinateTelemetryAsync(database, nodeId, false, cancellationToken);
         if (
             !await database.DeviceMeasurements.AnyAsync(
                 row => row.ContentId == stored.ContentId,
                 cancellationToken
             )
+            && !await database.RemovedSensorAdverts.AnyAsync(
+                marker => marker.NodeId == nodeId && marker.PayloadHash == stored.PayloadHash,
+                cancellationToken
+            )
         )
         {
-            var nodeId = await database
-                .MeshNodes.Where(n => n.PublicKey == target)
-                .Select(n => n.Id)
-                .SingleAsync(cancellationToken);
             var reporter = await database
                 .MeshNodes.Where(n => n.PublicKey == stored.ReporterKey)
                 .Select(n => (Guid?)n.Id)

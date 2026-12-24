@@ -1073,6 +1073,8 @@ namespace Pulsas.Persistence.Migrations
 
                 b.Property<Instant>("ArrivedAt").HasColumnType("timestamp with time zone");
 
+                b.Property<bool>("Compacted").HasColumnType("boolean");
+
                 b.Property<Guid?>("ContentId").HasColumnType("uuid");
 
                 b.Property<string>("Metric").IsRequired().HasColumnType("text");
@@ -1095,6 +1097,8 @@ namespace Pulsas.Persistence.Migrations
 
                 b.HasIndex("ReporterNodeId");
 
+                b.HasIndex("Compacted", "SampledAt", "NodeId");
+
                 b.HasIndex("NodeId", "Metric", "Source", "SampledAt", "ContentId")
                     .IsUnique()
                     .HasDatabaseName("ux_device_measurements_sample");
@@ -1105,6 +1109,83 @@ namespace Pulsas.Persistence.Migrations
                 );
 
                 b.ToTable("device_measurements", (string)null);
+            });
+
+            modelBuilder.Entity("Pulsas.Persistence.Telemetry.RemovedSensorAdvert", b =>
+            {
+                b.Property<Guid>("NodeId").HasColumnType("uuid");
+
+                b.Property<byte[]>("PayloadHash").HasColumnType("bytea");
+
+                b.HasKey("NodeId", "PayloadHash");
+
+                b.ToTable("removed_sensor_adverts", (string)null);
+            });
+
+            modelBuilder.Entity("Pulsas.Persistence.Telemetry.TelemetryBoundary", b =>
+            {
+                b.Property<Guid>("NodeId").HasColumnType("uuid");
+
+                b.Property<Instant>("PrunedBefore").HasColumnType("timestamp with time zone");
+
+                b.HasKey("NodeId");
+
+                b.ToTable("telemetry_boundaries", (string)null);
+            });
+
+            modelBuilder.Entity("Pulsas.Persistence.Telemetry.TelemetryHour", b =>
+            {
+                b.Property<Guid>("Id").HasColumnType("uuid");
+
+                b.Property<int?>("Changes").HasColumnType("integer");
+
+                b.Property<int>("Count").HasColumnType("integer");
+
+                b.Property<double?>("CoveredSeconds").HasColumnType("double precision");
+
+                b.Property<decimal>("First").HasColumnType("numeric");
+
+                b.Property<Instant>("FirstAt").HasColumnType("timestamp with time zone");
+
+                b.Property<decimal?>("Increment").HasColumnType("numeric");
+
+                b.Property<decimal>("Last").HasColumnType("numeric");
+
+                b.Property<Instant>("LastArrival").HasColumnType("timestamp with time zone");
+
+                b.Property<Instant>("LastAt").HasColumnType("timestamp with time zone");
+
+                b.Property<Instant?>("LastResetAt").HasColumnType("timestamp with time zone");
+
+                b.Property<Guid>("LastSampleId").HasColumnType("uuid");
+
+                b.Property<decimal?>("Maximum").HasColumnType("numeric");
+
+                b.Property<string>("Metric").IsRequired().HasColumnType("text");
+
+                b.Property<decimal?>("Minimum").HasColumnType("numeric");
+
+                b.Property<Guid>("NodeId").HasColumnType("uuid");
+
+                b.Property<Guid?>("ReporterNodeId").HasColumnType("uuid");
+
+                b.Property<int?>("Resets").HasColumnType("integer");
+
+                b.Property<string>("Source").IsRequired().HasColumnType("text");
+
+                b.Property<Instant>("Start").HasColumnType("timestamp with time zone");
+
+                b.Property<decimal?>("Sum").HasColumnType("numeric");
+
+                b.HasKey("Id");
+
+                b.HasIndex("ReporterNodeId");
+
+                b.HasIndex("Start");
+
+                b.HasIndex("NodeId", "Start");
+
+                b.ToTable("telemetry_hours", (string)null);
             });
 
             modelBuilder.Entity("Pulsas.Persistence.Analytics.ObserverTrafficHour", b =>
@@ -1479,6 +1560,38 @@ namespace Pulsas.Persistence.Migrations
                     .WithMany()
                     .HasForeignKey("ReporterNodeId")
                     .OnDelete(DeleteBehavior.Restrict);
+            });
+
+            modelBuilder.Entity("Pulsas.Persistence.Telemetry.RemovedSensorAdvert", b =>
+            {
+                b.HasOne("Pulsas.Persistence.Nodes.MeshNode", null)
+                    .WithMany()
+                    .HasForeignKey("NodeId")
+                    .OnDelete(DeleteBehavior.Cascade)
+                    .IsRequired();
+            });
+
+            modelBuilder.Entity("Pulsas.Persistence.Telemetry.TelemetryBoundary", b =>
+            {
+                b.HasOne("Pulsas.Persistence.Nodes.MeshNode", null)
+                    .WithMany()
+                    .HasForeignKey("NodeId")
+                    .OnDelete(DeleteBehavior.Cascade)
+                    .IsRequired();
+            });
+
+            modelBuilder.Entity("Pulsas.Persistence.Telemetry.TelemetryHour", b =>
+            {
+                b.HasOne("Pulsas.Persistence.Nodes.MeshNode", null)
+                    .WithMany()
+                    .HasForeignKey("NodeId")
+                    .OnDelete(DeleteBehavior.Cascade)
+                    .IsRequired();
+
+                b.HasOne("Pulsas.Persistence.Nodes.MeshNode", null)
+                    .WithMany()
+                    .HasForeignKey("ReporterNodeId")
+                    .OnDelete(DeleteBehavior.SetNull);
             });
 
             modelBuilder.Entity("Pulsas.Persistence.Nodes.MeshNode", b =>

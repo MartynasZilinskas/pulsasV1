@@ -60,8 +60,23 @@ public class PersistenceModelTests
             .Model.GetEntityTypes()
             .Where(entity => entity.FindProperty("Id") is not null)
             .ToArray();
-        Assert.Equal(19, entities.Length);
+        Assert.Equal(20, entities.Length);
         Assert.Single(entities, entity => entity.ClrType == typeof(IdentityGate));
+        var hour = Assert.Single(entities, entity => entity.ClrType == typeof(TelemetryHour));
+        Assert.Equal(
+            DeleteBehavior.Cascade,
+            hour.FindProperty(nameof(TelemetryHour.NodeId))!
+                .GetContainingForeignKeys()
+                .Single()
+                .DeleteBehavior
+        );
+        Assert.Equal(
+            DeleteBehavior.SetNull,
+            hour.FindProperty(nameof(TelemetryHour.ReporterNodeId))!
+                .GetContainingForeignKeys()
+                .Single()
+                .DeleteBehavior
+        );
         var measurement = Assert.Single(entities, entity =>
             entity.ClrType == typeof(DeviceMeasurement)
         );

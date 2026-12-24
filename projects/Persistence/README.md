@@ -280,6 +280,44 @@ invalidates that pair. The next comparison uses the new baseline. TX and RX
 utilization are separate percentages of covered time. No valid pair means no
 change estimate, not zero. Device counts do not measure observed forwarding.
 
+## Hourly device history
+
+Stop old writers and apply `HourlyTelemetry` before starting the matching
+Worker, Gateway and identity commands. The Worker uses the same `Retention:Detail`
+and `Retention:Total` durations as traffic (30 and 730 days by default). At
+startup and hourly, it groups completed UTC **sample** hours by target, metric,
+source and reporter. A late reading or correction invalidates that target's
+affected hour and later comparisons, including sparse counters. The Worker
+replaces these groups and marks their inputs in one transaction per target.
+The target lock excludes concurrent writes only for that device. A failed
+transaction keeps the inputs and is logged for hourly retry.
+
+Daily cleanup removes only fully covered whole hours whose end has reached
+the detail cutoff. `telemetry_boundaries` records the resulting exclusive
+boundary per target, independent of aggregate expiry. Undated readings and
+arrivals behind a pruned boundary are held outside statistics and reported as
+pending: a replay and a new reading cannot always be distinguished or merged
+exactly after pruning. Do not clear the boundary or mark these rows processed
+by hand. `removeSample` can correct retained detail, not reconstruct pruned
+samples. Removed status markers keep no value; on cleanup a corrected signed
+advert retains only its target and payload hash for replay protection.
+
+Read `EligibleTelemetryHours` rather than the unfiltered storage table.
+Exclusions apply to both target and reporter. Deleting a target removes its
+history and markers; deleting a reporter detaches that attribution without
+losing another device's readings. Groups without a reporter may therefore
+have several independent contributions. Combine gauges by total sum divided
+by total sample count, never by averaging averages. Use only valid increments
+and their measured seconds for counters. The hourly records expire when
+their end reaches the total cutoff, not a second retention period after cleanup.
+
+The same 24-hour, 7-day and 30-day views use detail where available and
+hourly groups only before the pruning boundary. A group must fit entirely
+inside the selected range to count toward its summary, and entirely inside a
+chart bucket to count there. Totals can thus include samples that cannot be
+placed on a finer chart. No partial-hour values are interpolated. Signal
+history continues to use retained receptions, not device sample rows.
+
 ## Region edits and repair
 
 The PostGIS triggers own the derived node region. Do not set it directly. Reload

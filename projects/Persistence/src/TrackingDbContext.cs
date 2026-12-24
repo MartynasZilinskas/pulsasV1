@@ -69,6 +69,21 @@ public class TrackingDbContext(
         Set<StoredCandidateNeighbourSupport>();
     public DbSet<StoredObserver> Observers => Set<StoredObserver>();
     public DbSet<DeviceMeasurement> DeviceMeasurements => Set<DeviceMeasurement>();
+    public DbSet<TelemetryHour> TelemetryHours => Set<TelemetryHour>();
+    public DbSet<TelemetryBoundary> TelemetryBoundaries => Set<TelemetryBoundary>();
+    public DbSet<RemovedSensorAdvert> RemovedSensorAdverts => Set<RemovedSensorAdvert>();
+    public IQueryable<TelemetryHour> EligibleTelemetryHours =>
+        TelemetryHours.Where(h =>
+            !RestrictedNodes.Any(n => n.Id == h.NodeId || n.Id == h.ReporterNodeId)
+            && !DeviceMeasurements.Any(m =>
+                m.NodeId == h.NodeId
+                && !m.Compacted
+                && m.SampledAt < h.Start + Duration.FromHours(1)
+                && !TelemetryBoundaries.Any(b =>
+                    b.NodeId == m.NodeId && m.SampledAt < b.PrunedBefore
+                )
+            )
+        );
     public DbSet<TrafficHour> TrafficHours => Set<TrafficHour>();
     public DbSet<TrafficPruningHour> TrafficPruningHours => Set<TrafficPruningHour>();
     public DbSet<ObserverTrafficHour> ObserverTrafficHours => Set<ObserverTrafficHour>();
@@ -631,6 +646,46 @@ public class TrackingDbContext(
         measurement.Property(x => x.Id).ValueGeneratedNever();
         measurement.Property(x => x.Metric).HasConversion<string>();
         measurement.Property(x => x.Source).HasConversion<string>();
+        measurement.HasIndex(x => new
+        {
+            x.Compacted,
+            x.SampledAt,
+            x.NodeId,
+        });
+        var telemetry = model.Entity<TelemetryHour>();
+        telemetry.ToTable("telemetry_hours");
+        telemetry.HasKey(h => h.Id);
+        telemetry.Property(h => h.Id).ValueGeneratedNever();
+        telemetry.Property(h => h.Metric).HasConversion<string>();
+        telemetry.Property(h => h.Source).HasConversion<string>();
+        telemetry.HasIndex(h => new { h.NodeId, h.Start });
+        telemetry.HasIndex(h => h.Start);
+        telemetry
+            .HasOne<MeshNode>()
+            .WithMany()
+            .HasForeignKey(h => h.NodeId)
+            .OnDelete(DeleteBehavior.Cascade);
+        telemetry
+            .HasOne<MeshNode>()
+            .WithMany()
+            .HasForeignKey(h => h.ReporterNodeId)
+            .OnDelete(DeleteBehavior.SetNull);
+        var boundary = model.Entity<TelemetryBoundary>();
+        var removed = model.Entity<RemovedSensorAdvert>();
+        removed.ToTable("removed_sensor_adverts");
+        removed.HasKey(m => new { m.NodeId, m.PayloadHash });
+        removed
+            .HasOne<MeshNode>()
+            .WithMany()
+            .HasForeignKey(m => m.NodeId)
+            .OnDelete(DeleteBehavior.Cascade);
+        boundary.ToTable("telemetry_boundaries");
+        boundary.HasKey(b => b.NodeId);
+        boundary
+            .HasOne<MeshNode>()
+            .WithMany()
+            .HasForeignKey(b => b.NodeId)
+            .OnDelete(DeleteBehavior.Cascade);
         measurement
             .HasOne<MeshNode>()
             .WithMany()

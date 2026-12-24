@@ -1,6 +1,7 @@
 using NodaTime;
 using Pulsas.PacketProcessing.Contracts.Analytics;
 using Pulsas.PacketProcessing.Contracts.Nodes;
+using Pulsas.PacketProcessing.Contracts.Telemetry;
 using static Pulsas.PacketProcessing.Contracts.Analytics.ITrafficCompactionManager;
 
 namespace Pulsas.Worker.ApiService.Delivery;
@@ -10,19 +11,40 @@ public class HourlyCompaction(
     ITrafficCompactionManager traffic,
     IPacketRetentionManager packets,
     IIdentityDeletionManager identities,
+    ITelemetryCompactionManager telemetry,
     ILogger<HourlyCompaction> logger
 ) : BackgroundService
 {
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         LocalDate? lastCleanup = null;
+        LocalDate? lastTelemetryCleanup = null;
         while (!stoppingToken.IsCancellationRequested)
         {
             var now = clock.GetCurrentInstant();
+            var today = now.InUtc().Date;
+            try
+            {
+                if (
+                    await CompactTelemetryAsync(
+                        new(now, today != lastTelemetryCleanup),
+                        stoppingToken
+                    )
+                )
+                {
+                    lastTelemetryCleanup = today;
+                }
+            }
+            catch (Exception error) when (!stoppingToken.IsCancellationRequested)
+            {
+                logger.LogError(
+                    "Telemetry maintenance failed: {ErrorType}. Retrying next hour.",
+                    error.GetType().Name
+                );
+            }
             try
             {
                 await CompactTrafficAsync(now, stoppingToken);
-                var today = now.InUtc().Date;
                 if (today != lastCleanup)
                 {
                     var result = await packets.CleanAsync(new(now), stoppingToken);
@@ -66,6 +88,51 @@ public class HourlyCompaction(
                 await Task.Delay(delay.ToTimeSpan(), stoppingToken);
             }
         }
+    }
+
+    private async Task<bool> CompactTelemetryAsync(
+        ITelemetryCompactionManager.Run run,
+        CancellationToken cancellationToken
+    )
+    {
+        var targets = await telemetry.PendingAsync(run, cancellationToken);
+        var complete = true;
+        long pending = 0,
+            pruned = 0,
+            expired = 0;
+        foreach (var node in targets)
+        {
+            try
+            {
+                var result = await telemetry.MaintainAsync(new(node, run), cancellationToken);
+                pending += result.Pending;
+                pruned += result.Pruned;
+                expired += result.Expired;
+            }
+            catch (Exception error) when (!cancellationToken.IsCancellationRequested)
+            {
+                complete = false;
+                logger.LogError(
+                    "Telemetry compaction or cleanup failed for {Node}: {ErrorType}. Retrying next hour.",
+                    node,
+                    error.GetType().Name
+                );
+            }
+        }
+        logger.LogInformation(
+            "Checked {Targets} telemetry targets; expired {Samples} readings and {Hours} summaries.",
+            targets.Length,
+            pruned,
+            expired
+        );
+        if (pending > 0)
+        {
+            logger.LogWarning(
+                "{Count} undated or post-pruning readings cannot be reconciled with hourly history. Retaining them outside statistics.",
+                pending
+            );
+        }
+        return complete;
     }
 
     private async Task CompactTrafficAsync(Instant now, CancellationToken cancellationToken)

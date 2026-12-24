@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using System.Data;
 using System.Linq.Expressions;
 using Microsoft.EntityFrameworkCore;
@@ -55,6 +56,27 @@ public class IdentityGate
         var query = exclusive
             ? source.Select(g => Write(0x50554c53, g.Id))
             : source.Select(g => Read(0x50554c53, g.Id));
+        _ = await query.SingleAsync(cancellationToken);
+    }
+
+    // Always after the shared identity gate. Concurrent deliveries still share the target;
+    // only maintenance needs a stable set of samples for this particular device.
+    public static async Task CoordinateTelemetryAsync(
+        TrackingDbContext db,
+        Guid nodeId,
+        bool maintenance,
+        CancellationToken cancellationToken
+    )
+    {
+        if (db.Database.CurrentTransaction == null)
+        {
+            throw new InvalidOperationException("Telemetry coordination requires a transaction.");
+        }
+        var key = BinaryPrimitives.ReadInt32LittleEndian(nodeId.ToByteArray().AsSpan(12));
+        var source = db.Set<IdentityGate>().Where(g => g.Id == 1);
+        var query = maintenance
+            ? source.Select(g => Write(0x54454c45, key))
+            : source.Select(g => Read(0x54454c45, key));
         _ = await query.SingleAsync(cancellationToken);
     }
 

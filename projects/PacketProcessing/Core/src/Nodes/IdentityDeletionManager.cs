@@ -267,6 +267,11 @@ public partial class IdentityDeletionManager(
         var plan = new Plan(key, node?.Id, observer);
         await InspectAsync(db, plan, bytes, cancellationToken);
         var measurements = db.DeviceMeasurements.Where(m => m.NodeId == plan.Node);
+        var telemetry = db.TelemetryHours.Where(h =>
+            plan.Node != null && (h.NodeId == plan.Node || h.ReporterNodeId == plan.Node)
+        );
+        var boundaries = db.TelemetryBoundaries.Where(b => b.NodeId == plan.Node);
+        var markers = db.RemovedSensorAdverts.Where(m => m.NodeId == plan.Node);
         var reporters = db.DeviceMeasurements.Where(m =>
             plan.Node != null && m.ReporterNodeId == plan.Node && m.NodeId != plan.Node
         );
@@ -283,7 +288,8 @@ public partial class IdentityDeletionManager(
                 h => h.ObserverId == observer,
                 cancellationToken
             )
-            + await db.RelayTrafficHours.CountAsync(h => h.NodeId == plan.Node, cancellationToken);
+            + await db.RelayTrafficHours.CountAsync(h => h.NodeId == plan.Node, cancellationToken)
+            + await telemetry.CountAsync(cancellationToken);
         var report = new Report(
             key,
             plan.Node,
@@ -293,7 +299,8 @@ public partial class IdentityDeletionManager(
             plan.Receptions.Count,
             plan.Packets.Count,
             plan.Contents.Count,
-            await measurements.CountAsync(cancellationToken),
+            await measurements.CountAsync(cancellationToken)
+                + await markers.CountAsync(cancellationToken),
             await reporters.CountAsync(cancellationToken),
             plan.Observations.Count,
             plan.Revisions.Count,
@@ -322,6 +329,20 @@ public partial class IdentityDeletionManager(
                         node?.LatestAdvertPacketId,
                         Contents = plan.Contents.Order(),
                         Observations = plan.Observations.Order(),
+                        Markers = await markers
+                            .Select(m => m.PayloadHash)
+                            .Order()
+                            .ToArrayAsync(cancellationToken),
+                        Telemetry = await telemetry
+                            .Select(h => h.Id)
+                            .Order()
+                            .ToArrayAsync(cancellationToken),
+                        PrunedBefore = await boundaries
+                            .Select(b => (Instant?)b.PrunedBefore)
+                            .SingleOrDefaultAsync(cancellationToken)
+                            is { } floor
+                            ? floor.ToUnixTimeTicks()
+                            : (long?)null,
                         Samples = await measurements
                             .Concat(reporters)
                             .Select(m => m.Id)
@@ -446,6 +467,9 @@ public partial class IdentityDeletionManager(
                 > 0
             || await measurements.AnyAsync(cancellationToken)
             || await reporters.AnyAsync(cancellationToken)
+            || await telemetry.AnyAsync(cancellationToken)
+            || await boundaries.AnyAsync(cancellationToken)
+            || await markers.AnyAsync(cancellationToken)
         )
         {
             return Reject("Identifying evidence remains. No deletion committed.");
