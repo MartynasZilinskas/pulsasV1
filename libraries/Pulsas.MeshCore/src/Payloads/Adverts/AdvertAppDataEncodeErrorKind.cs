@@ -7,4 +7,5 @@ public enum AdvertAppDataEncodeErrorKind
     IncompleteCoordinates = 2,
     InvalidName = 3,
     InvalidLength = 4,
+    InvalidSensor = 5,
 }

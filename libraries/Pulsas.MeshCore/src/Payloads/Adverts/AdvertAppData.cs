@@ -10,8 +10,11 @@ public record AdvertAppData(
     int? LongitudeMicrodegrees = null,
     ushort? Feature1 = null,
     ushort? Feature2 = null,
-    string? Name = null
+    string? Name = null,
+    SensorReading? Sensor = null
 )
 {
     public byte RoleCode => (byte)Role;
 }
+
+public record SensorReading(ushort BatteryMillivolts, short TemperatureHundredths);

@@ -13,6 +13,7 @@ public interface IAdvertNodeManager
         InvalidSignature,
         MissingVerifiedAdvert,
         ConcurrentNodeCreation,
+        ConcurrentMeasurement,
     }
 
     Task<Either<ProcessAdvertError, Unit>> ProcessAdvertAsync(

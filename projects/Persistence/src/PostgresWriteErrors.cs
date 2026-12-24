@@ -5,6 +5,10 @@ namespace Pulsas.Persistence;
 
 public static class PostgresWriteErrors
 {
+    public static bool MeasurementConflict(DbUpdateException exception) =>
+        PublicUniqueViolation(exception)
+            is ("device_measurements", "ux_device_measurements_sample");
+
     public static bool NodeKeyConflict(DbUpdateException exception) =>
         PublicUniqueViolation(exception) is ("node_information", "IX_node_information_PublicKey");
 

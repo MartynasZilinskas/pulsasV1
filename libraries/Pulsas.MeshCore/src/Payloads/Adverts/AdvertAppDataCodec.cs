@@ -86,7 +86,25 @@ public static class AdvertAppDataCodec
         {
             try
             {
-                data = data with { Name = Utf8.GetString(bytes[offset..]) };
+                var name = bytes[offset..];
+                // CoreScope sensor extension: a terminated name and exactly two LE words.
+                // Never interpret feature flags or the end of an ordinary name as readings.
+                if (
+                    data.Role == NodeRole.Sensor
+                    && name.Length >= 5
+                    && name.IndexOf((byte)0) == name.Length - 5
+                )
+                {
+                    data = data with
+                    {
+                        Sensor = new(
+                            BinaryPrimitives.ReadUInt16LittleEndian(name[^4..]),
+                            BinaryPrimitives.ReadInt16LittleEndian(name[^2..])
+                        ),
+                    };
+                    name = name[..^5];
+                }
+                data = data with { Name = Utf8.GetString(name) };
             }
             catch (DecoderFallbackException)
             {
@@ -126,6 +144,15 @@ public static class AdvertAppDataCodec
             );
         }
 
+        if (
+            data.Sensor != null
+            && (data.Role != NodeRole.Sensor || data.Name is null || data.Name.Contains('\0'))
+        )
+        {
+            return Either<AdvertAppDataEncodeError, byte[]>.Left(
+                new(AdvertAppDataEncodeErrorKind.InvalidSensor)
+            );
+        }
         byte[] name;
         try
         {
@@ -143,7 +170,8 @@ public static class AdvertAppDataCodec
             + (data.LatitudeMicrodegrees.HasValue ? 8 : 0)
             + (data.Feature1.HasValue ? 2 : 0)
             + (data.Feature2.HasValue ? 2 : 0)
-            + name.Length;
+            + name.Length
+            + (data.Sensor != null ? 5 : 0);
         if (length > AdvertCodec.MaximumAppDataLength)
         {
             return Either<AdvertAppDataEncodeError, byte[]>.Left(
@@ -183,6 +211,11 @@ public static class AdvertAppDataCodec
             offset += 2;
         }
         name.CopyTo(bytes, offset);
+        if (data.Sensor is { } sensor)
+        {
+            BinaryPrimitives.WriteUInt16LittleEndian(bytes.AsSpan(^4), sensor.BatteryMillivolts);
+            BinaryPrimitives.WriteInt16LittleEndian(bytes.AsSpan(^2), sensor.TemperatureHundredths);
+        }
         return bytes;
     }
 }

@@ -957,6 +957,44 @@ namespace Pulsas.Persistence.Migrations
                 });
             });
 
+            modelBuilder.Entity("Pulsas.Persistence.Telemetry.DeviceMeasurement", b =>
+            {
+                b.Property<Guid>("Id").HasColumnType("uuid");
+
+                b.Property<Instant>("ArrivedAt").HasColumnType("timestamp with time zone");
+
+                b.Property<Guid?>("ContentId").HasColumnType("uuid");
+
+                b.Property<string>("Metric").IsRequired().HasColumnType("text");
+
+                b.Property<Guid>("NodeId").HasColumnType("uuid");
+
+                b.Property<Guid?>("ReporterNodeId").HasColumnType("uuid");
+
+                b.Property<Instant?>("SampledAt").HasColumnType("timestamp with time zone");
+
+                b.Property<string>("Source").IsRequired().HasColumnType("text");
+
+                b.Property<decimal>("Value").HasColumnType("numeric");
+
+                b.HasKey("Id");
+
+                b.HasIndex("ContentId");
+
+                b.HasIndex("ReporterNodeId");
+
+                b.HasIndex("NodeId", "Metric", "Source", "SampledAt", "ContentId")
+                    .IsUnique()
+                    .HasDatabaseName("ux_device_measurements_sample");
+
+                NpgsqlIndexBuilderExtensions.AreNullsDistinct(
+                    b.HasIndex("NodeId", "Metric", "Source", "SampledAt", "ContentId"),
+                    false
+                );
+
+                b.ToTable("device_measurements", (string)null);
+            });
+
             modelBuilder.Entity("Pulsas.Persistence.Analytics.StoredDailyReceptionTypeCount", b =>
             {
                 b.HasOne("Pulsas.Persistence.Observers.StoredObserver", null)
@@ -1280,6 +1318,25 @@ namespace Pulsas.Persistence.Migrations
                     .HasForeignKey("ScopeId")
                     .OnDelete(DeleteBehavior.Restrict)
                     .IsRequired();
+            });
+
+            modelBuilder.Entity("Pulsas.Persistence.Telemetry.DeviceMeasurement", b =>
+            {
+                b.HasOne("Pulsas.Persistence.Packets.StoredPacketContent", null)
+                    .WithMany()
+                    .HasForeignKey("ContentId")
+                    .OnDelete(DeleteBehavior.Restrict);
+
+                b.HasOne("Pulsas.Persistence.Nodes.MeshNode", null)
+                    .WithMany()
+                    .HasForeignKey("NodeId")
+                    .OnDelete(DeleteBehavior.Restrict)
+                    .IsRequired();
+
+                b.HasOne("Pulsas.Persistence.Nodes.MeshNode", null)
+                    .WithMany()
+                    .HasForeignKey("ReporterNodeId")
+                    .OnDelete(DeleteBehavior.Restrict);
             });
 
             modelBuilder.Entity("Pulsas.Persistence.Nodes.MeshNode", b =>

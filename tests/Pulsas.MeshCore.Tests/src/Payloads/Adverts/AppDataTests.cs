@@ -7,6 +7,41 @@ namespace Pulsas.MeshCore.Tests.Payloads.Adverts;
 
 public class AppDataTests
 {
+    [Fact]
+    public void Sensor_trailer_is_binary_and_only_recognized_after_an_exact_name_boundary()
+    {
+        var bytes = Convert.FromHexString("a434124100000f06ff");
+        Assert.True(AdvertAppDataCodec.TryDecode(bytes, out var data));
+        Assert.Equal(
+            new AdvertAppData(
+                NodeRole.Sensor,
+                Feature1: 0x1234,
+                Name: "A",
+                Sensor: new(3840, -250)
+            ),
+            data
+        );
+        Assert.Equal(
+            bytes,
+            AdvertAppDataCodec
+                .Encode(data)
+                .Match(left: _ => throw new InvalidOperationException(), right: value => value)
+        );
+        foreach (
+            var hex in new[]
+            {
+                "84414243444546",
+                "844100010203",
+                "8441000102030405",
+                "82410001020304",
+            }
+        )
+        {
+            Assert.True(AdvertAppDataCodec.TryDecode(Convert.FromHexString(hex), out var ordinary));
+            Assert.Null(ordinary!.Sensor);
+        }
+    }
+
     [Theory]
     [InlineData("12", AdvertAppDataDecodeErrorKind.Malformed, false, null)]
     [InlineData("02aa", AdvertAppDataDecodeErrorKind.Unsupported, true, null)]

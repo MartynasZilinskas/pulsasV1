@@ -18,6 +18,7 @@ using Pulsas.Persistence.Packets;
 using Pulsas.Persistence.Paths;
 using Pulsas.Persistence.Receptions;
 using Pulsas.Persistence.Scopes;
+using Pulsas.Persistence.Telemetry;
 using Xunit;
 using AdvertSignatureStatus = Pulsas.Persistence.Packets.AdvertSignatureStatus;
 
@@ -59,7 +60,14 @@ public class PersistenceModelTests
             .Model.GetEntityTypes()
             .Where(entity => entity.FindProperty("Id") is not null)
             .ToArray();
-        Assert.Equal(17, entities.Length);
+        Assert.Equal(18, entities.Length);
+        var measurement = Assert.Single(entities, entity =>
+            entity.ClrType == typeof(DeviceMeasurement)
+        );
+        Assert.Equal(3, measurement.GetForeignKeys().Count());
+        Assert.All(measurement.GetForeignKeys(), key =>
+            Assert.Equal(DeleteBehavior.Restrict, key.DeleteBehavior)
+        );
         foreach (var entity in entities)
         {
             Assert.Equal(ValueGenerated.Never, entity.FindProperty("Id")!.ValueGenerated);

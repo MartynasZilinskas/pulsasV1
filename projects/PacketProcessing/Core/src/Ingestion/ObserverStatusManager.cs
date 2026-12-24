@@ -1,11 +1,14 @@
+using System.Collections.Immutable;
 using System.Text.Json;
 using Funcky.Monads;
 using Microsoft.EntityFrameworkCore;
 using NodaTime;
 using Pulsas.PacketProcessing.Contracts.Ingestion;
 using Pulsas.PacketProcessing.Contracts.Paths;
+using Pulsas.PacketProcessing.Contracts.Telemetry;
 using Pulsas.Persistence;
 using Pulsas.Persistence.Observers;
+using Pulsas.Persistence.Telemetry;
 using static Pulsas.PacketProcessing.Contracts.Ingestion.IObserverStatusManager;
 
 namespace Pulsas.PacketProcessing.Core.Ingestion;
@@ -34,6 +37,7 @@ public class ObserverStatusManager(TrackingDbContext database, IClock clock)
             cancellationToken
         );
         var created = observer is null;
+        Guid? node = null;
         if (observer is null)
         {
             var now = clock.GetCurrentInstant();
@@ -44,13 +48,76 @@ public class ObserverStatusManager(TrackingDbContext database, IClock clock)
                 CreatedAt = now,
                 ModifiedAt = now,
             };
-            await ObserverNodes.AddObserverAsync(database, observer, clock, cancellationToken);
+            node = await ObserverNodes.AddObserverAsync(
+                database,
+                observer,
+                clock,
+                cancellationToken
+            );
         }
-        // First accepted report wins ties, including redeliveries from other workers.
-        if (report.At <= observer.LastStatusAt)
+        if (!report.Measurements.IsEmpty)
         {
-            return new StatusResult(new StatusResult.Ignored());
+            node ??= await ObserverNodes.EnsureIdentityAsync(
+                database,
+                observer,
+                clock,
+                cancellationToken
+            );
+            var stored = await database
+                .DeviceMeasurements.Where(row =>
+                    row.NodeId == node.Value
+                    && row.Source == MeasurementSource.ObserverStatus
+                    && row.SampledAt == report.At
+                )
+                .Select(row => row.Metric)
+                .ToArrayAsync(cancellationToken);
+            foreach (var (metric, value) in report.Measurements)
+            {
+                if (!stored.Contains(metric))
+                {
+                    database.DeviceMeasurements.Add(
+                        new DeviceMeasurement
+                        {
+                            Id = GuidV7.Create(clock),
+                            NodeId = node.Value,
+                            ReporterNodeId = node.Value,
+                            Metric = metric,
+                            Value = value,
+                            Source = MeasurementSource.ObserverStatus,
+                            SampledAt = report.At,
+                            ArrivedAt = Instant.FromDateTimeOffset(input.Context.ArrivedAt),
+                        }
+                    );
+                }
+            }
         }
+        // Late samples enter history, but only newer reports change observer presence.
+        var changed = observer.LastStatusAt is null || report.At > observer.LastStatusAt;
+        if (changed)
+        {
+            ApplyStatus(observer, report, region);
+        }
+        try
+        {
+            await database.SaveChangesAsync(cancellationToken);
+            return changed
+                ? new StatusResult(new StatusResult.Changed(observer.Id, created))
+                : new StatusResult(new StatusResult.Ignored());
+        }
+        catch (DbUpdateException exception)
+            when (exception is DbUpdateConcurrencyException
+                || PostgresWriteErrors.NodeKeyConflict(exception)
+                || PostgresWriteErrors.MeasurementConflict(exception)
+                || PostgresWriteErrors.PublicUniqueViolation(exception)
+                    is ("observers", "ux_observers_key")
+            )
+        {
+            return Either<StatusError, StatusResult>.Left(StatusError.ConcurrentWrite);
+        }
+    }
+
+    private static void ApplyStatus(StoredObserver observer, Report report, string region)
+    {
         if (report.Online)
         {
             if (
@@ -73,20 +140,9 @@ public class ObserverStatusManager(TrackingDbContext database, IClock clock)
         observer.HardwareModel = report.HardwareModel ?? observer.HardwareModel;
         observer.ClientVersion = report.ClientVersion ?? observer.ClientVersion;
         // A missing or malformed uptime keeps the last reported device sample.
-        observer.DeviceUptimeSeconds = report.DeviceUptimeSeconds ?? observer.DeviceUptimeSeconds;
-        try
+        if (report.Measurements.TryGetValue(DeviceMetric.Uptime, out var uptime))
         {
-            await database.SaveChangesAsync(cancellationToken);
-            return new StatusResult(new StatusResult.Changed(observer.Id, created));
-        }
-        catch (DbUpdateException exception)
-            when (exception is DbUpdateConcurrencyException
-                || PostgresWriteErrors.NodeKeyConflict(exception)
-                || PostgresWriteErrors.PublicUniqueViolation(exception)
-                    is ("observers", "ux_observers_key")
-            )
-        {
-            return Either<StatusError, StatusResult>.Left(StatusError.ConcurrentWrite);
+            observer.DeviceUptimeSeconds = (long)uptime;
         }
     }
 
@@ -97,7 +153,7 @@ public class ObserverStatusManager(TrackingDbContext database, IClock clock)
         string? FirmwareVersion,
         string? HardwareModel,
         string? ClientVersion,
-        long? DeviceUptimeSeconds
+        ImmutableDictionary<DeviceMetric, decimal> Measurements
     );
 
     private static Report? Decode(StatusInput input)
@@ -153,7 +209,7 @@ public class ObserverStatusManager(TrackingDbContext database, IClock clock)
                 DeviceText("firmware_version"),
                 DeviceText("model"),
                 DeviceText("client_version"),
-                UptimeSeconds()
+                StatusMeasurements.Read(root, UptimeSeconds())
             );
 
             // CoreScope reports device uptime under stats; accept a top-level fallback.

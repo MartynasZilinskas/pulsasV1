@@ -1,3 +1,4 @@
+using Pulsas.MeshCore.Payloads.Adverts;
 using Pulsas.MeshCore.Payloads.Control;
 
 namespace Pulsas.PacketProcessing.Contracts.Processing;
@@ -19,7 +20,8 @@ public record AdvertPayloadFacts(
     string? Name,
     int? RoleCode,
     int? LatitudeMicrodegrees = null,
-    int? LongitudeMicrodegrees = null
+    int? LongitudeMicrodegrees = null,
+    SensorReading? Sensor = null
 );
 
 public record TracePayloadFacts(uint? Tag, byte? Flags);

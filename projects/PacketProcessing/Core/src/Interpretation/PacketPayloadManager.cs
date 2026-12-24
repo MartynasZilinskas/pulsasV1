@@ -75,7 +75,8 @@ public class PacketPayloadManager(IClock clock) : IPacketPayloadManager
                 claims?.Name,
                 claims?.RoleCode,
                 claims?.LatitudeMicrodegrees,
-                claims?.LongitudeMicrodegrees
+                claims?.LongitudeMicrodegrees,
+                claims?.Sensor
             )
         );
         var (key, name) = AdvertSearchFacts.Read(

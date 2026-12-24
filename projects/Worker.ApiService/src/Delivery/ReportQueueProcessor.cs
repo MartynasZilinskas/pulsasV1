@@ -485,12 +485,11 @@ public class ReportQueueProcessor(
                         await nodes.ProcessStoredAdvertAsync(work.ReceptionId, cancellationToken)
                     ).Switch(
                         left: error =>
-                            failure =
-                                error == ProcessAdvertError.ConcurrentNodeCreation
-                                    ? new WorkIssue(new WorkIssue.ConcurrentWrite())
-                                    : new WorkIssue(
-                                        new WorkIssue.TerminalFailure(error.ToString())
-                                    ),
+                            failure = error
+                                is ProcessAdvertError.ConcurrentNodeCreation
+                                    or ProcessAdvertError.ConcurrentMeasurement
+                                ? new WorkIssue(new WorkIssue.ConcurrentWrite())
+                                : new WorkIssue(new WorkIssue.TerminalFailure(error.ToString())),
                         right: node =>
                             node.Switch(none: () => { }, some: value => changedNode = value)
                     );

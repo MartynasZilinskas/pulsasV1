@@ -442,6 +442,8 @@ public partial class WorkerPipelineIntegrationTests
         }
         if (scenario == "Sensors")
         {
+            // These are anonymous group datagrams, not reports about the hearing stations.
+            Assert.False(await db.DeviceMeasurements.AnyAsync(cancellationToken));
             using var channel = GroupChannelKey.FromHashtag("#test");
             Assert.All(Family("GroupData"), p =>
                 Assert.Equal(

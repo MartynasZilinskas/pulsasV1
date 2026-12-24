@@ -8,7 +8,7 @@ namespace Pulsas.PacketProcessing.Core.Ingestion;
 
 public static class ObserverNodes
 {
-    internal static async Task AddObserverAsync(
+    internal static async Task<Guid> AddObserverAsync(
         TrackingDbContext database,
         StoredObserver observer,
         IClock clock,
@@ -16,15 +16,27 @@ public static class ObserverNodes
     )
     {
         database.Observers.Add(observer);
-        if (
-            !await database.MeshNodes.AnyAsync(
-                n => n.PublicKey == observer.PublicKey,
-                cancellationToken
-            )
-        )
+        return await EnsureIdentityAsync(database, observer, clock, cancellationToken);
+    }
+
+    internal static async Task<Guid> EnsureIdentityAsync(
+        TrackingDbContext database,
+        StoredObserver observer,
+        IClock clock,
+        CancellationToken cancellationToken
+    )
+    {
+        var existing = await database
+            .MeshNodes.Where(n => n.PublicKey == observer.PublicKey)
+            .Select(n => (Guid?)n.Id)
+            .SingleOrDefaultAsync(cancellationToken);
+        if (existing is { } id)
         {
-            database.MeshNodes.Add(Identity(observer.PublicKey, observer.CreatedAt, clock));
+            return id;
         }
+        var node = Identity(observer.PublicKey, observer.CreatedAt, clock);
+        database.MeshNodes.Add(node);
+        return node.Id;
     }
 
     public static async Task BackfillAsync(

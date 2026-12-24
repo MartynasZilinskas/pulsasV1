@@ -13,6 +13,7 @@ using Pulsas.Persistence.Paths;
 using Pulsas.Persistence.Receptions;
 using Pulsas.Persistence.Regions;
 using Pulsas.Persistence.Scopes;
+using Pulsas.Persistence.Telemetry;
 
 namespace Pulsas.Persistence;
 
@@ -38,6 +39,7 @@ public class TrackingDbContext(DbContextOptions<TrackingDbContext> options) : Db
     public DbSet<StoredCandidateNeighbourSupport> CandidateNeighbourSupports =>
         Set<StoredCandidateNeighbourSupport>();
     public DbSet<StoredObserver> Observers => Set<StoredObserver>();
+    public DbSet<DeviceMeasurement> DeviceMeasurements => Set<DeviceMeasurement>();
     public DbSet<StoredBroker> Brokers => Set<StoredBroker>();
     public DbSet<StoredRegion> Regions => Set<StoredRegion>();
     public DbSet<StoredReceptionTypeCount> ReceptionTypeCounts => Set<StoredReceptionTypeCount>();
@@ -553,6 +555,40 @@ public class TrackingDbContext(DbContextOptions<TrackingDbContext> options) : Db
         observer.Property(x => x.ModifiedAt).HasColumnType("timestamp with time zone");
         observer.Property(x => x.LastStatusAt).IsConcurrencyToken();
         observer.HasIndex(x => x.PublicKey).IsUnique().HasDatabaseName("ux_observers_key");
+        var measurement = model.Entity<DeviceMeasurement>();
+        measurement.ToTable("device_measurements");
+        measurement.HasKey(x => x.Id);
+        measurement.Property(x => x.Id).ValueGeneratedNever();
+        measurement.Property(x => x.Metric).HasConversion<string>();
+        measurement.Property(x => x.Source).HasConversion<string>();
+        measurement
+            .HasOne<MeshNode>()
+            .WithMany()
+            .HasForeignKey(x => x.NodeId)
+            .OnDelete(DeleteBehavior.Restrict);
+        measurement
+            .HasOne<MeshNode>()
+            .WithMany()
+            .HasForeignKey(x => x.ReporterNodeId)
+            .OnDelete(DeleteBehavior.Restrict);
+        measurement
+            .HasOne<StoredPacketContent>()
+            .WithMany()
+            .HasForeignKey(x => x.ContentId)
+            .OnDelete(DeleteBehavior.Restrict);
+        // Status samples have no content. For signed adverts all hearings share one content ID.
+        measurement
+            .HasIndex(x => new
+            {
+                x.NodeId,
+                x.Metric,
+                x.Source,
+                x.SampledAt,
+                x.ContentId,
+            })
+            .IsUnique()
+            .AreNullsDistinct(false)
+            .HasDatabaseName("ux_device_measurements_sample");
         var broker = model.Entity<StoredBroker>();
         broker.ToTable("brokers");
         broker.HasKey(x => x.Id);

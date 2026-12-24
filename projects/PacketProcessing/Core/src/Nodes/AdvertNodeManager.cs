@@ -8,8 +8,11 @@ using Pulsas.MeshCore.Nodes;
 using Pulsas.MeshCore.Packets;
 using Pulsas.MeshCore.Payloads.Adverts;
 using Pulsas.PacketProcessing.Contracts.Nodes;
+using Pulsas.PacketProcessing.Contracts.Telemetry;
 using Pulsas.Persistence;
 using Pulsas.Persistence.Nodes;
+using Pulsas.Persistence.Receptions;
+using Pulsas.Persistence.Telemetry;
 using static Pulsas.PacketProcessing.Contracts.Nodes.IAdvertNodeManager;
 using AdvertSignatureStatus = Pulsas.Persistence.Packets.AdvertSignatureStatus;
 
@@ -73,6 +76,10 @@ public class AdvertNodeManager(TrackingDbContext database, IClock clock) : IAdve
             .Select(row => new
             {
                 row.ArrivedAt,
+                ReporterKey = row.Association == PacketAssociation.Unverified
+                    ? null
+                    : row.Observer.PublicKey,
+                row.Packet!.ContentId,
                 row.Packet!.Content.PayloadFacts,
                 Packet = new AdvertPacket(row.Packet.Id, row.Packet.PathPrefixWidth),
             })
@@ -94,13 +101,85 @@ public class AdvertNodeManager(TrackingDbContext database, IClock clock) : IAdve
                 )
             )
             : Option<AdvertAppData>.None;
-        return await PersistAsync(
-            Convert.FromHexString(key),
-            advert.Timestamp,
-            ReadAcceptedMetadata(claims, advert.Timestamp, stored.ArrivedAt.ToDateTimeOffset())
-                .Select(metadata => metadata with { Packet = stored.Packet }),
-            cancellationToken
-        );
+        var metadata = ReadAcceptedMetadata(
+                claims,
+                advert.Timestamp,
+                stored.ArrivedAt.ToDateTimeOffset()
+            )
+            .Select(value => value with { Packet = stored.Packet });
+        var target = Convert.FromHexString(key);
+        if (
+            advert is not { RoleCode: (int)NodeRole.Sensor, Sensor: { } reading }
+            || metadata == Option<Metadata>.None
+        )
+        {
+            return await PersistAsync(target, advert.Timestamp, metadata, cancellationToken);
+        }
+
+        await using var transaction = database.Database.CurrentTransaction is null
+            ? await database.Database.BeginTransactionAsync(cancellationToken)
+            : null;
+        var result = await PersistAsync(target, advert.Timestamp, metadata, cancellationToken);
+        if (result.Match(left: _ => true, right: _ => false))
+        {
+            return result;
+        }
+        // Watermark and visible change govern node metadata, not historical samples.
+        if (
+            !await database.DeviceMeasurements.AnyAsync(
+                row => row.ContentId == stored.ContentId,
+                cancellationToken
+            )
+        )
+        {
+            var nodeId = await database
+                .MeshNodes.Where(n => n.PublicKey == target)
+                .Select(n => n.Id)
+                .SingleAsync(cancellationToken);
+            var reporter = await database
+                .MeshNodes.Where(n => n.PublicKey == stored.ReporterKey)
+                .Select(n => (Guid?)n.Id)
+                .SingleOrDefaultAsync(cancellationToken);
+            if (reading.BatteryMillivolts is > 0 and <= 10000)
+            {
+                Add(DeviceMetric.BatteryVoltage, reading.BatteryMillivolts / 1000m);
+            }
+            if (reading.TemperatureHundredths is >= -5000 and <= 10000)
+            {
+                Add(DeviceMetric.Temperature, reading.TemperatureHundredths / 100m);
+            }
+            try
+            {
+                await database.SaveChangesAsync(cancellationToken);
+            }
+            catch (DbUpdateException error) when (PostgresWriteErrors.MeasurementConflict(error))
+            {
+                return Either<ProcessAdvertError, Option<Guid>>.Left(
+                    ProcessAdvertError.ConcurrentMeasurement
+                );
+            }
+
+            void Add(DeviceMetric metric, decimal value) =>
+                database.DeviceMeasurements.Add(
+                    new DeviceMeasurement
+                    {
+                        Id = GuidV7.Create(clock),
+                        NodeId = nodeId,
+                        ReporterNodeId = reporter,
+                        ContentId = stored.ContentId,
+                        Source = MeasurementSource.SignedSensorAdvert,
+                        Metric = metric,
+                        Value = value,
+                        SampledAt = Instant.FromUnixTimeSeconds(advert.Timestamp),
+                        ArrivedAt = stored.ArrivedAt,
+                    }
+                );
+        }
+        if (transaction is not null)
+        {
+            await transaction.CommitAsync(cancellationToken);
+        }
+        return result;
     }
 
     private async Task<Either<ProcessAdvertError, Option<Guid>>> PersistAsync(

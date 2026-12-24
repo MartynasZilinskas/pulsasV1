@@ -28,6 +28,9 @@ dotnet ef migrations has-pending-model-changes --project projects/Persistence
   `--RebuildResolvedHops=true`. This does not reassess packets, rematch deleted
   nodes or change the original evidence. A missing assessment is not a zero-hop
   result. Readers apply the active prefix minimum to the index.
+- `DeviceMeasurements` starts empty. Migrate before starting the new Worker.
+  Previously interpreted payloads and the observer's last uptime are not a
+  measurement history. Downgrading drops all detailed device measurements.
 - For `LinkChatMessagesToSinglePayloads`, back up first, stop old Worker writers,
   migrate, and start matched Worker and Gateway versions. The old message ID stays
   on the earliest retained payload (lowest payload ID without receptions).
@@ -39,6 +42,41 @@ radio routing. ADVERT metadata is a claim: an omitted location preserves the
 stored value, while explicit `(0,0)` clears it; `(0,0)` is otherwise a valid
 geographic coordinate. GroupText sender names and `SentAt` are unverified claims,
 not authenticated nodes or radio-hearing timestamps.
+
+## Passive device measurements
+
+`device_measurements` stores a row per reported metric, not per reception.
+`DeviceMetric.Definition()` specifies units and semantics. Times are UTC:
+`SampledAt` is the claimed status or signed advert time, not proof of clock
+accuracy. `ArrivedAt` is the server arrival of the accepted report. Use sample
+time for order, then arrival and ID for ties. A heartbeat without a metric does
+not refresh it. Late values remain history. Compare sources separately.
+
+- `ObserverStatus`: full topic key matching `origin_id`, not authentication.
+  Target and reporter are the same node. The first valid value per metric and
+  timestamp wins, regardless of broker. `stats` takes precedence over top-level
+  fields. `battery_mv` and `supply_mv` convert to volts; `battery_percent`,
+  `charging` (boolean or 0/1) and `temperature_c` are optional explicit values.
+  Never estimate charge from voltage. `uptime_secs` is device uptime, not time
+  online. `noise_floor`, `queue_len`, `errors` (flags), `recv_errors`,
+  `tx_air_secs`, `rx_air_secs`, `packets_sent`/`sent`, `packets_recv`/`recv`,
+  `direct_tx`, `direct_rx`, `flood_tx`, `flood_rx` follow the
+  [MeshCore stats units](https://docs.meshcore.io/stats_binary_frames/).
+  These are device reports, not observed traffic. The generator's status
+  currently supplies uptime only.
+- `SignedSensorAdvert`: verified role 4 with a UTF-8 name, NUL and exactly four
+  bytes per the [CoreScope sensor decoder](https://github.com/Kpa-clawbot/CoreScope/blob/660cbbf5ff22177dd37b81de227a04f1977655f1/cmd/ingestor/decoder.go):
+  unsigned little-endian 1–10000 mV (zero is unavailable in this format), then
+  signed little-endian hundredths of °C (−50 to 100 °C). The signer is the
+  target. The first accepted report supplies arrival and, if associated, the
+  reporting node. Other hearings of the same content do not multiply samples.
+  Normal adverts and reserved features supply no such values. Anonymous
+  `Sensors` group datagrams have neither a device identity nor sample time;
+  they stay opaque. No request/reply polling or third-party feeds are used.
+
+RSSI and SNR stay on receptions with their receiving observers. Only use
+supported transmitter evidence (e.g. a direct verified advert), never assign
+the final signal to the advertiser across relays or to each hop.
 
 ## Region edits and repair
 
