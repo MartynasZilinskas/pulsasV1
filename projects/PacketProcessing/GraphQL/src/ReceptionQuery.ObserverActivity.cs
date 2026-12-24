@@ -1,4 +1,5 @@
 using HotChocolate.CostAnalysis.Types;
+using HotChocolate.Resolvers;
 using NodaTime;
 using Pulsas.PacketProcessing.Contracts.Paths;
 
@@ -15,6 +16,7 @@ public partial class ReceptionQuery
         Instant from,
         Instant to,
         ObserverActivityFilterInput? filter,
+        IResolverContext context,
         [Service] IMeshTrafficReadManager reads,
         CancellationToken cancellationToken
     )
@@ -32,7 +34,8 @@ public partial class ReceptionQuery
                 to,
                 window.RegionCodes,
                 window.PacketTypes,
-                Duration.FromSeconds(interval)
+                Duration.FromSeconds(interval),
+                context.IsSelected("directHearings")
             ),
             cancellationToken
         );

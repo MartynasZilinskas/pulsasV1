@@ -54,6 +54,9 @@ and filter to `FullyQualifiedName~Directed_evidence` with the same prerequisites
 For traffic totals, signals, distributions and filtered arrival drill-down, use
 `PULSAS_TRAFFIC_WEB_SMOKE=1` with `FullyQualifiedName~Mesh_traffic_analytics`.
 
+For observer activity, exact packet and shared payload comparisons, use
+`PULSAS_OBSERVER_WEB_SMOKE=1` with `FullyQualifiedName~Observer_comparison`.
+
 ## Broker and executable
 
 Set `PULSAS_WORKER_MQTT_ENDPOINT` to the approved disposable WebSocket broker

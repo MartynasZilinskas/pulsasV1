@@ -43,20 +43,34 @@ public interface IMeshTrafficReadManager
         Instant To,
         ImmutableArray<string> RegionCodes,
         ImmutableArray<PacketType> PacketTypes,
-        Duration BucketWidth
+        Duration BucketWidth,
+        bool IncludeDirectHearings
     );
 
     public record ObserverActivity(
         long ReceptionCount,
+        long WirePacketCount,
+        long SharedPayloadCount,
         Option<Instant> FirstArrivedAt,
         Option<Instant> LastArrivedAt,
         SignalSummary Snr,
         SignalSummary Rssi,
         ImmutableArray<PacketTypeCount> PacketTypeCounts,
-        ImmutableArray<ReceptionBucket> Buckets
+        ImmutableArray<TrendBucket> Buckets,
+        DirectHearings DirectHearings
     );
 
-    public record ReceptionBucket(Instant Start, long ReceptionCount);
+    public record DirectHearings(
+        long ReceptionCount,
+        long AdvertiserCount,
+        Option<Instant> LastArrivedAt
+    );
+
+    public enum FloodOverlapMode
+    {
+        WirePacket,
+        SharedPayload,
+    }
 
     public record ObserverFloodOverlapInput(
         Guid ObserverAId,
@@ -64,7 +78,8 @@ public interface IMeshTrafficReadManager
         Instant From,
         Instant To,
         ImmutableArray<string> RegionCodes,
-        ImmutableArray<PacketType> PacketTypes
+        ImmutableArray<PacketType> PacketTypes,
+        FloodOverlapMode Mode = FloodOverlapMode.WirePacket
     );
 
     public record MissingOverlapObservers(ImmutableArray<Guid> ObserverIds);

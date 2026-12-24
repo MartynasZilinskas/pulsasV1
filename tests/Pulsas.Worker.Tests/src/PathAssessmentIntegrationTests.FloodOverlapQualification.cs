@@ -59,7 +59,15 @@ public partial class PathAssessmentIntegrationTests
             Assert.True(elapsed < TimeSpan.FromSeconds(3), $"Gateway request took {elapsed}.");
         }
 
-        async Task<JsonElement> ReadAsync(int days) =>
+        sqlTimes.Clear();
+        var shared = await ReadAsync(QualificationDays, "SHARED_PAYLOAD");
+        AssertFloodOverlap(shared, 0, 0, QualificationDays);
+        Assert.Equal(2, sqlTimes.Count);
+        output.WriteLine(
+            $"Shared payloads: {QualificationDays} days, max SQL {sqlTimes.Max().TotalMilliseconds:F1} ms"
+        );
+
+        async Task<JsonElement> ReadAsync(int days, string? mode = null) =>
             FloodOverlapResult(
                 await PostGraphqlQueryAsync(
                     client,
@@ -68,6 +76,7 @@ public partial class PathAssessmentIntegrationTests
                     {
                         a,
                         b,
+                        mode,
                         from,
                         to = InstantPattern.ExtendedIso.Format(
                             Instant.FromDateTimeOffset(start.AddDays(days))

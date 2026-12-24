@@ -4,6 +4,7 @@ using NodaTime;
 using NodaTime.Text;
 using Pulsas.MeshCore.Cryptography;
 using Pulsas.MeshCore.Packets;
+using Pulsas.Persistence.Receptions;
 using Xunit;
 
 namespace Pulsas.Worker.Tests;
@@ -24,6 +25,112 @@ public partial class PathAssessmentIntegrationTests
           }
         }
         """;
+
+    private static readonly string ExpandedActivityQuery = ObserverActivityQuery.Replace(
+        "buckets { from to receptionCount }",
+        """
+        wirePacketCount sharedPayloadCount
+        directHearings { receptionCount advertiserCount lastArrivedAt }
+        buckets { from to receptionCount wirePacketCount sharedPayloadCount snr { sampleCount average } rssi { sampleCount average } }
+        """,
+        StringComparison.Ordinal
+    );
+
+    [PgmqFact]
+    public async Task Observer_comparison_keeps_direct_evidence_and_alternate_paths_separate()
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(110));
+        var token = timeout.Token;
+        await using var database = await TestDatabase.CreateAsync(token);
+        await SeedObserverRegionsAsync(database, token, ["TST", "ALT"]);
+        using var a = AdvertSigningKey.Generate();
+        using var b = AdvertSigningKey.Generate();
+        using var sender = AdvertSigningKey.Generate();
+        var to = DateTimeOffset.FromUnixTimeSeconds(DateTimeOffset.UtcNow.ToUnixTimeSeconds());
+        var at = to.AddHours(-8);
+        var advert = SignedAdvert(sender, at);
+        var via = SignedAdvertWithFirstHop(sender, at, [0x11]);
+        var first = await ReceiveAndProcessAsync(database, a, advert, at, token);
+        await ReceiveAndProcessAsync(database, a, advert, at.AddHours(1), token);
+        var second = await ReceiveAndProcessAsync(database, b, via, at.AddHours(2), token);
+        var shared = PacketCodec.Encode(
+            PacketCodec.Create(RouteType.Flood, PacketType.RawCustom, [1, 2], [0x32])
+        );
+        await ReceiveAndProcessAsync(database, a, shared, at.AddHours(3), token);
+        var branch = await ReceiveAndProcessAsync(database, b, shared, at.AddHours(4), token);
+        await ReceiveAndProcessAsync(database, a, SignedAdvert(a, at), at.AddHours(5), token);
+        var unverified = await ReceiveAndProcessAsync(database, a, advert, at.AddHours(6), token);
+        await using var db = database.CreateDbContext();
+        await db
+            .MeshPacketReceptions.Where(r => r.Id == branch)
+            .ExecuteUpdateAsync(set => set.SetProperty(r => r.RegionCode, "ALT"), token);
+        await db
+            .MeshPacketReceptions.Where(r => r.Id == unverified)
+            .ExecuteUpdateAsync(
+                set => set.SetProperty(r => r.Association, PacketAssociation.Unverified),
+                token
+            );
+        var ids = await db
+            .MeshPacketReceptions.Where(r => r.Id == first || r.Id == second)
+            .ToDictionaryAsync(r => r.Id, r => r.ObserverId, token);
+        foreach (var (id, name) in new[] { (ids[first], "Station A"), (ids[second], "Station B") })
+        {
+            await db
+                .Observers.Where(o => o.Id == id)
+                .ExecuteUpdateAsync(set => set.SetProperty(o => o.Name, name), token);
+        }
+        await using var gateway = BuildLiveGateway(database);
+        await StartLiveGatewayAsync(gateway, token);
+        using var client = LiveHttpClient(gateway);
+        async Task<JsonElement> Activity(Guid observerId, object? filter = null) =>
+            ObserverActivityResult(
+                await PostObserverActivityQueryAsync(
+                    client,
+                    ExpandedActivityQuery,
+                    observerId.ToString(),
+                    to.AddDays(-1),
+                    to,
+                    filter,
+                    token
+                )
+            );
+        var activity = await Activity(ids[first]);
+        Assert.Equal(5, activity.GetProperty("receptionCount").GetInt64());
+        Assert.Equal(3, activity.GetProperty("sharedPayloadCount").GetInt64());
+        Assert.Equal(
+            5,
+            activity
+                .GetProperty("buckets")
+                .EnumerateArray()
+                .Sum(x => x.GetProperty("sharedPayloadCount").GetInt64())
+        );
+        var direct = activity.GetProperty("directHearings");
+        Assert.Equal(2, direct.GetProperty("receptionCount").GetInt64());
+        Assert.Equal(1, direct.GetProperty("advertiserCount").GetInt64());
+        Assert.Equal(at.AddHours(1), direct.GetProperty("lastArrivedAt").GetDateTimeOffset());
+        foreach (
+            var row in new[]
+            {
+                await Activity(ids[second]),
+                await Activity(ids[first], new { packetTypes = new[] { "RAW_CUSTOM" } }),
+                await Activity(ids[first], new { regionCodes = new[] { "ALT" } }),
+            }
+        )
+        {
+            var none = row.GetProperty("directHearings");
+            Assert.Equal(0, none.GetProperty("receptionCount").GetInt64());
+            Assert.Equal(JsonValueKind.Null, none.GetProperty("lastArrivedAt").ValueKind);
+        }
+        if (Environment.GetEnvironmentVariable("PULSAS_OBSERVER_WEB_SMOKE") == "1")
+        {
+            await RunWebSmokeAsync(
+                gateway.Urls.Single(),
+                "observer-live-smoke.mjs",
+                ids[first],
+                token
+            );
+        }
+    }
 
     [PgmqFact]
     public async Task Observer_activity_counts_matching_arrivals_from_the_real_ingestion_pipeline()
@@ -87,6 +194,19 @@ public partial class PathAssessmentIntegrationTests
 
         var activity = ObserverActivityResult(await ReadAsync(observerId.ToString(), null));
         Assert.Equal(3, reads.Count);
+        var details = ObserverActivityResult(
+            await ReadAsync(observerId.ToString(), null, ExpandedActivityQuery)
+        );
+        Assert.Equal(7, reads.Count);
+        Assert.Equal(2, details.GetProperty("wirePacketCount").GetInt64());
+        Assert.Equal(2, details.GetProperty("sharedPayloadCount").GetInt64());
+        var direct = details.GetProperty("directHearings");
+        Assert.Equal(1, direct.GetProperty("receptionCount").GetInt64());
+        Assert.Equal(1, direct.GetProperty("advertiserCount").GetInt64());
+        Assert.Equal(from, direct.GetProperty("lastArrivedAt").GetDateTimeOffset());
+        AssertSignal(details.GetProperty("buckets")[0], "snr", 1, 8.5);
+        AssertSignal(details.GetProperty("buckets")[1], "rssi", 1, -75);
+        AssertSignal(details.GetProperty("buckets")[2], "snr", 0, null);
         Assert.Equal("UNKNOWN", activity.GetProperty("historyCoverage").GetString());
         Assert.Equal(from, activity.GetProperty("from").GetDateTimeOffset());
         Assert.Equal(to, activity.GetProperty("to").GetDateTimeOffset());

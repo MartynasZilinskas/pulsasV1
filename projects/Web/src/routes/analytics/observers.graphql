@@ -1,0 +1,111 @@
+query ObserverChoices($after: Cursor) {
+    observers(first: 100, after: $after) {
+        edges {
+            node {
+                id
+                name
+                publicKey
+                status
+                uptimeSeconds
+                deviceUptimeSeconds
+            }
+        }
+        pageInfo {
+            hasNextPage
+            endCursor
+        }
+    }
+}
+
+query ObserverActivity(
+    $observerId: ID!
+    $from: Instant!
+    $to: Instant!
+    $filter: MeshObserverActivityFilterInput
+) {
+    observerActivitySummary(observerId: $observerId, from: $from, to: $to, filter: $filter) {
+        __typename
+        ... on MeshObserverNotFoundError {
+            message
+        }
+        ... on MeshObserverActivitySummary {
+            from
+            to
+            historyCoverage
+            intervalSeconds
+            receptionCount
+            wirePacketCount
+            sharedPayloadCount
+            firstArrivedAt
+            lastArrivedAt
+            directHearings {
+                receptionCount
+                advertiserCount
+                lastArrivedAt
+            }
+            snr {
+                sampleCount
+                average
+            }
+            rssi {
+                sampleCount
+                average
+            }
+            packetTypeCounts {
+                packetType
+                count
+            }
+            buckets {
+                from
+                to
+                receptionCount
+                wirePacketCount
+                sharedPayloadCount
+                snr {
+                    sampleCount
+                    average
+                }
+                rssi {
+                    sampleCount
+                    average
+                }
+            }
+        }
+    }
+}
+
+query ObserverOverlap(
+    $observerAId: ID!
+    $observerBId: ID!
+    $from: Instant!
+    $to: Instant!
+    $filter: MeshObserverActivityFilterInput
+    $mode: FloodOverlapMode!
+) {
+    observerFloodOverlap(
+        observerAId: $observerAId
+        observerBId: $observerBId
+        from: $from
+        to: $to
+        filter: $filter
+        mode: $mode
+    ) {
+        __typename
+        ... on MeshObserverFloodOverlapNotFoundError {
+            message
+        }
+        ... on MeshObserverFloodOverlap {
+            observerAId
+            observerBId
+            from
+            to
+            historyCoverage
+            mode
+            onlyACount
+            onlyBCount
+            bothCount
+            unionCount
+            overlapFraction
+        }
+    }
+}

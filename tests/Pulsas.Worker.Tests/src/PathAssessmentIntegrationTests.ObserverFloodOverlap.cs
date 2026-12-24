@@ -12,12 +12,12 @@ namespace Pulsas.Worker.Tests;
 public partial class PathAssessmentIntegrationTests
 {
     private const string FloodOverlapQuery = """
-        query ($a: ID!, $b: ID!, $from: Instant!, $to: Instant!, $filter: MeshObserverActivityFilterInput) {
-          observerFloodOverlap(observerAId: $a, observerBId: $b, from: $from, to: $to, filter: $filter) {
+        query ($a: ID!, $b: ID!, $from: Instant!, $to: Instant!, $filter: MeshObserverActivityFilterInput, $mode: FloodOverlapMode) {
+          observerFloodOverlap(observerAId: $a, observerBId: $b, from: $from, to: $to, filter: $filter, mode: $mode) {
             __typename
             ... on MeshObserverFloodOverlap {
               observerAId observerBId from to historyCoverage
-              onlyACount onlyBCount bothCount unionCount
+              onlyACount onlyBCount bothCount unionCount mode overlapFraction
             }
             ... on MeshObserverFloodOverlapNotFoundError { message missingObserverIds }
           }
@@ -112,6 +112,46 @@ public partial class PathAssessmentIntegrationTests
         Assert.Equal(from, overlap.GetProperty("from").GetDateTimeOffset());
         Assert.Equal(to, overlap.GetProperty("to").GetDateTimeOffset());
         AssertFloodOverlap(overlap, 3, 1, 1);
+        Assert.Equal("WIRE_PACKET", overlap.GetProperty("mode").GetString());
+        const string payloadMode = "SHARED_PAYLOAD";
+        var payloads = FloodOverlapResult(await ReadAsync(a, b, mode: payloadMode));
+        Assert.Equal("SHARED_PAYLOAD", payloads.GetProperty("mode").GetString());
+        AssertFloodOverlap(payloads, 2, 0, 1);
+        AssertFloodOverlap(FloodOverlapResult(await ReadAsync(b, a, mode: payloadMode)), 0, 2, 1);
+        AssertFloodOverlap(
+            FloodOverlapResult(
+                await ReadAsync(
+                    a,
+                    b,
+                    new { regionCodes = new[] { "TST" }, packetTypes = new[] { "ADVERT" } },
+                    mode: payloadMode
+                )
+            ),
+            0,
+            0,
+            1
+        );
+        AssertFloodOverlap(
+            FloodOverlapResult(
+                await ReadAsync(
+                    a,
+                    b,
+                    new { regionCodes = new[] { "ALT" }, packetTypes = new[] { "TRACE" } },
+                    mode: payloadMode
+                )
+            ),
+            0,
+            0,
+            0
+        );
+        var legacy = FloodOverlapQuery
+            .Replace(", $mode: FloodOverlapMode", "", StringComparison.Ordinal)
+            .Replace(", mode: $mode", "", StringComparison.Ordinal);
+        Assert.Equal(
+            overlap,
+            FloodOverlapResult(await ReadAsync(a, b, query: legacy)),
+            JsonElement.DeepEquals
+        );
         AssertFloodOverlap(FloodOverlapResult(await ReadAsync(b, a)), 1, 3, 1);
         AssertFloodOverlap(
             FloodOverlapResult(
@@ -278,7 +318,8 @@ public partial class PathAssessmentIntegrationTests
             object? filter = null,
             DateTimeOffset? until = null,
             string query = FloodOverlapQuery,
-            CancellationToken? requestToken = null
+            CancellationToken? requestToken = null,
+            string? mode = null
         ) =>
             PostGraphqlQueryAsync(
                 client,
@@ -287,6 +328,7 @@ public partial class PathAssessmentIntegrationTests
                 {
                     a = observerAId,
                     b = observerBId,
+                    mode,
                     from = InstantPattern.ExtendedIso.Format(Instant.FromDateTimeOffset(from)),
                     to = InstantPattern.ExtendedIso.Format(Instant.FromDateTimeOffset(until ?? to)),
                     filter,
@@ -321,6 +363,15 @@ public partial class PathAssessmentIntegrationTests
         Assert.Equal(onlyB, overlap.GetProperty("onlyBCount").GetInt64());
         Assert.Equal(both, overlap.GetProperty("bothCount").GetInt64());
         Assert.Equal(onlyA + onlyB + both, overlap.GetProperty("unionCount").GetInt64());
+        var fraction = overlap.GetProperty("overlapFraction");
+        if (onlyA + onlyB + both == 0)
+        {
+            Assert.Equal(JsonValueKind.Null, fraction.ValueKind);
+        }
+        else
+        {
+            Assert.Equal((double)both / (onlyA + onlyB + both), fraction.GetDouble(), 12);
+        }
     }
 
     private static void AssertMissingObservers(JsonElement overlap, Guid[] missing)

@@ -311,6 +311,169 @@ test("Mesh traffic separates empty history from failure and carries its exact se
     });
 });
 
+test("Observer activity pins both observers and flood overlap to one selection and recovers from missing data", async () => {
+    await withShell({ viewport: { width: 320, height: 640 } }, async (page) => {
+        const hill = "706d69b6-fba0-4d4a-8d55-f92bac784777";
+        const river = "22773009-2e47-4e15-95bb-f57d79725dff";
+        const observers = {
+            edges: [
+                {
+                    node: {
+                        id: hill,
+                        name: "Hilltop",
+                        publicKey: "AA".repeat(32),
+                        status: "ONLINE",
+                        deviceUptimeSeconds: 950,
+                        uptimeSeconds: 240,
+                    },
+                },
+                {
+                    node: {
+                        id: river,
+                        name: "Riverside",
+                        publicKey: "BB".repeat(32),
+                        status: "STALE",
+                        deviceUptimeSeconds: 10,
+                        uptimeSeconds: null,
+                    },
+                },
+            ],
+            pageInfo: { hasNextPage: false, endCursor: null },
+        };
+        let fail = true;
+        let choices = 0;
+        const reads = [];
+        await page.route("**/graphql", async (route) => {
+            const { operationName, variables } = route.request().postDataJSON();
+            if (operationName === "ObserverChoices") {
+                choices++;
+                return route.fulfill({ json: { data: { observers } } });
+            }
+            if (operationName === "PacketFilterOptions") {
+                const regions = {
+                    edges: [{ node: { code: "KUN" } }],
+                    pageInfo: observers.pageInfo,
+                };
+                return route.fulfill({ json: { data: { observers, regions } } });
+            }
+            if (!["ObserverActivity", "ObserverOverlap"].includes(operationName))
+                return route.fallback();
+            reads.push(variables);
+            const { from, to, observerAId, observerBId, mode } = variables;
+            const range = { from, to, historyCoverage: "UNKNOWN" };
+            const missing = { average: null, sampleCount: 0 };
+            const data =
+                operationName === "ObserverActivity"
+                    ? {
+                          observerActivitySummary: {
+                              ...range,
+                              __typename: "MeshObserverActivitySummary",
+                              intervalSeconds: 900,
+                              receptionCount: 0,
+                              wirePacketCount: 0,
+                              sharedPayloadCount: 0,
+                              firstArrivedAt: null,
+                              lastArrivedAt: null,
+                              directHearings: {
+                                  receptionCount: 0,
+                                  advertiserCount: 0,
+                                  lastArrivedAt: null,
+                              },
+                              snr: missing,
+                              rssi: missing,
+                              packetTypeCounts: [],
+                              buckets: [],
+                          },
+                      }
+                    : {
+                          observerFloodOverlap: fail
+                              ? {
+                                    __typename: "MeshObserverFloodOverlapNotFoundError",
+                                    message: "Observer unavailable",
+                                }
+                              : {
+                                    ...range,
+                                    __typename: "MeshObserverFloodOverlap",
+                                    observerAId,
+                                    observerBId,
+                                    mode,
+                                    onlyACount: 0,
+                                    onlyBCount: 0,
+                                    bothCount: 0,
+                                    unionCount: 0,
+                                    overlapFraction: null,
+                                },
+                      };
+            return route.fulfill({ json: { data } });
+        });
+        await page.goto(`${origin}/analytics`);
+        await assertSection(page, "Analytics");
+        assert.equal(choices, 0);
+        const view = page.getByRole("tab", { name: "Observers" });
+        await page.getByRole("tab", { name: "Path quality" }).press("End");
+        await view.press("Enter");
+        const select = async (label, value) => {
+            const trigger = page.getByRole("combobox", { name: label });
+            await trigger.press("Enter");
+            await page.getByRole("option", { name: value, exact: true }).click();
+        };
+        await page.getByRole("combobox", { name: /Observer A/ }).waitFor();
+        assert.deepEqual(reads, []);
+        await select(/Observer A/, "Hilltop");
+        await page.getByText(/Hilltop: No stored receptions/).waitFor();
+        assert.equal(reads.length, 1);
+        await page.getByRole("combobox", { name: /Observer B/ }).press("Enter");
+        assert.equal(await page.getByRole("option", { name: "Hilltop" }).count(), 0);
+        await page.getByRole("option", { name: "Riverside" }).click();
+        await page.getByRole("alert").getByText("Couldn’t load observer activity").waitFor();
+        assert.equal(await page.getByRole("table", { name: "Recorded activity" }).count(), 0);
+        fail = false;
+        await page.getByRole("button", { name: "Retry activity" }).click();
+        const empty = page.getByText(/Overlap is undefined/);
+        await empty.waitFor();
+        const overlap = page.getByRole("region", { name: "Flood overlap" });
+        assert.doesNotMatch(await overlap.innerText(), /%/);
+        await page.getByRole("row", { name: "Connection uptime (s) 240 —" }).waitFor();
+        await page.getByRole("radio", { name: "30d" }).click();
+        await empty.waitFor();
+        for (const [label, value] of [
+            [/Receiving region/, "KUN"],
+            [/Packet type/, "Group text"],
+            [/Flood comparison/, "Shared flood payloads"],
+        ]) {
+            await select(label, value);
+            await empty.waitFor();
+        }
+        await page.getByRole("button", { name: "Swap observers" }).press("Space");
+        await page.getByRole("row", { name: "Connection uptime (s) — 240" }).waitFor();
+        const latest = reads.slice(-3);
+        const comparison = latest.find((read) => read.observerAId);
+        const { from, to } = comparison;
+        const range = { from, to, filter: { regionCodes: ["KUN"], packetTypes: ["GROUP_TEXT"] } };
+        assert.equal(Date.parse(to) - Date.parse(from), 30 * 86400000);
+        assert.deepEqual(comparison, {
+            ...range,
+            observerAId: river,
+            observerBId: hill,
+            mode: "SHARED_PAYLOAD",
+        });
+        for (const observerId of [hill, river])
+            assert.deepEqual(
+                latest.find((read) => read.observerId === observerId),
+                { ...range, observerId },
+            );
+        await assertNoOverflow(page);
+        await page.getByRole("tab", { name: "Path quality" }).click();
+        await assertSection(page, "Analytics");
+        await view.click();
+        await page.getByRole("radio", { name: "30d", checked: true }).waitFor();
+        await empty.waitFor();
+        await select(/Observer B/, "No comparison");
+        await page.getByRole("row", { name: "Device uptime (s) 10" }).waitFor();
+        assert.equal(await overlap.count(), 0);
+    });
+});
+
 test("desktop header reaches every section and keeps an understated footer at the bottom", async () => {
     await withShell({ viewport: { width: 1440, height: 900 } }, async (page) => {
         const nav = page.getByRole("navigation", { name: "Main navigation" });

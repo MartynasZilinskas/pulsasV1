@@ -1,8 +1,8 @@
 using System.Data;
 using Funcky.Monads;
 using Microsoft.EntityFrameworkCore;
-using NodaTime;
-using Pulsas.Persistence.Analytics;
+using Pulsas.Persistence;
+using Pulsas.Persistence.Receptions;
 using static Pulsas.PacketProcessing.Contracts.Paths.IMeshTrafficReadManager;
 
 namespace Pulsas.PacketProcessing.Core.Paths;
@@ -27,6 +27,8 @@ public partial class MeshTrafficReadManager
             .Select(row => new
             {
                 row.ArrivedAt,
+                row.PacketId,
+                ContentId = (Guid?)row.Packet!.ContentId,
                 Snr = row.Signal.Snr > double.NegativeInfinity
                 && row.Signal.Snr < double.PositiveInfinity
                     ? Convert.ToDecimal(row.Signal.Snr!.Value.ToString())
@@ -37,6 +39,16 @@ public partial class MeshTrafficReadManager
             .Select(group => new
             {
                 Receptions = group.LongCount(),
+                Packets = group
+                    .Where(row => row.PacketId != null)
+                    .Select(row => row.PacketId)
+                    .Distinct()
+                    .LongCount(),
+                Payloads = group
+                    .Where(row => row.ContentId != null)
+                    .Select(row => row.ContentId)
+                    .Distinct()
+                    .LongCount(),
                 First = group.Min(row => row.ArrivedAt),
                 Last = group.Max(row => row.ArrivedAt),
                 SnrCount = group.LongCount(row => row.Snr != null),
@@ -61,16 +73,17 @@ public partial class MeshTrafficReadManager
             : await ReadPacketTypeCountsAsync(receptions, cancellationToken);
         var buckets = totals is null
             ? []
-            : await receptions
-                .GroupBy(row =>
-                    ArrivalBuckets.Bin(input.BucketWidth, row.ArrivedAt, NodaConstants.UnixEpoch)
-                )
-                .Select(group => new ReceptionBucket(group.Key, group.LongCount()))
-                .ToArrayAsync(cancellationToken);
+            : await ReadBucketsAsync(receptions, input.BucketWidth, cancellationToken);
+        var direct =
+            totals is not null && input.IncludeDirectHearings
+                ? await ReadDirectAsync(db, receptions, cancellationToken)
+                : new DirectHearings(0, 0, default);
         await transaction.CommitAsync(cancellationToken);
         return Option.Some(
             new ObserverActivity(
                 totals?.Receptions ?? 0,
+                totals?.Packets ?? 0,
+                totals?.Payloads ?? 0,
                 Option.FromNullable(totals?.First),
                 Option.FromNullable(totals?.Last),
                 ReadSnrMean(totals?.SnrCount ?? 0, totals?.SnrAverage),
@@ -81,8 +94,48 @@ public partial class MeshTrafficReadManager
                         row.Count
                     )),
                 ],
-                [.. buckets]
+                buckets,
+                direct
             )
+        );
+    }
+
+    private static async Task<DirectHearings> ReadDirectAsync(
+        TrackingDbContext db,
+        IQueryable<MeshPacketReception> receptions,
+        CancellationToken cancellationToken
+    )
+    {
+        // A stored observation may predate this window. Check admission per hearing.
+        var direct =
+            from r in receptions
+            join o in db.NeighbourObservations
+                on new { r.PacketId, r.ObserverId } equals new
+                {
+                    PacketId = (Guid?)o.SourcePacketId,
+                    o.ObserverId,
+                }
+            join assessment in db.ReceptionPathAssessments on r.Id equals assessment.ReceptionId
+            join advertiser in db.MeshNodes on o.AdvertiserNodeId equals advertiser.Id
+            where
+                o.FirstHopPrefix == null
+                && assessment.AdmitsNeighbourEvidence
+                && r.Association != PacketAssociation.Unverified
+                && advertiser.PublicKey != r.Observer.PublicKey
+            select new { o.AdvertiserNodeId, r.ArrivedAt };
+        var counts = await direct
+            .GroupBy(_ => 1)
+            .Select(g => new
+            {
+                Receptions = g.LongCount(),
+                Advertisers = g.Select(x => x.AdvertiserNodeId).Distinct().LongCount(),
+                Last = g.Max(x => x.ArrivedAt),
+            })
+            .SingleOrDefaultAsync(cancellationToken);
+        return new(
+            counts?.Receptions ?? 0,
+            counts?.Advertisers ?? 0,
+            Option.FromNullable(counts?.Last)
         );
     }
 }

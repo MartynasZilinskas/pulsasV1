@@ -20,4 +20,8 @@ public class ObserverFloodOverlap(ObserverFloodOverlapInput input, FloodOverlapC
     public long OnlyBCount => counts.OnlyBCount;
     public long BothCount => counts.BothCount;
     public long UnionCount => counts.UnionCount;
+    public FloodOverlapMode Mode => input.Mode;
+
+    [GraphQLDescription("Intersection divided by union, or null for an empty union.")]
+    public double? OverlapFraction => UnionCount == 0 ? null : (double)BothCount / UnionCount;
 }

@@ -15,9 +15,12 @@ import { ArrivalRange, TrafficTrends } from "./traffic-trends";
 import { useMeshTraffic } from "./use-mesh-traffic";
 import "./mesh-traffic.css";
 
-const types = Object.values(packetTypes).map(([value, label]) => ({ value, label }));
+export const packetTypeChoices = [
+    { value: "" as const, label: "All types" },
+    ...Object.values(packetTypes).map(([value, label]) => ({ value, label })),
+];
 
-function filterChoices(
+export function filterChoices(
     all: string,
     options: { value: string; label: string }[] = [],
     selected: string,
@@ -85,7 +88,7 @@ export function MeshTraffic({ active }: { active: boolean }) {
                 />
                 <ListFilter<MeshPacketType | "">
                     label="Packet type"
-                    items={[{ value: "", label: "All types" }, ...types]}
+                    items={packetTypeChoices}
                     value={type}
                     onChange={setType}
                 />

@@ -151,13 +151,14 @@ type Query {
     to: Instant!
     filter: MeshObserverActivityFilterInput
   ): MeshObserverActivitySummaryResult @cost(weight: "12001")
-  "Observed overlap of distinct exact wire packets with Flood or TransportFlood routing in the [from, to) server-arrival window, up to 30 days. Nonoverlap does not measure packet loss."
+  "Distinct Flood and TransportFlood overlap in [from, to) server arrivals, up to 30 days. Defaults to exact wire packets; shared payloads collapse alternate paths. Nonoverlap does not measure packet loss."
   observerFloodOverlap(
     observerAId: ID!
     observerBId: ID!
     from: Instant!
     to: Instant!
     filter: MeshObserverActivityFilterInput
+    mode: FloodOverlapMode
   ): MeshObserverFloodOverlapResult @cost(weight: "12001")
   "Directed evidence by type in [from, to) server arrivals. Listener identity and signal samples belong only to directly received adverts."
   meshNodeNeighbours(nodeId: ID!, from: Instant!, to: Instant!): [MeshNeighbourLink!]!
@@ -353,6 +354,12 @@ type MeshChannelNotFoundError {
   message: String!
 }
 
+type MeshDirectHearings {
+  receptionCount: Long!
+  advertiserCount: Long!
+  lastArrivedAt: Instant
+}
+
 type MeshNeighbourLink {
   fromId: ID!
   toId: ID
@@ -455,6 +462,10 @@ type MeshObserverActivityBucket {
   from: Instant!
   to: Instant!
   receptionCount: Long!
+  wirePacketCount: Long!
+  sharedPayloadCount: Long!
+  snr: MeshTrafficSignalSummary!
+  rssi: MeshTrafficSignalSummary!
 }
 
 type MeshObserverActivitySummary {
@@ -463,6 +474,10 @@ type MeshObserverActivitySummary {
   intervalSeconds: Int!
   historyCoverage: MeshTrafficHistoryCoverage!
   receptionCount: Long!
+  wirePacketCount: Long!
+  sharedPayloadCount: Long!
+  "Admitted zero-hop advert receptions from other nodes, with no last arrival when none match."
+  directHearings: MeshDirectHearings!
   "Earliest matching server arrival, or null when no reception matches."
   firstArrivedAt: Instant
   "Latest matching server arrival, or null when no reception matches."
@@ -511,6 +526,9 @@ type MeshObserverFloodOverlap {
   onlyBCount: Long!
   bothCount: Long!
   unionCount: Long!
+  mode: FloodOverlapMode!
+  "Intersection divided by union, or null for an empty union."
+  overlapFraction: Float
 }
 
 type MeshObserverFloodOverlapNotFoundError {
@@ -1215,6 +1233,11 @@ enum ControlSubtype {
   DISCOVERY_REQUEST
   DISCOVERY_RESPONSE
   UNKNOWN
+}
+
+enum FloodOverlapMode {
+  WIRE_PACKET
+  SHARED_PAYLOAD
 }
 
 enum MeshChannelKind {

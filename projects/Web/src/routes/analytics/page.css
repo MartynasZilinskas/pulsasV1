@@ -158,10 +158,10 @@
     }
 }
 @container analytics (width < 38rem) {
-    .path-quality .analytics-filters {
+    :is(.path-quality, .observer-activity) .analytics-filters {
         grid-template-columns: repeat(2, minmax(0, 1fr));
     }
-    .path-quality .analytics-filters > div:first-child {
+    :is(.path-quality, .observer-activity) .analytics-filters > div:first-child {
         grid-column: 1 / -1;
         justify-self: start;
     }
@@ -171,6 +171,11 @@
     }
 }
 @container analytics (width < 22rem) {
+    .analytics [data-slot="tabs-list"] {
+        justify-content: space-between;
+        gap: 0.5rem;
+        font-size: 0.8125rem;
+    }
     .analytics .analytics-filters {
         grid-template-columns: minmax(0, 1fr);
     }

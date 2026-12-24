@@ -27,10 +27,13 @@ const signals = [
 export function ArrivalRange({ from, to }: Pick<Traffic, "from" | "to">) {
     return (
         <>
-            <time dateTime={from}>{timestamp.format(Date.parse(from))}</time> –{" "}
-            <time dateTime={to}>{timestamp.format(Date.parse(to))}</time>
+            <Arrival value={from} /> – <Arrival value={to} />
         </>
     );
+}
+
+export function Arrival({ value }: { value: string | null }) {
+    return value ? <time dateTime={value}>{timestamp.format(Date.parse(value))}</time> : "—";
 }
 
 function mean({ sampleCount, average }: Traffic["summary"]["snr"], unit: string) {
@@ -39,17 +42,12 @@ function mean({ sampleCount, average }: Traffic["summary"]["snr"], unit: string)
         : `${decimal.format(average)} ${unit}`;
 }
 
-function rate(total: number, hours: number) {
+export function rate(total: number, hours: number) {
     const hourly = total / hours;
     return hourly > 0 && hourly < 0.01 ? "<0.01" : decimal.format(hourly);
 }
 
 export function TrafficTrends({ summary, trend }: Pick<Traffic, "summary" | "trend">) {
-    const { intervalSeconds, buckets, from, to } = trend;
-    const hours = (Date.parse(to) - Date.parse(from)) / 3_600_000;
-    const interval =
-        intervalSeconds < 3600 ? `${intervalSeconds / 60} min` : `${intervalSeconds / 3600} h`;
-    const peak = Math.max(0, ...buckets.map((bucket) => Number(bucket.receptionCount)));
     return (
         <section aria-labelledby="trend-heading">
             <h3 id="trend-heading">Traffic and signal trends</h3>
@@ -59,6 +57,30 @@ export function TrafficTrends({ summary, trend }: Pick<Traffic, "summary" | "tre
                 {" · "}Active regions:{" "}
                 <strong>{packetCount(Number(summary.activeRegionCount))}</strong>
             </p>
+            <TrendSeries summary={summary} trend={trend} />
+        </section>
+    );
+}
+
+export function TrendSeries({
+    summary,
+    trend,
+    observer,
+}: {
+    summary: Pick<
+        Traffic["summary"],
+        "receptionCount" | "wirePacketCount" | "sharedPayloadCount" | "snr" | "rssi"
+    >;
+    trend: Traffic["trend"];
+    observer?: string;
+}) {
+    const { intervalSeconds, buckets, from, to } = trend;
+    const hours = (Date.parse(to) - Date.parse(from)) / 3_600_000;
+    const interval =
+        intervalSeconds < 3600 ? `${intervalSeconds / 60} min` : `${intervalSeconds / 3600} h`;
+    const peak = Math.max(0, ...buckets.map((bucket) => Number(bucket.receptionCount)));
+    return (
+        <>
             <p>
                 Totals and hourly rates cover the full period. A wire packet or shared payload can
                 appear in several buckets but counts only once in the total.
@@ -98,9 +120,16 @@ export function TrafficTrends({ summary, trend }: Pick<Traffic, "summary" | "tre
                 have no samples.
             </p>
             <Collapsible>
-                <CollapsibleTrigger>Bucket details</CollapsibleTrigger>
+                <CollapsibleTrigger>
+                    Bucket details{observer && ` · ${observer}`}
+                </CollapsibleTrigger>
                 <CollapsiblePanel>
-                    <ol className="traffic-details" aria-label="Arrivals by bucket">
+                    <ol
+                        className="traffic-details"
+                        aria-label={
+                            observer ? `Arrivals by bucket · ${observer}` : "Arrivals by bucket"
+                        }
+                    >
                         {buckets.map((bucket) => (
                             <li key={bucket.from}>
                                 <ArrivalRange {...bucket} />
@@ -126,7 +155,7 @@ export function TrafficTrends({ summary, trend }: Pick<Traffic, "summary" | "tre
                     </ol>
                 </CollapsiblePanel>
             </Collapsible>
-        </section>
+        </>
     );
 }
 

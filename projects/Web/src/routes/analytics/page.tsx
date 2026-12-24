@@ -12,6 +12,7 @@ import { NodeLink } from "../nodes/node-link";
 import { packetCount } from "../nodes/observer-values";
 import { ObservationPeriod, observationRange, type Period } from "../observation-period";
 import { MeshTraffic } from "./mesh-traffic";
+import { ObserverActivity } from "./observer-activity";
 import "../nodes/page.css";
 import "./page.css";
 
@@ -38,12 +39,16 @@ export default function AnalyticsPage() {
                 <TabsList aria-label="Analytics view">
                     <TabsTab value="quality">Path quality</TabsTab>
                     <TabsTab value="traffic">Mesh traffic</TabsTab>
+                    <TabsTab value="observers">Observers</TabsTab>
                 </TabsList>
                 <TabsPanel value="quality" className="path-quality" keepMounted>
                     <PathQuality active={view === "quality"} />
                 </TabsPanel>
                 <TabsPanel value="traffic" className="mesh-traffic" keepMounted>
                     <MeshTraffic active={view === "traffic"} />
+                </TabsPanel>
+                <TabsPanel value="observers" className="observer-activity" keepMounted>
+                    <ObserverActivity active={view === "observers"} />
                 </TabsPanel>
             </Tabs>
         </section>

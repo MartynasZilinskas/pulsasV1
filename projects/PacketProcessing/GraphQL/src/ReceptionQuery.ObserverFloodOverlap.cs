@@ -10,7 +10,7 @@ public partial class ReceptionQuery
 {
     [Cost(12_001)]
     [GraphQLDescription(
-        "Observed overlap of distinct exact wire packets with Flood or TransportFlood routing in the [from, to) server-arrival window, up to 30 days. Nonoverlap does not measure packet loss."
+        "Distinct Flood and TransportFlood overlap in [from, to) server arrivals, up to 30 days. Defaults to exact wire packets; shared payloads collapse alternate paths. Nonoverlap does not measure packet loss."
     )]
     public async Task<IObserverFloodOverlapResult?> GetObserverFloodOverlapAsync(
         [GraphQLType(typeof(NonNullType<IdType>))] string observerAId,
@@ -18,6 +18,7 @@ public partial class ReceptionQuery
         Instant from,
         Instant to,
         ObserverActivityFilterInput? filter,
+        FloodOverlapMode? mode,
         [Service] IMeshTrafficReadManager reads,
         CancellationToken cancellationToken
     )
@@ -42,7 +43,8 @@ public partial class ReceptionQuery
             from,
             to,
             window.RegionCodes,
-            window.PacketTypes
+            window.PacketTypes,
+            mode ?? FloodOverlapMode.WirePacket
         );
         var overlap = await reads.ReadObserverFloodOverlapAsync(input, cancellationToken);
         return overlap.Match<IObserverFloodOverlapResult>(

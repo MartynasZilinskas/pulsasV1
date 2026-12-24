@@ -3,6 +3,7 @@ using Funcky.Monads;
 using Microsoft.EntityFrameworkCore;
 using NodaTime;
 using Pulsas.Persistence.Analytics;
+using Pulsas.Persistence.Receptions;
 using static Pulsas.PacketProcessing.Contracts.Paths.IMeshTrafficReadManager;
 
 namespace Pulsas.PacketProcessing.Core.Paths;
@@ -15,14 +16,23 @@ public partial class MeshTrafficReadManager
     )
     {
         await using var db = await dbFactory.CreateDbContextAsync(cancellationToken);
-        var rows = await FilterReceptions(db.MeshPacketReceptions, input.Window)
+        return await ReadBucketsAsync(
+            FilterReceptions(db.MeshPacketReceptions, input.Window),
+            input.BucketWidth,
+            cancellationToken
+        );
+    }
+
+    private static async Task<ImmutableArray<TrendBucket>> ReadBucketsAsync(
+        IQueryable<MeshPacketReception> receptions,
+        Duration bucketWidth,
+        CancellationToken cancellationToken
+    )
+    {
+        var rows = await receptions
             .Select(row => new
             {
-                Bucket = ArrivalBuckets.Bin(
-                    input.BucketWidth,
-                    row.ArrivedAt,
-                    NodaConstants.UnixEpoch
-                ),
+                Bucket = ArrivalBuckets.Bin(bucketWidth, row.ArrivedAt, NodaConstants.UnixEpoch),
                 row.PacketId,
                 ContentId = (Guid?)row.Packet!.ContentId,
                 Snr = row.Signal.Snr > double.NegativeInfinity

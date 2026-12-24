@@ -33,7 +33,7 @@ public partial class MeshTrafficReadManager
             return Either<MissingOverlapObservers, FloodOverlapCounts>.Left(new(missingIds));
         }
 
-        var counts = await FilterReceptions(
+        var floods = FilterReceptions(
                 db.MeshPacketReceptions,
                 new(input.From, input.To, [.. pair], input.RegionCodes, input.PacketTypes)
             )
@@ -43,9 +43,12 @@ public partial class MeshTrafficReadManager
                     row.Packet.RouteType == RouteType.Flood
                     || row.Packet.RouteType == RouteType.TransportFlood
                 )
-            )
-            .GroupBy(row => row.PacketId!.Value)
-            .Select(packet => new
+            );
+        var sets =
+            input.Mode == FloodOverlapMode.SharedPayload
+                ? floods.GroupBy(row => row.Packet!.ContentId)
+                : floods.GroupBy(row => row.PacketId!.Value);
+        var counts = await sets.Select(packet => new
             {
                 HeardByA = packet.Max(row => row.ObserverId == input.ObserverAId ? 1 : 0) == 1,
                 HeardByB = packet.Max(row => row.ObserverId == input.ObserverBId ? 1 : 0) == 1,

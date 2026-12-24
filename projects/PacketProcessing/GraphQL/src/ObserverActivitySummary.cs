@@ -19,6 +19,18 @@ public class ObserverActivitySummary(
     public int IntervalSeconds => intervalSeconds;
     public MeshTrafficHistoryCoverage HistoryCoverage => MeshTrafficHistoryCoverage.Unknown;
     public long ReceptionCount => activity.ReceptionCount;
+    public long WirePacketCount => activity.WirePacketCount;
+    public long SharedPayloadCount => activity.SharedPayloadCount;
+
+    [GraphQLDescription(
+        "Admitted zero-hop advert receptions from other nodes, with no last arrival when none match."
+    )]
+    public MeshDirectHearings DirectHearings =>
+        new(
+            activity.DirectHearings.ReceptionCount,
+            activity.DirectHearings.AdvertiserCount,
+            activity.DirectHearings.LastArrivedAt.ToNullable()
+        );
 
     [GraphQLDescription("Earliest matching server arrival, or null when no reception matches.")]
     public Instant? FirstArrivedAt => activity.FirstArrivedAt.ToNullable();
@@ -44,21 +56,20 @@ public class ObserverActivitySummary(
         ];
 
     [ListSize(AssumedSize = TrafficBuckets.MaximumBuckets)]
-    public ImmutableArray<ObserverActivityBucket> Buckets
-    {
-        get
-        {
-            var counts = activity.Buckets.ToDictionary(row => row.Start, row => row.ReceptionCount);
-            return
-            [
-                .. TrafficBuckets
-                    .Enumerate(from, to, intervalSeconds)
-                    .Select(bucket => new ObserverActivityBucket(
-                        bucket.From,
-                        bucket.To,
-                        counts.GetValueOrDefault(bucket.Start)
-                    )),
-            ];
-        }
-    }
+    public ImmutableArray<ObserverActivityBucket> Buckets =>
+        [
+            .. MeshTrafficTrend
+                .BuildBuckets(from, to, intervalSeconds, activity.Buckets)
+                .Select(b => new ObserverActivityBucket(
+                    b.From,
+                    b.To,
+                    b.ReceptionCount,
+                    b.WirePacketCount,
+                    b.SharedPayloadCount,
+                    b.Snr,
+                    b.Rssi
+                )),
+        ];
 }
+
+public record MeshDirectHearings(long ReceptionCount, long AdvertiserCount, Instant? LastArrivedAt);
