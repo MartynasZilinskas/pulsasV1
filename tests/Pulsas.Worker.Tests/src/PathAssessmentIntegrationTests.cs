@@ -663,6 +663,24 @@ public partial class PathAssessmentIntegrationTests
             item.GetProperty("Selected").GetBoolean()
         );
         Assert.Contains(sourceId, await ReadObservationSourceReceptionsAsync(database, token));
+        var excludedKey = Convert.ToHexStringLower(collision.PublicKey.AsSpan());
+        await AdminAsync(database, 0, ["exclude", excludedKey, "--confirm", excludedKey], token);
+        var stillAmbiguous = await ReceiveAndProcessAsync(
+            database,
+            observer,
+            targetRaw,
+            at.AddSeconds(9),
+            token
+        );
+        using var filtered = await ReadAssessmentAsync(database, stillAmbiguous, token);
+        Assert.Equal(
+            "Ambiguous",
+            filtered.RootElement.GetProperty("Hops")[0].GetProperty("Outcome").GetString()
+        );
+        await using var verifyPolicy = database.CreateDbContext();
+        Assert.False(
+            await verifyPolicy.ResolvedHops.AnyAsync(h => h.ReceptionId == stillAmbiguous, token)
+        );
     }
 
     [PgmqFact]

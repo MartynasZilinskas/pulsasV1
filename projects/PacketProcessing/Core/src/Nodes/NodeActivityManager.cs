@@ -20,7 +20,7 @@ public class NodeActivityManager(
 ) : INodeActivityManager
 {
     private static IQueryable<MeshPacketReception> Adverts(TrackingDbContext db) =>
-        db.RetainedReceptions.Where(row =>
+        db.EligibleReceptions.Where(row =>
             row.Packet != null
             && row.Packet.Content.Type == PacketType.Advert
             && row.Packet.Content.PayloadVersion == MeshCorePacket.SupportedPayloadVersion
@@ -166,9 +166,11 @@ public class NodeActivityManager(
     )
     {
         var admitted = db.NeighbourObservations.Where(o =>
-            db.RetainedReceptions.Any(r =>
+            !db.RestrictedNodes.Any(n => n.Id == o.AdvertiserNodeId)
+            && db.EligibleReceptions.Any(r =>
                 r.PacketId == o.SourcePacketId
                 && r.ObserverId == o.ObserverId
+                && !r.FirstHopInvalidated
                 && r.Association != PacketAssociation.Unverified
                 && db.ReceptionPathAssessments.Any(a =>
                     a.ReceptionId == r.Id && a.AdmitsNeighbourEvidence
@@ -215,19 +217,29 @@ public class NodeActivityManager(
             .MeshNodes.Where(n =>
                 n.Role == NodeRole.Repeater && firstBytes.Contains(n.PublicKey[0])
             )
-            .Select(n => new { n.Id, n.PublicKey })
+            .Select(n => new
+            {
+                n.Id,
+                n.PublicKey,
+                Restricted = db.IdentityPolicies.Any(p => p.PublicKey == n.PublicKey),
+            })
             .ToArrayAsync(cancellationToken);
         var matches = repeaters
             .SelectMany(n =>
-                Prefixes(n.PublicKey).Select(p => (Prefix: Convert.ToHexString(p), n.Id))
+                Prefixes(n.PublicKey)
+                    .Select(p => (Prefix: Convert.ToHexString(p), n.Id, n.Restricted))
             )
-            .ToLookup(match => match.Prefix, match => match.Id);
+            .ToLookup(match => match.Prefix);
         foreach (var hop in forwarded)
         {
             var candidates = matches[Convert.ToHexString(hop.Prefix)];
-            if (candidates.Count() == 1 && candidates.First() != hop.From)
+            if (
+                candidates.Count() == 1
+                && !candidates.First().Restricted
+                && candidates.First().Id != hop.From
+            )
             {
-                links.Add(new Link(hop.From, candidates.First(), hop.Count));
+                links.Add(new Link(hop.From, candidates.First().Id, hop.Count));
             }
         }
         return links;

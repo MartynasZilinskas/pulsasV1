@@ -73,6 +73,7 @@ public class TrafficCompactionManager(
                 r =>
                     r.PacketId != null
                     && !r.AdvertRejectionProcessed
+                    && !r.Suppressed
                     && !db.ReceptionPathAssessments.Any(a =>
                         a.ReceptionId == r.Id && a.HopsProjected
                     ),
@@ -84,7 +85,8 @@ public class TrafficCompactionManager(
         }
         var network = new TrafficTotals();
         var observers = new Dictionary<Guid, TrafficTotals>();
-        var traffic = rows.Select(r => new
+        var eligible = db.EligibleReceptions.Where(r => r.ArrivedAt >= start && r.ArrivedAt < end);
+        var traffic = eligible.Select(r => new
         {
             r.ObserverId,
             r.PacketId,
@@ -103,11 +105,11 @@ public class TrafficCompactionManager(
             network.Add(row.PacketId, row.Content, row.Type, row.Route, row.Rssi, row.Snr);
             observer.Add(row.PacketId, row.Content, row.Type, row.Route, row.Rssi, row.Snr);
         }
-        if (observers.Count == 0)
+        if (observers.Count == 0 && !await rows.AnyAsync(cancellationToken))
         {
             return Outcome.NoEvidence;
         }
-        var floods = ReceptionPredicates.FloodHistory(rows);
+        var floods = ReceptionPredicates.FloodHistory(eligible);
         await PathEvidenceManager.CountQualityAsync(
             db,
             floods,

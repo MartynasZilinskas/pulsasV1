@@ -74,6 +74,7 @@ public class PacketRetentionManager(
                     || (
                         r.PacketId != null
                         && !r.AdvertRejectionProcessed
+                        && !r.Suppressed
                         && !db.ReceptionPathAssessments.Any(a =>
                             a.ReceptionId == r.Id && a.HopsProjected
                         )
@@ -169,6 +170,7 @@ public class PacketRetentionManager(
                     r.ObserverId == observation.ObserverId
                     && r.PacketId == observation.SourcePacketId
                     && !ids.Contains(r.Id)
+                    && !r.FirstHopInvalidated
                     && r.Association != PacketAssociation.Unverified
                     && db.ReceptionPathAssessments.Any(a =>
                         a.ReceptionId == r.Id && a.AdmitsNeighbourEvidence

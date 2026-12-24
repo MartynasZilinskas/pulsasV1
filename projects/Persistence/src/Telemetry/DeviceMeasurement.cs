@@ -12,6 +12,7 @@ public class DeviceMeasurement
     public required MeasurementSource Source { get; init; }
     public required DeviceMetric Metric { get; init; }
     public required decimal Value { get; init; }
+    public bool Removed { get; init; }
     public Instant? SampledAt { get; init; }
     public required Instant ArrivedAt { get; init; }
 }

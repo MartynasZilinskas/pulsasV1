@@ -54,7 +54,7 @@ public partial class PathEvidenceManager(
             cancellationToken
         );
         var arrivals = ReceptionPredicates.Apply(
-            db.RetainedReceptions,
+            db.EligibleReceptions,
             [],
             [],
             [],
@@ -63,7 +63,12 @@ public partial class PathEvidenceManager(
         );
         var node = selection.NodeId;
         var catalogue = await CatalogueAsync(db, cancellationToken);
-        var unique = catalogue.Where(g => g.Count() == 1).ToDictionary(g => g.Key, g => g.Single());
+        var restricted = await db
+            .RestrictedNodes.Select(n => n.Id)
+            .ToHashSetAsync(cancellationToken);
+        var unique = catalogue
+            .Where(g => g.Count() == 1 && !restricted.Contains(g.Single()))
+            .ToDictionary(g => g.Key, g => g.Single());
         var incoming = unique
             .Where(kv => kv.Value == node)
             .Select(kv => Convert.FromHexString(kv.Key))
@@ -85,6 +90,8 @@ public partial class PathEvidenceManager(
             from receiver in known.DefaultIfEmpty()
             where
                 assessment.AdmitsNeighbourEvidence
+                && !r.FirstHopInvalidated
+                && !restricted.Contains(observation.AdvertiserNodeId)
                 && r.Association != PacketAssociation.Unverified
                 && (
                     observation.AdvertiserNodeId == node

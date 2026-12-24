@@ -23,11 +23,17 @@ public class ReportIngestionManager(
     ITransportScopeMatcher? scopes = null
 ) : IReportIngestionManager
 {
-    public Task<Either<IngestReportError, IngestReportResult>> IngestReportAsync(
+    public async Task<Either<IngestReportError, IngestReportResult>> IngestReportAsync(
         IngestReportInput input,
         CancellationToken cancellationToken
-    ) =>
-        PacketProcessingManager
+    )
+    {
+        await using var tx =
+            database.Database.CurrentTransaction == null
+                ? await database.Database.BeginTransactionAsync(cancellationToken)
+                : null;
+        await IdentityGate.AcquireAsync(database, false, cancellationToken);
+        var result = await PacketProcessingManager
             .ProcessReport(input.Report)
             .Match(
                 left: error =>
@@ -38,6 +44,12 @@ public class ReportIngestionManager(
                     ),
                 right: interpreted => StoreReportAsync(input, interpreted, cancellationToken)
             );
+        if (tx != null && result.Match(left: _ => false, right: _ => true))
+        {
+            await tx.CommitAsync(cancellationToken);
+        }
+        return result;
+    }
 
     private async Task<Either<IngestReportError, IngestReportResult>> StoreReportAsync(
         IngestReportInput input,
@@ -46,6 +58,27 @@ public class ReportIngestionManager(
     )
     {
         var outcome = interpreted.Packet;
+        var observerKey = Convert.FromHexString(interpreted.Report.Observer);
+        if (
+            await database.IdentityPolicies.AnyAsync(
+                p => p.Blocked && p.PublicKey == observerKey,
+                cancellationToken
+            )
+            || (
+                outcome is PacketOutcome.Decoded candidate
+                && candidate.Packet.PacketType == PacketType.Advert
+                && await BlockedReports.SignedAsync(
+                    database,
+                    candidate.Packet.PacketType,
+                    candidate.Packet.PayloadVersion,
+                    candidate.Packet.Payload.ToArray(),
+                    cancellationToken
+                )
+            )
+        )
+        {
+            return new IngestReportResult(new IngestReportResult.Suppressed());
+        }
         byte[]? raw = outcome switch
         {
             PacketOutcome.Decoded decoded => [.. decoded.Raw],
@@ -77,7 +110,6 @@ public class ReportIngestionManager(
         }
 
         var now = clock.GetCurrentInstant();
-        var observerKey = Convert.FromHexString(interpreted.Report.Observer);
         var observer = await database.Observers.SingleOrDefaultAsync(
             item => item.PublicKey == observerKey,
             cancellationToken

@@ -13,6 +13,6 @@ public interface IReportReceiver
         DateTimeOffset ArrivedAt
     );
 
-    // Success means durably queued, not interpreted or projected.
+    // Success means durably queued or deliberately discarded under a full-key block.
     Task<Unit> ReceiveReportAsync(ReceiveReportInput input, CancellationToken cancellationToken);
 }

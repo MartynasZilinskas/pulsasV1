@@ -24,7 +24,7 @@ public partial class MeshTrafficReadManager
     )
     {
         await using var db = await dbFactory.CreateDbContextAsync(cancellationToken);
-        var receptions = FilterReceptions(db.RetainedReceptions, input.Window);
+        var receptions = FilterReceptions(db.EligibleReceptions, input.Window);
         await using var transaction = await db.Database.BeginTransactionAsync(
             IsolationLevel.RepeatableRead,
             cancellationToken

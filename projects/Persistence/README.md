@@ -72,6 +72,51 @@ one transaction; the next run replaces the hour from detail. Hop rebuilds also
 invalidate their affected receptions. Failed replacements roll back together
 with the markers. Hourly summaries are not a substitute for source evidence.
 
+## Identity policy and corrections
+
+Stop old writers and apply `IdentityPolicy` before using the matching Worker,
+Gateway and DatabaseSetup. Use a trusted operator environment with the intended
+`ConnectionStrings__pulsas` and the **same** `Paths__MinimumHopPrefixBytes`,
+`Retention__Detail` and `Retention__Total` as the services. The `identity`
+subcommand runs neither migrations nor fixture imports. It defaults to a
+read-only preview. Verify authority, database, full 64-hex public key and
+affected records before repeating the command with `--confirm` and that same
+lowercase key. Omit confirmation to cancel. Never use a prefix or name.
+
+```sh
+dotnet run --project projects/DatabaseSetup -- identity exclude "$key"
+dotnet run --project projects/DatabaseSetup -- identity exclude "$key" --confirm "$key"
+dotnet run --project projects/DatabaseSetup -- identity removeSample "$key" "$measurement_id"
+dotnet run --project projects/DatabaseSetup -- identity invalidateHop "$key" "$reception_id" 0
+dotnet run --project projects/DatabaseSetup -- identity recalculate "$key"
+```
+
+`exclude` keeps evidence and ingestion but suppresses statistical and topology
+participation as observer, verified advertiser, reporter, target or selected
+relay. `include` reverses it. `block` also stops new observer reports, signed
+adverts and discovery, including queued replays. `unblock` removes only the
+block. A separate exclusion remains until `include`. Neither action deletes
+old evidence. A reception already captured when content processing encounters
+a block is terminally suppressed, not a signature failure. Discarded reports
+are not reconstructed on reversal. Shared prefixes remain collision candidates.
+
+`removeSample` requires the target key and the exact device measurement UUID.
+It erases the value, retaining a removed marker for replay protection, and
+refreshes cached uptime when needed. Telemetry statistics and counter intervals
+are calculated from the remaining readings on read. `invalidateHop` requires
+the selected key, reception UUID and zero-based position. Only that selection
+is cleared, including on index rebuild. No other candidate is promoted. These
+corrections are not undone by `include` or `unblock`.
+
+The report shows pre-change counts and policy, proposed effects and completion
+counts. Policy and traffic invalidation commit together **before** rebuilding
+completed hours. On interruption, preview again and use `recalculate` with
+confirmation to retry. The Worker also retries incomplete hours. `PrunedHours`
+is database-wide: once any of an hour's inputs are gone, exact replacement
+is unsafe. Neither expired inputs nor their attribution can be recovered from
+anonymous totals. Do not downgrade after moderation: that drops policy and
+suppression markers.
+
 ## Packet retention
 
 Gateway history and statistics use server arrival at or after `now − Detail`,

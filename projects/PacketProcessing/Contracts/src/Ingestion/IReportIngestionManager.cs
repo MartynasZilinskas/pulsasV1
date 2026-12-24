@@ -14,8 +14,14 @@ public interface IReportIngestionManager
         IPacketProcessingManager.Input Report
     );
 
-    union IngestReportResult(IngestReportResult.Duplicate, IngestReportResult.Captured)
+    union IngestReportResult(
+        IngestReportResult.Duplicate,
+        IngestReportResult.Captured,
+        IngestReportResult.Suppressed
+    )
     {
+        public record Suppressed;
+
         public record Duplicate(Guid ReceptionId);
 
         public record Captured(Guid ReceptionId, Option<PacketContentIdentity> Content)

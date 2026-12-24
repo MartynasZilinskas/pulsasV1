@@ -19,7 +19,7 @@ public partial class MeshTrafficReadManager(IDbContextFactory<TrackingDbContext>
     )
     {
         await using var db = await dbFactory.CreateDbContextAsync(cancellationToken);
-        var receptions = FilterReceptions(db.RetainedReceptions, input.Window);
+        var receptions = FilterReceptions(db.EligibleReceptions, input.Window);
 
         // Totals and breakdowns must see the same snapshot while ingestion continues.
         await using var transaction = await db.Database.BeginTransactionAsync(

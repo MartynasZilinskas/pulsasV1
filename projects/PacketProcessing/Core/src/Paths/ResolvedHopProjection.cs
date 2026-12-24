@@ -37,6 +37,7 @@ public static class ResolvedHopProjection
             await using var transaction = await db.Database.BeginTransactionAsync(
                 cancellationToken
             );
+            await IdentityGate.AcquireAsync(db, false, cancellationToken);
             var page = pending.Where(a => ids.Contains(a.ReceptionId));
             var claimed = await page.ExecuteUpdateAsync(
                 update => update.SetProperty(a => a.HopsProjected, true),

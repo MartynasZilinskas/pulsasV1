@@ -2,7 +2,7 @@ using NodaTime;
 
 namespace Pulsas.Persistence.Paths;
 
-// Write once. Result includes identities and support endpoints, not references to mutable candidates.
+// Processing never reassesses history. Only explicit administrative corrections change Result.
 public class ReceptionPathAssessment
 {
     public Guid ReceptionId { get; init; }

@@ -15,8 +15,10 @@ public interface IObserverStatusManager
         ConcurrentWrite,
     }
 
-    union StatusResult(StatusResult.Ignored, StatusResult.Changed)
+    union StatusResult(StatusResult.Ignored, StatusResult.Changed, StatusResult.Suppressed)
     {
+        public record Suppressed;
+
         public record Ignored;
 
         public record Changed(Guid ObserverId, bool Created);

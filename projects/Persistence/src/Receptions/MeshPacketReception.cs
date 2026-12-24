@@ -20,6 +20,8 @@ public class MeshPacketReception
     public Instant? HeardAt { get; set; }
     public Instant ArrivedAt { get; set; }
     public bool AdvertRejectionProcessed { get; set; }
+    public bool Suppressed { get; set; }
+    public bool FirstHopInvalidated { get; set; }
     public bool TrafficCompacted { get; set; }
     public ReceptionSignal Signal { get; set; } = new();
     public ReceptionReportTimestamp ReportTimestamp { get; set; } = new();

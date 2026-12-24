@@ -34,7 +34,7 @@ public partial class MeshTrafficReadManager
         }
 
         var floods = FilterReceptions(
-                db.RetainedReceptions,
+                db.EligibleReceptions,
                 new(input.From, input.To, [.. pair], input.RegionCodes, input.PacketTypes)
             )
             .Where(row =>

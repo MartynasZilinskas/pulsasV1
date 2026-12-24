@@ -8,7 +8,19 @@ using Pulsas.PacketProcessing.Core.Paths;
 using Pulsas.Persistence;
 using Pulsas.Persistence.Regions;
 
-var builder = Host.CreateApplicationBuilder(args);
+var admin = args.Length > 0 && args[0] == "identity";
+if (
+    !admin
+    && args.Any(a =>
+        a.Equals("identity", StringComparison.OrdinalIgnoreCase)
+        || a.StartsWith("--identity", StringComparison.OrdinalIgnoreCase)
+        || a.StartsWith("--confirm", StringComparison.OrdinalIgnoreCase)
+    )
+)
+{
+    throw new ArgumentException("Use identity as the first argument, without setup flags.");
+}
+var builder = Host.CreateApplicationBuilder(admin ? [] : args);
 var connectionString = builder.Configuration.GetConnectionString("pulsas")
     ?? throw new InvalidOperationException("ConnectionStrings:pulsas is required.");
 using var cancellation = new CancellationTokenSource();
@@ -17,6 +29,16 @@ Console.CancelKeyPress += (_, e) =>
     e.Cancel = true;
     cancellation.Cancel();
 };
+if (admin)
+{
+    Environment.ExitCode = await IdentityCommand.RunAsync(
+        args[1..],
+        builder.Configuration,
+        connectionString,
+        cancellation.Token
+    );
+    return;
+}
 await using var database = new TrackingDbContext(
     TrackingDatabase
         .Configure(new DbContextOptionsBuilder<TrackingDbContext>(), connectionString)

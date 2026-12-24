@@ -2,6 +2,7 @@ using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Metadata;
 using NodaTime;
+using Pulsas.MeshCore.Packets;
 using Pulsas.PacketProcessing.Contracts.Processing;
 using Pulsas.Persistence.Analytics;
 using Pulsas.Persistence.Brokers;
@@ -23,6 +24,26 @@ public class TrackingDbContext(
 ) : DbContext(options)
 {
     private readonly Instant? historyStart = history?.Cutoff;
+    public DbSet<IdentityPolicy> IdentityPolicies => Set<IdentityPolicy>();
+    public IQueryable<MeshNode> RestrictedNodes =>
+        MeshNodes.Where(n => IdentityPolicies.Any(p => p.PublicKey == n.PublicKey));
+
+    // The full signed key occupies the first 32 bytes, even before search projections are backfilled.
+    public IQueryable<StoredPacketContent> VerifiedAdverts =>
+        PacketContents.Where(c =>
+            c.Type == PacketType.Advert
+            && c.PayloadVersion == MeshCorePacket.SupportedPayloadVersion
+            && c.SignatureVerification.Status == Packets.AdvertSignatureStatus.Verified
+        );
+    public IQueryable<MeshPacketReception> EligibleReceptions =>
+        RetainedReceptions.Where(r =>
+            !r.Suppressed
+            && !IdentityPolicies.Any(p => p.PublicKey == r.Observer.PublicKey)
+            && !VerifiedAdverts.Any(c =>
+                c.Id == r.Packet!.ContentId
+                && IdentityPolicies.Any(p => p.PublicKey == IdentityPolicy.Slice(c.Payload, 1, 32))
+            )
+        );
     public IQueryable<MeshPacketReception> RetainedReceptions =>
         historyStart is { } cutoff
             ? MeshPacketReceptions.Where(r => r.ArrivedAt >= cutoff)
@@ -65,6 +86,7 @@ public class TrackingDbContext(
         base.OnModelCreating(model);
         LiveNotifications.Configure(model);
         ChatContentLock.Configure(model);
+        IdentityGate.Configure(model);
         model.HasDbFunction(() => ArrivalBuckets.Bin(default, default, NodaConstants.UnixEpoch));
         model
             .HasDbFunction(() => AssessmentSnapshotText.FromJsonb(string.Empty))

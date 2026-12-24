@@ -46,8 +46,13 @@ public static class ObserverNodes
     {
         while (true)
         {
+            await using var tx = await database.Database.BeginTransactionAsync(cancellationToken);
+            await IdentityGate.AcquireAsync(database, false, cancellationToken);
             var missing = await database
                 .Observers.Where(o => !database.MeshNodes.Any(n => n.PublicKey == o.PublicKey))
+                .Where(o =>
+                    !database.IdentityPolicies.Any(p => p.Blocked && p.PublicKey == o.PublicKey)
+                )
                 .OrderBy(o => o.Id)
                 .Select(o => new { o.PublicKey, o.CreatedAt })
                 .Take(500)
@@ -63,6 +68,7 @@ public static class ObserverNodes
             try
             {
                 await database.SaveChangesAsync(cancellationToken);
+                await tx.CommitAsync(cancellationToken);
             }
             catch (DbUpdateException exception)
                 when (PostgresWriteErrors.NodeKeyConflict(exception))

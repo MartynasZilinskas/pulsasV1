@@ -27,11 +27,25 @@ public class ObserverStatusManager(TrackingDbContext database, IClock clock)
             return Either<StatusError, StatusResult>.Left(StatusError.InvalidStatus);
         }
         var region = input.Context.Region;
+        await using var tx =
+            database.Database.CurrentTransaction == null
+                ? await database.Database.BeginTransactionAsync(cancellationToken)
+                : null;
+        await IdentityGate.AcquireAsync(database, false, cancellationToken);
+        var key = Convert.FromHexString(input.Context.ExpectedObserver);
+        if (
+            await database.IdentityPolicies.AnyAsync(
+                p => p.Blocked && p.PublicKey == key,
+                cancellationToken
+            )
+        )
+        {
+            return new StatusResult(new StatusResult.Suppressed());
+        }
         if (!await database.Regions.AnyAsync(row => row.Code == region, cancellationToken))
         {
             return Either<StatusError, StatusResult>.Left(StatusError.UnknownRegion);
         }
-        var key = Convert.FromHexString(input.Context.ExpectedObserver);
         var observer = await database.Observers.SingleOrDefaultAsync(
             row => row.PublicKey == key,
             cancellationToken
@@ -100,6 +114,10 @@ public class ObserverStatusManager(TrackingDbContext database, IClock clock)
         try
         {
             await database.SaveChangesAsync(cancellationToken);
+            if (tx != null)
+            {
+                await tx.CommitAsync(cancellationToken);
+            }
             return changed
                 ? new StatusResult(new StatusResult.Changed(observer.Id, created))
                 : new StatusResult(new StatusResult.Ignored());

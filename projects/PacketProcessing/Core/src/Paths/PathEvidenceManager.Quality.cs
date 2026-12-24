@@ -23,7 +23,7 @@ public partial class PathEvidenceManager
             cancellationToken
         );
         var floods = ReceptionPredicates.FloodHistory(
-            ReceptionPredicates.Apply(db.RetainedReceptions, [], [], [], window.From, window.To)
+            ReceptionPredicates.Apply(db.EligibleReceptions, [], [], [], window.From, window.To)
         );
         var options = await floods
             .Select(r => new { r.RegionCode, r.ObserverId })
@@ -97,6 +97,9 @@ public partial class PathEvidenceManager
         CancellationToken cancellationToken
     )
     {
+        var restricted = await db
+            .RestrictedNodes.Select(n => n.Id)
+            .ToHashSetAsync(cancellationToken);
         var rows =
             from r in selected
             join p in db.MeshPackets on r.PacketId equals p.Id
@@ -159,6 +162,11 @@ public partial class PathEvidenceManager
                 }
                 foreach (var hop in result.Hops)
                 {
+                    if (hop.Candidates.Any(c => c.Selected && restricted.Contains(c.NodeId)))
+                    {
+                        counts.Excluded++;
+                        continue;
+                    }
                     counts.Record(hop.Outcome);
                     if (hop.Outcome != PathHopOutcome.Ambiguous)
                     {

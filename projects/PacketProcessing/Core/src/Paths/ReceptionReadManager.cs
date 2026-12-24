@@ -519,7 +519,7 @@ public class ReceptionReadManager(
         return
         [
             .. await db
-                .RetainedReceptions.Where(row => keys.Contains(row.ObserverId))
+                .EligibleReceptions.Where(row => keys.Contains(row.ObserverId))
                 .GroupBy(row => row.ObserverId)
                 .Select(group => new ObserverPacketStats(
                     group.Key,
@@ -583,7 +583,7 @@ public class ReceptionReadManager(
         var query = ApplyFilter(
             db,
             policy,
-            db.RetainedReceptions,
+            db.EligibleReceptions,
             filter with
             {
                 ArrivedFrom = from,

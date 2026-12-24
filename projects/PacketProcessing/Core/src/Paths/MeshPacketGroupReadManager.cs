@@ -83,7 +83,7 @@ public partial class MeshPacketGroupReadManager(
         var rows = ReceptionReadManager.ApplyFilter(
             db,
             policy,
-            db.RetainedReceptions,
+            db.EligibleReceptions,
             filter with
             {
                 ArrivedFrom = from,

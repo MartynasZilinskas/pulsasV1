@@ -35,6 +35,7 @@ public class ReportQueueProcessor(
 ) : IReportQueueProcessor
 {
     private union WorkIssue(
+        WorkIssue.Suppressed,
         IngestReportResult.Captured,
         WorkIssue.ConcurrentWrite,
         WorkIssue.RetryableFailure,
@@ -44,6 +45,8 @@ public class ReportQueueProcessor(
     )
     {
         public record ConcurrentWrite;
+
+        public record Suppressed;
 
         public record RetryableFailure(string Reason);
 
@@ -83,6 +86,7 @@ public class ReportQueueProcessor(
             return false;
         }
 
+        await IdentityGate.AcquireAsync(database, false, cancellationToken);
         // Claim/read count survives work rollback, so poison messages cannot retry forever.
         await transaction.CreateSavepointAsync("delivery_work", cancellationToken);
         var issue = await ProcessWorkAsync();
@@ -163,7 +167,17 @@ public class ReportQueueProcessor(
                     cancellationToken
                 );
             }
-            await history.ArchiveAsync(queueName, message.MsgId, cancellationToken);
+            if (issue is WorkIssue.Suppressed)
+            {
+                if (!await queue.DeleteAsync(queueName, message.MsgId, cancellationToken))
+                {
+                    throw new InvalidOperationException("Could not dismiss blocked delivery.");
+                }
+            }
+            else
+            {
+                await history.ArchiveAsync(queueName, message.MsgId, cancellationToken);
+            }
         }
 
         switch (issue)
@@ -351,7 +365,7 @@ public class ReportQueueProcessor(
                 new(input.OriginalReport, context),
                 cancellationToken
             );
-            return await status.Match(
+            return await status.Match<Task<WorkIssue?>>(
                 left: error =>
                     Task.FromResult<WorkIssue?>(
                         error == StatusError.ConcurrentWrite
@@ -360,6 +374,10 @@ public class ReportQueueProcessor(
                     ),
                 right: async result =>
                 {
+                    if (result is StatusResult.Suppressed)
+                    {
+                        return new WorkIssue(new WorkIssue.Suppressed());
+                    }
                     if (result is StatusResult.Changed changed)
                     {
                         await LiveNotifications.PublishObserverAsync(
@@ -396,6 +414,8 @@ public class ReportQueueProcessor(
             {
                 switch (result)
                 {
+                    case IngestReportResult.Suppressed:
+                        return new WorkIssue(new WorkIssue.Suppressed());
                     case IngestReportResult.Duplicate duplicate:
                         logger.LogInformation(
                             "Duplicate reception {ReceptionId} from observer {Observer} via broker {Broker} arriving at {ArrivedAt}",
@@ -425,7 +445,8 @@ public class ReportQueueProcessor(
             return new WorkIssue(new WorkIssue.TerminalFailure("InvalidQueueEnvelope"));
         }
         var reception = await database
-            .MeshPacketReceptions.Include(row => row.Packet)
+            .MeshPacketReceptions.Include(row => row.Observer)
+            .Include(row => row.Packet)
                 .ThenInclude(packet => packet!.Content)
             .SingleOrDefaultAsync(row => row.Id == work.ReceptionId, cancellationToken);
         if (reception?.Packet is not { } packet)
@@ -442,6 +463,25 @@ public class ReportQueueProcessor(
             return null;
         }
         var content = packet.Content;
+        if (
+            reception.Suppressed
+            || await database.IdentityPolicies.AnyAsync(
+                p => p.Blocked && p.PublicKey == reception.Observer.PublicKey,
+                cancellationToken
+            )
+            || await BlockedReports.SignedAsync(
+                database,
+                content.Type,
+                content.PayloadVersion,
+                content.Payload,
+                cancellationToken
+            )
+        )
+        {
+            reception.Suppressed = true;
+            await database.SaveChangesAsync(cancellationToken);
+            return new WorkIssue(new WorkIssue.Suppressed());
+        }
         AddedPublicMessage? addedMessage = null;
         if (
             packet.Type == PacketType.GroupText

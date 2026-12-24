@@ -29,6 +29,11 @@ public class AdvertNodeManager(TrackingDbContext database, IClock clock) : IAdve
     )
     {
         cancellationToken.ThrowIfCancellationRequested();
+        await using var tx =
+            database.Database.CurrentTransaction == null
+                ? await database.Database.BeginTransactionAsync(cancellationToken)
+                : null;
+        await IdentityGate.AcquireAsync(database, false, cancellationToken);
         // Interpretation records are constructible by callers; verify the signed bytes here.
         var result = await AdvertCodec
             .ValidateSignature(input.Advert)
@@ -57,6 +62,10 @@ public class AdvertNodeManager(TrackingDbContext database, IClock clock) : IAdve
                         cancellationToken
                     )
             );
+        if (tx != null && result.Match(left: _ => false, right: _ => true))
+        {
+            await tx.CommitAsync(cancellationToken);
+        }
         return result.Select(_ => Unit.Value);
     }
 
@@ -65,6 +74,10 @@ public class AdvertNodeManager(TrackingDbContext database, IClock clock) : IAdve
         CancellationToken cancellationToken
     )
     {
+        await using var transaction = database.Database.CurrentTransaction is null
+            ? await database.Database.BeginTransactionAsync(cancellationToken)
+            : null;
+        await IdentityGate.AcquireAsync(database, false, cancellationToken);
         var stored = await database
             .MeshPacketReceptions.Where(row =>
                 row.Id == receptionId
@@ -76,6 +89,7 @@ public class AdvertNodeManager(TrackingDbContext database, IClock clock) : IAdve
             .Select(row => new
             {
                 row.ArrivedAt,
+                ObserverKey = row.Observer.PublicKey,
                 ReporterKey = row.Association == PacketAssociation.Unverified
                     ? null
                     : row.Observer.PublicKey,
@@ -109,16 +123,26 @@ public class AdvertNodeManager(TrackingDbContext database, IClock clock) : IAdve
             .Select(value => value with { PacketId = stored.Id });
         var target = Convert.FromHexString(key);
         if (
+            await database.IdentityPolicies.AnyAsync(
+                p => p.Blocked && (p.PublicKey == target || p.PublicKey == stored.ObserverKey),
+                cancellationToken
+            )
+        )
+        {
+            return Option<Guid>.None;
+        }
+        if (
             advert is not { RoleCode: (int)NodeRole.Sensor, Sensor: { } reading }
             || metadata == Option<Metadata>.None
         )
         {
-            return await PersistAsync(target, advert.Timestamp, metadata, cancellationToken);
+            var change = await PersistAsync(target, advert.Timestamp, metadata, cancellationToken);
+            if (transaction != null && change.Match(left: _ => false, right: _ => true))
+            {
+                await transaction.CommitAsync(cancellationToken);
+            }
+            return change;
         }
-
-        await using var transaction = database.Database.CurrentTransaction is null
-            ? await database.Database.BeginTransactionAsync(cancellationToken)
-            : null;
         var result = await PersistAsync(target, advert.Timestamp, metadata, cancellationToken);
         if (result.Match(left: _ => true, right: _ => false))
         {
@@ -189,6 +213,15 @@ public class AdvertNodeManager(TrackingDbContext database, IClock clock) : IAdve
         CancellationToken cancellationToken
     )
     {
+        if (
+            await database.IdentityPolicies.AnyAsync(
+                p => p.Blocked && p.PublicKey == key,
+                cancellationToken
+            )
+        )
+        {
+            return Option<Guid>.None;
+        }
         var now = clock.GetCurrentInstant();
         var existing = await database
             .MeshNodes.Where(node => node.PublicKey == key)

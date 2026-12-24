@@ -60,7 +60,8 @@ public class PersistenceModelTests
             .Model.GetEntityTypes()
             .Where(entity => entity.FindProperty("Id") is not null)
             .ToArray();
-        Assert.Equal(18, entities.Length);
+        Assert.Equal(19, entities.Length);
+        Assert.Single(entities, entity => entity.ClrType == typeof(IdentityGate));
         var measurement = Assert.Single(entities, entity =>
             entity.ClrType == typeof(DeviceMeasurement)
         );

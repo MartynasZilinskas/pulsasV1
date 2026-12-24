@@ -334,6 +334,30 @@ namespace Pulsas.Persistence.Migrations
                 b.ToTable("chat_messages", (string)null);
             });
 
+            modelBuilder.Entity("Pulsas.Persistence.IdentityGate", b =>
+            {
+                b.Property<int>("Id").HasColumnType("integer");
+
+                b.HasKey("Id");
+
+                b.ToTable("identity_gate", (string)null);
+
+                b.HasData(new { Id = 1 });
+            });
+
+            modelBuilder.Entity("Pulsas.Persistence.IdentityPolicy", b =>
+            {
+                b.Property<byte[]>("PublicKey").HasColumnType("bytea");
+
+                b.Property<bool>("Blocked").HasColumnType("boolean");
+
+                b.Property<bool>("Excluded").HasColumnType("boolean");
+
+                b.HasKey("PublicKey");
+
+                b.ToTable("identity_policies", (string)null);
+            });
+
             modelBuilder.Entity("Pulsas.Persistence.Nodes.MeshNode", b =>
             {
                 b.Property<Guid>("Id").HasColumnType("uuid");
@@ -895,6 +919,8 @@ namespace Pulsas.Persistence.Migrations
 
                 b.Property<string>("DecodeError").HasColumnType("text");
 
+                b.Property<bool>("FirstHopInvalidated").HasColumnType("boolean");
+
                 b.Property<Instant?>("HeardAt").HasColumnType("timestamp with time zone");
 
                 b.Property<Guid>("ObserverId").HasColumnType("uuid");
@@ -906,6 +932,8 @@ namespace Pulsas.Persistence.Migrations
                 b.Property<byte[]>("ReceptionIdentity").HasColumnType("bytea");
 
                 b.Property<string>("RegionCode").IsRequired().HasColumnType("text");
+
+                b.Property<bool>("Suppressed").HasColumnType("boolean");
 
                 b.Property<bool>("TrafficCompacted").HasColumnType("boolean");
 
@@ -1048,6 +1076,8 @@ namespace Pulsas.Persistence.Migrations
                 b.Property<string>("Metric").IsRequired().HasColumnType("text");
 
                 b.Property<Guid>("NodeId").HasColumnType("uuid");
+
+                b.Property<bool>("Removed").HasColumnType("boolean");
 
                 b.Property<Guid?>("ReporterNodeId").HasColumnType("uuid");
 

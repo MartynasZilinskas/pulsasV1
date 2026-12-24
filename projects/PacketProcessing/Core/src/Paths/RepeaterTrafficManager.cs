@@ -59,7 +59,11 @@ public class RepeaterTrafficManager(
     )
     {
         var hops = ResolvedHopManager.Active(db, policy).Where(h => h.NodeId == filter.NodeId);
-        var selected = Floods(db, rows).Where(s => hops.Any(h => h.ReceptionId == s.Reception.Id));
+        var selected = Floods(db, rows)
+            .Where(s =>
+                hops.Any(h => h.ReceptionId == s.Reception.Id)
+                && db.EligibleReceptions.Any(r => r.Id == s.Reception.Id)
+            );
         selected = filter.Kind switch
         {
             ForwardingKind.NonAdvert => selected.Where(s => s.Packet.Type != PacketType.Advert),
@@ -106,7 +110,7 @@ public class RepeaterTrafficManager(
             return Option<Traffic>.None;
         }
         var arrivals = ReceptionPredicates.Apply(
-            db.RetainedReceptions,
+            db.EligibleReceptions,
             [],
             [],
             [],

@@ -41,6 +41,10 @@ public class NodeTelemetryManager(IDbContextFactory<TrackingDbContext> factory)
         var to = ReceptionPredicates.StoredBoundary(selection.Buckets[^1].To);
         var rows = db
             .DeviceMeasurements.AsNoTracking()
+            .Where(m =>
+                !m.Removed
+                && !db.RestrictedNodes.Any(n => n.Id == m.NodeId || n.Id == m.ReporterNodeId)
+            )
             .Where(r => r.NodeId == selection.NodeId && r.SampledAt < to);
         var baselines = await rows.Where(r => r.SampledAt < from)
             .GroupBy(r => new { r.Metric, r.Source })
@@ -177,7 +181,7 @@ public class NodeTelemetryManager(IDbContextFactory<TrackingDbContext> factory)
         var from = ReceptionPredicates.StoredBoundary(selection.Buckets[0].From);
         var to = ReceptionPredicates.StoredBoundary(selection.Buckets[^1].To);
         var direct = ReceptionPredicates
-            .DirectAdverts(db, db.RetainedReceptions)
+            .DirectAdverts(db, db.EligibleReceptions)
             .Where(x => x.AdvertiserNodeId == selection.NodeId && x.Reception.ArrivedAt < to)
             .Select(x => x.Reception);
         var signals = new Dictionary<(Guid, string), TelemetrySeries>();

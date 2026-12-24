@@ -320,6 +320,7 @@ public class PathAssessmentManager(TrackingDbContext database, IClock clock, Hop
             .Select(n => new
             {
                 IsCatalogue = true,
+                Restricted = database.IdentityPolicies.Any(p => p.PublicKey == n.PublicKey),
                 Id = n.Id,
                 Key = n.PublicKey,
                 PacketId = (Guid?)null,
@@ -330,17 +331,24 @@ public class PathAssessmentManager(TrackingDbContext database, IClock clock, Hop
             });
         var admitted =
             from observation in database.NeighbourObservations
-            join assessment in database.ReceptionPathAssessments
-                on observation.SourceReceptionId equals assessment.ReceptionId
+            from reception in database
+                .MeshPacketReceptions.Where(r =>
+                    r.PacketId == observation.SourcePacketId
+                    && r.ObserverId == observation.ObserverId
+                    && !r.FirstHopInvalidated
+                    && r.Association != PacketAssociation.Unverified
+                    && database.ReceptionPathAssessments.Any(a =>
+                        a.ReceptionId == r.Id && a.AdmitsNeighbourEvidence
+                    )
+                )
+                .OrderByDescending(r => r.Id == observation.SourceReceptionId)
+                .ThenBy(r => r.Id)
+                .Take(1)
             join source in database.MeshPackets on observation.SourcePacketId equals source.Id
             join node in database.MeshNodes on observation.AdvertiserNodeId equals node.Id
             join observer in database.Observers on observation.ObserverId equals observer.Id
-            join reception in database.MeshPacketReceptions
-                on observation.SourceReceptionId equals reception.Id
             where
-                assessment.AdmitsNeighbourEvidence
-                && reception.Association != PacketAssociation.Unverified
-                && source.ContentId != contentId
+                source.ContentId != contentId
                 && (
                     node.PublicKey == advertiserKey
                     || (node.Role == NodeRole.Repeater && pathBytes.Contains(node.PublicKey[0]))
@@ -354,10 +362,13 @@ public class PathAssessmentManager(TrackingDbContext database, IClock clock, Hop
             select new
             {
                 IsCatalogue = false,
+                Restricted = database.IdentityPolicies.Any(p =>
+                    p.PublicKey == node.PublicKey || p.PublicKey == observer.PublicKey
+                ),
                 Id = observation.Id,
                 Key = node.PublicKey,
                 PacketId = (Guid?)observation.SourcePacketId,
-                ReceptionId = (Guid?)observation.SourceReceptionId,
+                ReceptionId = (Guid?)reception.Id,
                 ContentId = (Guid?)source.ContentId,
                 ObserverKey = (byte[]?)observer.PublicKey,
                 Prefix = observation.FirstHopPrefix,
@@ -366,7 +377,11 @@ public class PathAssessmentManager(TrackingDbContext database, IClock clock, Hop
         return new(
             [
                 .. rows.Where(r => r.IsCatalogue)
-                    .Select(r => new CatalogueNode(r.Id, Convert.ToHexStringLower(r.Key))),
+                    .Select(r => new CatalogueNode(
+                        r.Id,
+                        Convert.ToHexStringLower(r.Key),
+                        r.Restricted
+                    )),
             ],
             [
                 .. rows.Where(r => !r.IsCatalogue)
@@ -377,7 +392,8 @@ public class PathAssessmentManager(TrackingDbContext database, IClock clock, Hop
                         r.ContentId!.Value,
                         Convert.ToHexStringLower(r.Key),
                         Convert.ToHexStringLower(r.ObserverKey!),
-                        Option.FromNullable(r.Prefix).Select(Convert.ToHexStringLower)
+                        Option.FromNullable(r.Prefix).Select(Convert.ToHexStringLower),
+                        r.Restricted
                     )),
             ]
         );
@@ -501,10 +517,31 @@ public class PathAssessmentManager(TrackingDbContext database, IClock clock, Hop
             position + 1 == sets.Length ? observer
             : sets[position + 1] is [var following] ? Option.Some(following.Key)
             : Option<string>.None;
+        var allowPrevious = position == 0 || sets[position - 1] is not [{ Restricted: true }];
+        var allowNext =
+            position + 1 == sets.Length || sets[position + 1] is not [{ Restricted: true }];
+        // Restricted support can veto a tie-break, never earn positive credit. Removing
+        // one of two independent witnesses must not promote a colliding key.
+        var contenders = 0;
         var candidates = sets[position]
             .Select(candidate =>
             {
-                var supports = GetSupports(edges, previous, candidate.Key, next)
+                var evidence = GetSupports(edges, previous, candidate.Key, next).ToArray();
+                if (evidence.Length > 0)
+                {
+                    contenders++;
+                }
+                var supports = evidence
+                    .Where(s =>
+                        !candidate.Restricted
+                        && !s.Restricted
+                        && (
+                            s.Support.Side == PathNeighbourSupportSide.Incoming
+                                ? allowPrevious
+                                : allowNext
+                        )
+                    )
+                    .Select(s => s.Support)
                     .OrderBy(s => s.ObservationId)
                     .ThenBy(s => s.Side)
                     .ToImmutableArray();
@@ -529,27 +566,28 @@ public class PathAssessmentManager(TrackingDbContext database, IClock clock, Hop
                 );
             })
             .ToArray();
-        var strong = candidates.Count(c => c.Confidence == PathCandidateConfidence.Strong);
+        var resolved =
+            contenders == 1 && candidates.Any(c => c.Confidence == PathCandidateConfidence.Strong);
         return new PathHopAssessment(
             position,
             width,
             prefix,
             candidates.Length == 0 ? PathHopOutcome.Unknown
-                : strong == 1 ? PathHopOutcome.Resolved
+                : resolved ? PathHopOutcome.Resolved
                 : candidates.Length == 1 ? PathHopOutcome.Unresolved
                 : PathHopOutcome.Ambiguous,
             [
                 .. candidates.Select(c =>
                     c with
                     {
-                        Selected = strong == 1 && c.Confidence == PathCandidateConfidence.Strong,
+                        Selected = resolved && c.Confidence == PathCandidateConfidence.Strong,
                     }
                 ),
             ]
         );
     }
 
-    private static IEnumerable<PathNeighbourSupport> GetSupports(
+    private static IEnumerable<(PathNeighbourSupport Support, bool Restricted)> GetSupports(
         ILookup<(string From, string To), DirectedObservation> edges,
         Option<string> previous,
         string candidate,
@@ -560,14 +598,20 @@ public class PathAssessmentManager(TrackingDbContext database, IClock clock, Hop
         {
             foreach (var edge in edges[(from, candidate)])
             {
-                yield return CreateSupport(edge, PathNeighbourSupportSide.Incoming);
+                yield return (
+                    CreateSupport(edge, PathNeighbourSupportSide.Incoming),
+                    edge.Source.Restricted
+                );
             }
         }
         foreach (var to in next.ToEnumerable())
         {
             foreach (var edge in edges[(candidate, to)])
             {
-                yield return CreateSupport(edge, PathNeighbourSupportSide.Outgoing);
+                yield return (
+                    CreateSupport(edge, PathNeighbourSupportSide.Outgoing),
+                    edge.Source.Restricted
+                );
             }
         }
     }
@@ -606,7 +650,7 @@ public class PathAssessmentManager(TrackingDbContext database, IClock clock, Hop
         bool HasRecordedAssociation
     );
 
-    private record CatalogueNode(Guid Id, string Key);
+    private record CatalogueNode(Guid Id, string Key, bool Restricted);
 
     private record Observation(
         Guid Id,
@@ -615,7 +659,8 @@ public class PathAssessmentManager(TrackingDbContext database, IClock clock, Hop
         Guid ContentId,
         string FromKey,
         string ObserverKey,
-        Option<string> Prefix
+        Option<string> Prefix,
+        bool Restricted
     );
 
     private record AssessmentKnowledge(
