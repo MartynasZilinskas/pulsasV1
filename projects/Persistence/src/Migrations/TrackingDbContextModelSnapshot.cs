@@ -338,11 +338,13 @@ namespace Pulsas.Persistence.Migrations
             {
                 b.Property<int>("Id").HasColumnType("integer");
 
+                b.Property<long>("TopologyRevision").HasColumnType("bigint");
+
                 b.HasKey("Id");
 
                 b.ToTable("identity_gate", (string)null);
 
-                b.HasData(new { Id = 1 });
+                b.HasData(new { Id = 1, TopologyRevision = 0L });
             });
 
             modelBuilder.Entity("Pulsas.Persistence.IdentityPolicy", b =>

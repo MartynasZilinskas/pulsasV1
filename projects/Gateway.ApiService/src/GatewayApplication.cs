@@ -93,7 +93,15 @@ public static class GatewayApplication
             builder.Services.TryAddSingleton<INodeTelemetryManager, NodeTelemetryManager>();
             builder.Services.TryAddSingleton<IResolvedHopManager, ResolvedHopManager>();
             builder.Services.TryAddSingleton<IRepeaterTrafficManager, RepeaterTrafficManager>();
-            builder.Services.TryAddSingleton<IPathEvidenceManager, PathEvidenceManager>();
+            builder.Services.AddSingleton<PathEvidenceManager>();
+            builder.Services.TryAddSingleton<IPathEvidenceManager>(s =>
+                s.GetRequiredService<PathEvidenceManager>()
+            );
+            builder.Services.AddSingleton<BridgeRefresh>();
+            builder.Services.TryAddSingleton<IBridgeManager>(s =>
+                s.GetRequiredService<BridgeRefresh>()
+            );
+            builder.Services.AddHostedService(s => s.GetRequiredService<BridgeRefresh>());
             builder.Services.AddSingleton(services => new PostgresSubscriptionListener(
                 new NpgsqlConnectionStringBuilder(connection.ConnectionString)
                 {

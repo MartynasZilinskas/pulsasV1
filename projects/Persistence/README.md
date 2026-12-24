@@ -72,6 +72,27 @@ one transaction; the next run replaces the hour from detail. Hop rebuilds also
 invalidate their affected receptions. Failed replacements roll back together
 with the markers. Hourly summaries are not a substitute for source evidence.
 
+## Experimental bridge estimates
+
+Apply `BridgeRevision` before starting the matching Gateway, Worker and
+operator tools. The Gateway starts a background calculation on first demand
+for each rolling 24-hour, 7-day or 30-day window, clipped to retained detail.
+It refreshes every 20 minutes. Only per-repeater results and calculation
+metadata are cached in memory. Policy, hop correction and deletion transactions
+advance a database revision so a subsequent lookup cannot reuse an affected
+snapshot. A cold `meshNodeBridge` report is pending; a calculated report with
+no impact means no eligible repeater evidence, not zero importance.
+
+The model counts each supported directed link once. It uses admitted direct
+adverts, unique first-hop prefixes and consecutive selected hops, never an
+unknown intermediate. Only repeaters may be transit vertices. Stale nodes
+need resolved forwarding in the window; observer exemptions match lifecycle
+rules. Betweenness splits credit among shortest paths and normalizes by all
+ordered pairs of other vertices, including unreachable pairs. A supported
+vertex in a two-node graph scores zero. Removing the repeater can leave a
+pair unreachable or require a longer path. Equal-length alternatives do
+neither. These are structural estimates, not measured traffic or radio reach.
+
 ## Identity policy and corrections
 
 Stop old writers and apply `IdentityPolicy` before using the matching Worker,

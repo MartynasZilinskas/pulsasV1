@@ -8,6 +8,7 @@ import { packetGraphQL } from "../../receptions/packet-data";
 import { useObserverLabels } from "../../receptions/use-packet-filter-options";
 import { ObservationPeriod, observationRange, type Period } from "../observation-period";
 import { trafficTimeZone } from "../packets/packet-traffic-receptions";
+import { NodeBridge } from "./node-bridge";
 import { NodeLink } from "./node-link";
 import { packetCount } from "./observer-values";
 import "./node-neighbours.css";
@@ -43,6 +44,7 @@ export function NodeNeighbours({ nodeId }: { nodeId: string }) {
                 <h3>Neighbors</h3>
                 <ObservationPeriod label="Neighbor period" value={period} onChange={setPeriod} />
             </div>
+            <NodeBridge nodeId={nodeId} period={period} />
             {query.isPending ? (
                 <p role="status">Loading neighbors…</p>
             ) : query.isError ? (

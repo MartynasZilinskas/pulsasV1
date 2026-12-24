@@ -274,6 +274,10 @@ public class IdentityPolicyManager(
                 cancellationToken
             );
         }
+        if (action != Operation.RemoveSample)
+        {
+            await IdentityGate.InvalidateTopologyAsync(db, cancellationToken);
+        }
         await tx.CommitAsync(cancellationToken);
         var now = clock.GetCurrentInstant();
         var rebuilt = 0;

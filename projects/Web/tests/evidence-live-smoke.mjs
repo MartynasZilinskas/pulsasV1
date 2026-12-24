@@ -13,6 +13,11 @@ await checkLiveWeb(gateway, async (page, origin) => {
         assert.equal(await outgoing.getByRole("listitem").count(), 3);
         assert.equal(await outgoing.getByText("Mean RSSI", { exact: true }).count(), 1);
         assert.equal(await neighbors.getByText("Reciprocal", { exact: true }).count(), 4);
+        const bridge = page.getByRole("region", { name: "Bridge impact", exact: true });
+        await bridge.getByText("Shortest-path betweenness", { exact: true }).waitFor();
+        await bridge.getByText("Pairs losing all paths", { exact: true }).waitFor();
+        await bridge.getByText("Pairs with only longer paths", { exact: true }).waitFor();
+        assert.match(await bridge.innerText(), /Calculated/);
         await neighbors
             .getByRole("list", { name: "Incoming links" })
             .getByText("Direct advert to listener")

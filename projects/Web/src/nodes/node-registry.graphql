@@ -22,6 +22,21 @@ fragment RegistryNode on MeshNode {
     }
 }
 
+query NodeBridge($nodeId: ID!, $period: MeshBridgePeriod!) {
+    meshNodeBridge(nodeId: $nodeId, period: $period) {
+        from
+        to
+        calculatedAt
+        nodeCount
+        edgeCount
+        impact {
+            score
+            lostPairs
+            detourPairs
+        }
+    }
+}
+
 query NodeRegistry($after: Cursor) {
     minimumAdvertPrefixBytes
     minimumHopPrefixBytes

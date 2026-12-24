@@ -36,6 +36,9 @@ type Query {
       requireOneSlicingArgument: false
     )
     @cost(weight: "10")
+  "Experimental directed bridge estimate. Null while the first background snapshot is pending. The rolling window is clipped to retained detail."
+  meshNodeBridge(nodeId: ID!, period: MeshBridgePeriod!): MeshBridgeReport
+    @cost(weight: "12001")
   meshPacketReceptions(
     first: Int
     after: Cursor
@@ -277,6 +280,22 @@ type GroupTextPayload implements PacketPayload {
 type MapCenter {
   latitude: Float!
   longitude: Float!
+}
+
+type MeshBridgeImpact {
+  score: Float!
+  lostPairs: Long!
+  detourPairs: Long!
+}
+
+type MeshBridgeReport {
+  from: Instant!
+  to: Instant!
+  calculatedAt: Instant!
+  nodeCount: Int!
+  edgeCount: Int!
+  "Null without eligible repeater evidence. Score is directed shortest-path betweenness divided by (n-1)(n-2), zero for fewer than three nodes. Pair counts exclude the removed repeater."
+  impact: MeshBridgeImpact
 }
 
 type MeshChannel {
@@ -1318,6 +1337,12 @@ enum MeasurementKind {
   COUNTER
   DURATION
   STATE
+}
+
+enum MeshBridgePeriod {
+  DAY
+  WEEK
+  MONTH
 }
 
 enum MeshChannelKind {

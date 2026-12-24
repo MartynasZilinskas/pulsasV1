@@ -450,6 +450,7 @@ public partial class IdentityDeletionManager(
         {
             return Reject("Identifying evidence remains. No deletion committed.");
         }
+        await IdentityGate.InvalidateTopologyAsync(db, cancellationToken);
         await tx.CommitAsync(cancellationToken);
         foreach (var hour in rebuild)
         {

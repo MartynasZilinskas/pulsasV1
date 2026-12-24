@@ -62,6 +62,60 @@ public partial class PathEvidenceManager(
             selection.To
         );
         var node = selection.NodeId;
+        var (restricted, unique) = await PrefixesAsync(db, cancellationToken);
+        var incoming = unique
+            .Where(kv => kv.Value == node)
+            .Select(kv => Convert.FromHexString(kv.Key))
+            .ToArray();
+        var links = new Dictionary<Direction, Support>();
+        var adverts = Adverts(db, arrivals, restricted)
+            .Where(a =>
+                a.From == node
+                || (a.Prefix == null ? a.Receiver == node : incoming.Contains(a.Prefix))
+            );
+        await foreach (
+            var advert in adverts.AsAsyncEnumerable().WithCancellation(cancellationToken)
+        )
+        {
+            if (advert.Prefix is null)
+            {
+                Add(
+                    new(advert.From, advert.Receiver, advert.Row.Observer, Evidence.DirectAdvert),
+                    advert.Row
+                );
+            }
+            else if (unique.TryGetValue(Convert.ToHexStringLower(advert.Prefix), out var first))
+            {
+                Add(new(advert.From, first, null, Evidence.AdvertFirstHop), advert.Row);
+            }
+        }
+        var adjacent = Adjacent(db, arrivals).Where(a => a.From == node || a.To == node);
+        await foreach (var edge in adjacent.AsAsyncEnumerable().WithCancellation(cancellationToken))
+        {
+            Add(new(edge.From, edge.To, null, Evidence.ConsecutiveHops), edge.Row);
+        }
+        await snapshot.CommitAsync(cancellationToken);
+        return BuildLinks(links);
+
+        void Add(Direction direction, Hearing row)
+        {
+            if (direction.From == direction.To)
+            {
+                return;
+            }
+            if (!links.TryGetValue(direction, out var support))
+            {
+                links[direction] = support = new();
+            }
+            support.Record(row, direction.Kind == Evidence.DirectAdvert);
+        }
+    }
+
+    private async Task<(HashSet<Guid>, Dictionary<string, Guid>)> PrefixesAsync(
+        TrackingDbContext db,
+        CancellationToken cancellationToken
+    )
+    {
         var catalogue = await CatalogueAsync(db, cancellationToken);
         var restricted = await db
             .RestrictedNodes.Select(n => n.Id)
@@ -69,14 +123,33 @@ public partial class PathEvidenceManager(
         var unique = catalogue
             .Where(g => g.Count() == 1 && !restricted.Contains(g.Single()))
             .ToDictionary(g => g.Key, g => g.Single());
-        var incoming = unique
-            .Where(kv => kv.Value == node)
-            .Select(kv => Convert.FromHexString(kv.Key))
-            .ToArray();
+        return (restricted, unique);
+    }
+
+    private class AdvertEdge
+    {
+        public Guid From { get; init; }
+        public Guid? Receiver { get; init; }
+        public byte[]? Prefix { get; init; }
+        public required Hearing Row { get; init; }
+    }
+
+    private class HopEdge
+    {
+        public Guid From { get; init; }
+        public Guid To { get; init; }
+        public required Hearing Row { get; init; }
+    }
+
+    private static IQueryable<AdvertEdge> Adverts(
+        TrackingDbContext db,
+        IQueryable<MeshPacketReception> arrivals,
+        HashSet<Guid> restricted
+    )
+    {
         // An observation identifies a packet/observer pair, not every arrival of that pair.
         // Require independent admission and window membership for each supporting hearing.
-        var adverts =
-            from observation in db.NeighbourObservations
+        return from observation in db.NeighbourObservations
             join r in arrivals
                 on new
                 {
@@ -93,15 +166,7 @@ public partial class PathEvidenceManager(
                 && !r.FirstHopInvalidated
                 && !restricted.Contains(observation.AdvertiserNodeId)
                 && r.Association != PacketAssociation.Unverified
-                && (
-                    observation.AdvertiserNodeId == node
-                    || (
-                        observation.FirstHopPrefix == null
-                            ? receiver.Id == node
-                            : incoming.Contains(observation.FirstHopPrefix)
-                    )
-                )
-            select new
+            select new AdvertEdge
             {
                 From = observation.AdvertiserNodeId,
                 Receiver = (Guid?)receiver.Id,
@@ -115,47 +180,28 @@ public partial class PathEvidenceManager(
                     r.Signal.Rssi
                 ),
             };
-        var links = new Dictionary<Direction, Support>();
-        await foreach (
-            var advert in adverts.AsAsyncEnumerable().WithCancellation(cancellationToken)
-        )
-        {
-            if (advert.Prefix is null)
-            {
-                Add(
-                    new(advert.From, advert.Receiver, advert.Row.Observer, Evidence.DirectAdvert),
-                    advert.Row
-                );
-            }
-            else if (
-                advert.Prefix.Length >= policy.MinimumBytes
-                && unique.TryGetValue(Convert.ToHexStringLower(advert.Prefix), out var first)
-            )
-            {
-                Add(new(advert.From, first, null, Evidence.AdvertFirstHop), advert.Row);
-            }
-        }
+    }
 
+    private IQueryable<HopEdge> Adjacent(
+        TrackingDbContext db,
+        IQueryable<MeshPacketReception> arrivals
+    )
+    {
         var hops = ResolvedHopManager.Active(db, policy);
-        var adjacent =
-            from a in hops
+        return from a in hops
             join b in hops on a.ReceptionId equals b.ReceptionId
             join r in arrivals on a.ReceptionId equals r.Id
-            where
-                b.Position == a.Position + 1
-                && (a.NodeId == node || b.NodeId == node)
-                && a.NodeId != b.NodeId
-            select new
+            where b.Position == a.Position + 1 && a.NodeId != b.NodeId
+            select new HopEdge
             {
                 From = a.NodeId,
                 To = b.NodeId,
                 Row = new Hearing(r.Id, r.Packet!.ContentId, r.ObserverId, r.ArrivedAt, null, null),
             };
-        await foreach (var edge in adjacent.AsAsyncEnumerable().WithCancellation(cancellationToken))
-        {
-            Add(new(edge.From, edge.To, null, Evidence.ConsecutiveHops), edge.Row);
-        }
-        await snapshot.CommitAsync(cancellationToken);
+    }
+
+    private static ImmutableArray<Link> BuildLinks(Dictionary<Direction, Support> links)
+    {
         var directions = links.Keys.Select(k => (k.From, k.To)).ToHashSet();
         return
         [
@@ -172,21 +218,6 @@ public partial class PathEvidenceManager(
                 .ThenBy(l => l.ListenerId.ToNullable())
                 .ThenBy(l => l.Evidence),
         ];
-
-        void Add(Direction direction, Hearing row)
-        {
-            if (direction.From == direction.To)
-            {
-                return;
-            }
-
-            if (!links.TryGetValue(direction, out var support))
-            {
-                links[direction] = support = new();
-            }
-
-            support.Record(row, direction.Kind == Evidence.DirectAdvert);
-        }
     }
 
     private class Support

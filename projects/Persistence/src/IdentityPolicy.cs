@@ -22,6 +22,18 @@ public class IdentityPolicy
 public class IdentityGate
 {
     public required int Id { get; init; }
+    public long TopologyRevision { get; set; }
+
+    public static Task<int> InvalidateTopologyAsync(
+        TrackingDbContext db,
+        CancellationToken cancellationToken
+    ) =>
+        db.Set<IdentityGate>()
+            .Where(g => g.Id == 1)
+            .ExecuteUpdateAsync(
+                set => set.SetProperty(g => g.TopologyRevision, g => g.TopologyRevision + 1),
+                cancellationToken
+            );
 
     public static async Task AcquireAsync(
         TrackingDbContext db,

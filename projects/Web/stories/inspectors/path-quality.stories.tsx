@@ -95,6 +95,23 @@ function fixtureClient() {
                             regions: [],
                         };
                     if (query === "node-neighbours") return queryKey[2] === "24h" ? [] : neighbors;
+                    if (query === "node-bridge") {
+                        const month = queryKey[2] === "30d";
+                        const day = queryKey[2] === "24h";
+                        const from = month ? "2026-10-21" : day ? "2026-11-19" : "2026-11-13";
+                        return {
+                            from: `${from}T14:00:00Z`,
+                            to: "2026-11-20T14:00:00Z",
+                            calculatedAt: "2026-11-20T14:00:02Z",
+                            nodeCount: 9,
+                            edgeCount: month ? 42 : 15,
+                            impact: day
+                                ? null
+                                : month
+                                  ? { score: 0, lostPairs: 0, detourPairs: 0 }
+                                  : { score: 0.125, lostPairs: 5, detourPairs: 2 },
+                        };
+                    }
                     if (query === "path-quality") {
                         if (period === "24h" || region || observer)
                             return {
@@ -138,6 +155,10 @@ export const NeighborEvidence: StoryObj = {
     ),
     play: async ({ canvas, userEvent }) => {
         await canvas.findByText("No neighbor links observed in this period.");
+        const region = canvas.getByRole("region", { name: "Bridge impact" });
+        const bridge = within(region);
+        await expect(await bridge.findByText(/Bridge impact unavailable/)).toBeVisible();
+        await expect(bridge.queryByText("0%")).not.toBeInTheDocument();
         canvas.getByRole("radio", { name: "24h" }).focus();
         await userEvent.keyboard("{ArrowRight}");
         const incoming = within(await canvas.findByRole("list", { name: "Incoming links" }));
@@ -150,6 +171,34 @@ export const NeighborEvidence: StoryObj = {
         await expect(outgoing.getByText("0 dB · n = 3")).toBeVisible();
         await expect(canvas.queryByText("Mean RSSI")).not.toBeInTheDocument();
         await expect(canvas.getAllByText("Reciprocal")).toHaveLength(2);
+        await expect(await bridge.findByText("12.5%")).toBeVisible();
+        await expect(bridge.getByText("Experimental")).toBeVisible();
+        await expect(bridge.getByText(/Nodes: 9 · Directed links: 15/)).toBeVisible();
+        await expect(bridge.getAllByRole("definition").map((item) => item.textContent)).toEqual([
+            "12.5%",
+            "5",
+            "2",
+        ]);
+        const entries = agent
+            .snapshot()
+            .filter((entry) => !entry.offPage && entry.component !== "more");
+        for (const entry of entries) await expect(entry.label).toBeTruthy();
+        const period = entries.find((entry) => entry.label === "Neighbor period");
+        const month = period?.items?.find((item) => item.label === "30d");
+        if (!month) throw new Error("Missing 30d neighbor option");
+        const explain = await agent.act({
+            steps: [{ ref: "How bridge impact works", action: "setOpen", args: [true] }],
+        });
+        await expect(explain.ok, explain.error?.message).toBe(true);
+        await expect(await bridge.findByText(/Only repeaters can relay paths/)).toBeVisible();
+        await expect(bridge.getByText(/For each ordered pair/)).toHaveTextContent("(n − 1)(n − 2)");
+        await expect(region.scrollWidth).toBeLessThanOrEqual(region.clientWidth);
+        const change = await agent.act({
+            steps: [{ ref: "Neighbor period", action: "setValue", args: [month.value] }],
+        });
+        await expect(change.ok, change.error?.message).toBe(true);
+        await expect(await bridge.findByText("0%")).toBeVisible();
+        await expect(bridge.getAllByText("0", { selector: "dd" })).toHaveLength(2);
     },
 };
 

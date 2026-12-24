@@ -99,6 +99,7 @@ test(
         };
         const received = "2026-03-15T12:15:00Z";
         const neighborWindows = [];
+        let failWeeklyBridge = true;
         const listenerId = "706d69b6-fba0-4d4a-8d55-f92bac784777";
         const receptionIds = Array.from(
             { length: 6 },
@@ -202,6 +203,29 @@ test(
                               },
                           ];
                 return route.fulfill({ json: { data: { meshNodeNeighbours } } });
+            }
+            if (operationName === "NodeBridge") {
+                assert.equal(variables.nodeId, relay.id);
+                const { period } = variables;
+                if (period === "DAY")
+                    return route.fulfill({ json: { data: { meshNodeBridge: null } } });
+                if (period === "WEEK" && failWeeklyBridge) {
+                    failWeeklyBridge = false;
+                    return route.fulfill({ status: 503 });
+                }
+                assert.ok(period === "WEEK" || period === "MONTH");
+                const weekly = period === "WEEK";
+                const meshNodeBridge = {
+                    from: weekly ? "2026-03-08T12:15:00Z" : "2026-02-13T12:15:00Z",
+                    to: received,
+                    calculatedAt: received,
+                    nodeCount: 10,
+                    edgeCount: 26,
+                    impact: weekly
+                        ? { score: 0.25, lostPairs: "8", detourPairs: "10" }
+                        : { score: 0.125, lostPairs: "0", detourPairs: "9" },
+                };
+                return route.fulfill({ json: { data: { meshNodeBridge } } });
             }
             if (operationName === "RepeaterTraffic") {
                 assert.equal(variables.nodeId, relay.id);
@@ -1084,6 +1108,7 @@ test(
         const full = main.getByRole("region", { name: "Node details" });
         await full.getByText("Pending deletion").waitFor();
         await full.getByText(/Scheduled deletion:/).waitFor();
+        assert.equal(await full.getByRole("region", { name: "Bridge impact" }).count(), 0);
         await page.goBack();
         await notice.getByText("Pending deletion").waitFor();
         await page.goBack();
@@ -1098,11 +1123,23 @@ test(
         await full.getByText("Connection duration", { exact: true }).waitFor();
         await full.getByText("120 s", { exact: true }).waitFor();
         const neighbors = full.getByRole("region", { name: "Neighbors" });
+        const bridge = neighbors.getByRole("region", { name: "Bridge impact" });
         await neighbors.getByText("No neighbor links observed in this period.").waitFor();
+        await bridge.getByText(/Waiting for the first bridge calculation for 24h/).waitFor();
         await neighbors.getByRole("radio", { name: "24h", checked: true }).press("ArrowRight");
         const incoming = neighbors.getByRole("list", { name: "Incoming links" });
         const outgoing = neighbors.getByRole("list", { name: "Outgoing links" });
         await incoming.getByText("Inferred adjacent hops").waitFor();
+        await bridge.getByText("Couldn’t load bridge impact.").waitFor();
+        await bridge.getByRole("button", { name: "Retry bridge impact" }).click();
+        await bridge.getByText("25%", { exact: true }).waitFor();
+        const method = bridge.getByRole("button", { name: "How bridge impact works" });
+        await method.press("Enter");
+        await bridge.getByText(/Evidence window/).waitFor();
+        assert.deepEqual(
+            await bridge.locator("time").evaluateAll((times) => times.map((time) => time.dateTime)),
+            [received, "2026-03-08T12:15:00Z", received],
+        );
         assert.equal(neighborWindows.at(-1), 7);
         assert.equal(
             await incoming.getByRole("link").getAttribute("href"),
@@ -1122,11 +1159,13 @@ test(
         assert.equal(await neighbors.getByText("Mean SNR").count(), 1);
         assert.equal(await neighbors.getByText("Mean RSSI").count(), 1);
         await neighbors.getByRole("radio", { name: "30d" }).click();
+        await bridge.getByText("12.5%", { exact: true }).waitFor();
         await direct.waitFor();
         assert.equal(neighborWindows.at(-1), 30);
         const forwarding = full.getByRole("region", { name: "Repeater traffic" });
         await forwarding.getByRole("radio", { name: "24h", checked: true }).press("ArrowRight");
         await forwarding.getByRole("radio", { name: "7d", checked: true }).waitFor();
+        assert.equal(await bridge.getByText("12.5%", { exact: true }).count(), 1);
         const scopeLink = forwarding.getByRole("link", {
             name: /Scope #test · Non-advert payloads: 5/,
         });
