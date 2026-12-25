@@ -114,7 +114,9 @@ public class TrackingDbContext(
         assessment.Property(row => row.ReceptionId).ValueGeneratedNever();
         assessment.Property(row => row.Result).HasColumnType("jsonb");
         assessment.Property(row => row.HopsProjected).HasDefaultValue(false);
+        assessment.Property(row => row.SummaryStored).HasDefaultValue(false);
         assessment.HasIndex(row => new { row.HopsProjected, row.ReceptionId });
+        assessment.HasIndex(row => new { row.SummaryStored, row.ReceptionId });
         assessment
             .HasOne<MeshPacketReception>()
             .WithMany()

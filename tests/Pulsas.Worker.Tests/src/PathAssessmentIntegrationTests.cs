@@ -119,9 +119,10 @@ public partial class PathAssessmentIntegrationTests
         );
         Assert.True(assessment.AdmitsNeighbourEvidence);
         using var result = JsonDocument.Parse(assessment.Result);
-        Assert.Equal("FloodHistory", result.RootElement.GetProperty("PathKind").GetString());
-        Assert.Equal("Empty", result.RootElement.GetProperty("Status").GetString());
-        Assert.Empty(result.RootElement.GetProperty("Hops").EnumerateArray());
+        var summary = result.RootElement.GetProperty("Summary");
+        Assert.Equal("FloodHistory", summary.GetProperty("PathKind").GetString());
+        Assert.Equal("Empty", summary.GetProperty("Status").GetString());
+        Assert.Empty(summary.GetProperty("Hops").EnumerateArray());
         // A direct replay is also a no-op, not only replay through the queue guard.
         await using (var replay = database.CreateDbContext())
         {
@@ -527,7 +528,7 @@ public partial class PathAssessmentIntegrationTests
 
         // A second independently signed advertiser, heard by a distinct observer, supports one
         // candidate through its first-hop prefix. The target is different content, so it is eligible.
-        var supportReceptionId = await ReceiveAndProcessAsync(
+        await ReceiveAndProcessAsync(
             database,
             observer,
             SignedAdvert(candidate, at.AddSeconds(2)),
@@ -563,8 +564,17 @@ public partial class PathAssessmentIntegrationTests
         );
         Assert.Equal("Strong", selected.GetProperty("Confidence").GetString());
         var provenance = Assert.Single(selected.GetProperty("Supports").EnumerateArray().ToArray());
-        Assert.Equal(supportReceptionId, provenance.GetProperty("SourceReceptionId").GetGuid());
+        Assert.Equal(
+            Convert.ToHexStringLower(candidate.PublicKey.AsSpan()),
+            provenance.GetProperty("FromKey").GetString()
+        );
+        Assert.Equal(
+            Convert.ToHexStringLower(observer.PublicKey.AsSpan()),
+            provenance.GetProperty("ToKey").GetString()
+        );
+        Assert.Equal("AdvertToObserver", provenance.GetProperty("Basis").GetString());
         Assert.Equal("Outgoing", provenance.GetProperty("Side").GetString());
+        Assert.Equal(1, provenance.GetProperty("Count").GetInt32());
 
         var sameBytesLaterId = await ReceiveAndProcessAsync(
             database,
@@ -631,10 +641,7 @@ public partial class PathAssessmentIntegrationTests
                 == Convert.ToHexStringLower(candidate.PublicKey.AsSpan())
         );
         Assert.Equal("Weak", sameContentCandidate.GetProperty("Confidence").GetString());
-        Assert.DoesNotContain(
-            sameContentCandidate.GetProperty("Supports").EnumerateArray(),
-            support => support.GetProperty("SourceReceptionId").GetGuid() == sameContentFirst
-        );
+        Assert.Empty(sameContentCandidate.GetProperty("Supports").EnumerateArray());
         Assert.Contains(
             sameContentFirst,
             await ReadObservationSourceReceptionsAsync(database, token)
@@ -723,11 +730,16 @@ public partial class PathAssessmentIntegrationTests
             at.AddSeconds(2),
             token
         );
-        var knowledgeCommand = Assert.Single(
-            database.KnowledgeReads.Commands.Skip(knowledgeReadsBefore)
-        );
-        Assert.Contains("UNION ALL", knowledgeCommand);
+        var knowledgeCommands = database
+            .KnowledgeReads.Commands.Skip(knowledgeReadsBefore)
+            .ToArray();
+        var knowledgeCommand = Assert.Single(knowledgeCommands);
+        Assert.Contains("node_information", knowledgeCommand);
+        Assert.Contains("neighbour_observations", knowledgeCommand);
         Assert.Contains("reception_path_assessments", knowledgeCommand);
+        Assert.Contains("GROUP BY", knowledgeCommand, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("ORDER BY", knowledgeCommand, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("LIMIT", knowledgeCommand, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("get_byte(", knowledgeCommand);
         Assert.Contains("\"FirstHopPrefix\", 0)", knowledgeCommand);
         Assert.Matches("""\."ContentId" <> @""", knowledgeCommand);
@@ -743,19 +755,7 @@ public partial class PathAssessmentIntegrationTests
             Assert.True(result.GetProperty("Selected").GetBoolean());
             var support = Assert.Single(result.GetProperty("Supports").EnumerateArray());
             Assert.Equal("Incoming", support.GetProperty("Side").GetString());
-            Assert.Equal(prefixSourceId, support.GetProperty("SourceReceptionId").GetGuid());
             Assert.Equal("AdvertToUniqueFirstForwarder", support.GetProperty("Basis").GetString());
-            await using var verified = database.CreateDbContext();
-            var source = await verified.NeighbourObservations.SingleAsync(
-                row => row.SourceReceptionId == prefixSourceId,
-                token
-            );
-            Assert.Equal(source.Id, support.GetProperty("ObservationId").GetGuid());
-            Assert.Equal(source.SourcePacketId, support.GetProperty("SourcePacketId").GetGuid());
-            Assert.Equal(
-                await ReadContentIdAsync(database, prefixSourceId, token),
-                support.GetProperty("SourceContentId").GetGuid()
-            );
             Assert.Equal(
                 Convert.ToHexStringLower(advertiser.PublicKey.AsSpan()),
                 support.GetProperty("FromKey").GetString()
@@ -763,6 +763,20 @@ public partial class PathAssessmentIntegrationTests
             Assert.Equal(
                 Convert.ToHexStringLower(candidate.PublicKey.AsSpan()),
                 support.GetProperty("ToKey").GetString()
+            );
+            Assert.Equal(1, support.GetProperty("Count").GetInt32());
+            await using var verified = database.CreateDbContext();
+            var source = await verified.NeighbourObservations.SingleAsync(
+                row => row.SourceReceptionId == prefixSourceId,
+                token
+            );
+            Assert.Equal(candidate.PublicKey[0], source.FirstHopPrefix![0]);
+            Assert.Equal(
+                await verified
+                    .MeshNodes.Where(row => row.PublicKey == advertiser.PublicKey.ToArray())
+                    .Select(row => row.Id)
+                    .SingleAsync(token),
+                source.AdvertiserNodeId
             );
         }
 
@@ -814,15 +828,30 @@ public partial class PathAssessmentIntegrationTests
             selected.GetProperty("PublicKey").GetString()
         );
         var supports = selected.GetProperty("Supports").EnumerateArray().ToArray();
-        var supportIds = supports.Select(s => s.GetProperty("ObservationId").GetGuid()).ToArray();
-        Assert.Equal(supportIds.Order(), supportIds);
-        Assert.Equal(
-            new[] { sourceId, prefixSourceId, targetId }.Order(),
-            supports.Select(s => s.GetProperty("SourceReceptionId").GetGuid()).Order()
+        Assert.All(supports, support =>
+        {
+            Assert.Equal("Outgoing", support.GetProperty("Side").GetString());
+            Assert.Equal(
+                Convert.ToHexStringLower(advertiser.PublicKey.AsSpan()),
+                support.GetProperty("FromKey").GetString()
+            );
+            Assert.Equal(
+                Convert.ToHexStringLower(candidate.PublicKey.AsSpan()),
+                support.GetProperty("ToKey").GetString()
+            );
+        });
+        Assert.Equal(3, supports.Sum(s => s.GetProperty("Count").GetInt32()));
+        Assert.Contains(supports, support =>
+            support.GetProperty("Basis").GetString() == "AdvertToObserver"
+            && support.GetProperty("Count").GetInt32() == 1
+        );
+        Assert.Contains(supports, support =>
+            support.GetProperty("Basis").GetString() == "AdvertToUniqueFirstForwarder"
+            && support.GetProperty("Count").GetInt32() == 2
         );
         var unpromoted = Assert.Single(hops[1].GetProperty("Candidates").EnumerateArray());
+        Assert.True(unpromoted.GetProperty("Supports").GetArrayLength() == 0, hops[1].ToString());
         Assert.Equal("Weak", unpromoted.GetProperty("Confidence").GetString());
-        Assert.Empty(unpromoted.GetProperty("Supports").EnumerateArray());
     }
 
     [PgmqFact]
@@ -1005,9 +1034,29 @@ public partial class PathAssessmentIntegrationTests
             == Convert.ToHexStringLower(firstForwarder.PublicKey.AsSpan())
         );
         Assert.Equal("Strong", earlierCandidate.GetProperty("Confidence").GetString());
-        Assert.Contains(earlierCandidate.GetProperty("Supports").EnumerateArray(), support =>
-            support.GetProperty("SourceReceptionId").GetGuid() == supportId
+        var support = Assert.Single(
+            earlierCandidate.GetProperty("Supports").EnumerateArray().ToArray()
         );
+        Assert.Equal(
+            Convert.ToHexStringLower(firstForwarder.PublicKey.AsSpan()),
+            support.GetProperty("FromKey").GetString()
+        );
+        Assert.Equal(
+            Convert.ToHexStringLower(finalObserver.PublicKey.AsSpan()),
+            support.GetProperty("ToKey").GetString()
+        );
+        Assert.Equal("AdvertToUniqueFirstForwarder", support.GetProperty("Basis").GetString());
+        Assert.Equal("Outgoing", support.GetProperty("Side").GetString());
+        Assert.Equal(1, support.GetProperty("Count").GetInt32());
+        await using (var observed = database.CreateDbContext())
+        {
+            Assert.True(
+                await observed.NeighbourObservations.AnyAsync(
+                    row => row.SourceReceptionId == supportId,
+                    token
+                )
+            );
+        }
         var earlierJson = await ReadSnapshotTextAsync(database, earlierId, token);
         var lookup = new ResolvedHopManager(database, database.Policy);
         var resolved = Assert.Single((await ProjectedAsync(lookup, earlierId, token)).Hops);
@@ -1911,6 +1960,7 @@ public partial class PathAssessmentIntegrationTests
                 AssessedAt = SystemClock.Instance.GetCurrentInstant(),
                 PolicyVersion = "test-size-limit",
                 Result = prefix + padding + suffix,
+                SummaryStored = true,
             }
         );
         await db.SaveChangesAsync(token);
@@ -2069,6 +2119,7 @@ public partial class PathAssessmentIntegrationTests
             hop.GetProperty("Outcome").GetString()
         );
         Assert.Empty(hop.GetProperty("Candidates").EnumerateArray());
+        // Catalogue, identity policies and aggregate neighbour support share one read.
         Assert.Equal(width == 1 ? 0 : 1, database.KnowledgeReads.Count);
         if (width == 1 && Environment.GetEnvironmentVariable("PULSAS_PATH_WEB_SMOKE") == "1")
         {
@@ -2397,13 +2448,18 @@ public partial class PathAssessmentIntegrationTests
                 .EnumerateArray()
         );
         Assert.Equal("Strong", supported.GetProperty("Confidence").GetString());
+        var support = Assert.Single(supported.GetProperty("Supports").EnumerateArray().ToArray());
         Assert.Equal(
-            supportId,
-            Assert
-                .Single(supported.GetProperty("Supports").EnumerateArray())
-                .GetProperty("SourceReceptionId")
-                .GetGuid()
+            Convert.ToHexStringLower(candidate.PublicKey.AsSpan()),
+            support.GetProperty("FromKey").GetString()
         );
+        Assert.Equal(
+            Convert.ToHexStringLower(observer.PublicKey.AsSpan()),
+            support.GetProperty("ToKey").GetString()
+        );
+        Assert.Equal("AdvertToObserver", support.GetProperty("Basis").GetString());
+        Assert.Equal("Outgoing", support.GetProperty("Side").GetString());
+        Assert.Equal(1, support.GetProperty("Count").GetInt32());
     }
 
     [PgmqFact]
@@ -3242,6 +3298,19 @@ public partial class PathAssessmentIntegrationTests
         }
     }
 
+    private static AdvertSigningKey GenerateWithPrefixExcludingSecond(byte first, byte second)
+    {
+        while (true)
+        {
+            var key = AdvertSigningKey.Generate();
+            if (key.PublicKey[0] == first && key.PublicKey[1] != second)
+            {
+                return key;
+            }
+            key.Dispose();
+        }
+    }
+
     private static AdvertSigningKey GenerateExcludingPrefix(params byte[] prefixes)
     {
         while (true)
@@ -3270,6 +3339,25 @@ public partial class PathAssessmentIntegrationTests
                 decoded.Payload.AsSpan(),
                 path,
                 1
+            )
+        );
+    }
+
+    private static byte[] SignedAdvertWithWideFirstHop(
+        AdvertSigningKey key,
+        DateTimeOffset at,
+        byte[] path
+    )
+    {
+        var packet = SignedAdvert(key, at);
+        Assert.True(PacketCodec.TryDecode(packet, out var decoded));
+        return PacketCodec.Encode(
+            PacketCodec.Create(
+                RouteType.Flood,
+                PacketType.Advert,
+                decoded.Payload.AsSpan(),
+                path,
+                path.Length
             )
         );
     }
@@ -3450,7 +3538,12 @@ public partial class PathAssessmentIntegrationTests
             .ReceptionPathAssessments.Where(row => row.ReceptionId == receptionId)
             .Select(row => row.Result)
             .SingleAsync(token);
-        return JsonDocument.Parse(result);
+        using var stored = JsonDocument.Parse(result);
+        return JsonDocument.Parse(
+            stored.RootElement.TryGetProperty("Summary", out var summary)
+                ? summary.GetRawText()
+                : result
+        );
     }
 
     private static async Task<string> ReadSnapshotTextAsync(

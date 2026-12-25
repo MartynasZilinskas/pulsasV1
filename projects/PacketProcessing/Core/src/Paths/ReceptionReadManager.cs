@@ -618,6 +618,7 @@ public class ReceptionReadManager(
         return await db
             .ReceptionPathAssessments.Where(row =>
                 keys.Contains(row.ReceptionId)
+                && row.SummaryStored
                 && db.RetainedReceptions.Any(r => r.Id == row.ReceptionId)
             )
             .Select(row => new

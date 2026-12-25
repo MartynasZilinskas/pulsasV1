@@ -1,13 +1,13 @@
 namespace Pulsas.PacketProcessing.Contracts.Paths;
 
-// Copy the source and the endpoints actually used so later catalogue changes cannot change history.
+// Aggregated credit for one directed relationship. Repeated observations of the
+// same relationship share a count: the stored snapshot never grows with history.
+// The endpoints are the anchors used at assessment time, so later catalogue
+// changes cannot rewrite history.
 public record PathNeighbourSupport(
-    Guid ObservationId,
-    Guid SourcePacketId,
-    Guid SourceReceptionId,
-    Guid SourceContentId,
     string FromKey,
     string ToKey,
     PathNeighbourSupportBasis Basis,
-    PathNeighbourSupportSide Side
+    PathNeighbourSupportSide Side,
+    int Count
 );

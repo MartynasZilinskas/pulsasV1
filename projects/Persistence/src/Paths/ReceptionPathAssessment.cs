@@ -13,4 +13,8 @@ public class ReceptionPathAssessment
 
     // Projection bookkeeping only. The recorded result and policy are immutable.
     public bool HopsProjected { get; set; }
+
+    // Readiness marker for the summary-only snapshot format. Rows converted by setup
+    // set it once; live reads never decode historical evidence for false rows.
+    public bool SummaryStored { get; set; }
 }

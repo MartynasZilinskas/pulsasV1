@@ -80,6 +80,7 @@ else
     if (!reload)
     {
         await database.Database.MigrateAsync(cancellation.Token);
+        await PathAssessmentSummaryBackfill.ConvertAsync(database, cancellation.Token);
         await ObserverNodes.BackfillAsync(database, cancellation.Token);
         await ResolvedHopProjection.BackfillAsync(
             database,

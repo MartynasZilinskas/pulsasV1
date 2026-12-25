@@ -86,11 +86,17 @@ public partial class PathAssessmentIntegrationTests
             var winner = Assert.Single(hop.GetProperty("Candidates").EnumerateArray(), candidate =>
                 candidate.GetProperty("Selected").GetBoolean()
             );
-            Assert.StartsWith(expected, winner.GetProperty("PublicKey").GetString());
+            var key = winner.GetProperty("PublicKey").GetString();
+            Assert.StartsWith(expected, key);
             Assert.Contains(winner.GetProperty("Supports").EnumerateArray(), support =>
-                support.GetProperty("SourceReceptionId").GetGuid() == evidenceId
-                && support.GetProperty("Side").GetString() == side
+                support.GetProperty("Side").GetString() == side
                 && support.GetProperty("Basis").GetString() == "AdvertToUniqueFirstForwarder"
+                && support.GetProperty("Count").GetInt32() > 0
+                && (
+                    side == "Outgoing"
+                        ? support.GetProperty("FromKey").GetString() == key
+                        : support.GetProperty("ToKey").GetString() == key
+                )
             );
         }
 

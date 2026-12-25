@@ -97,16 +97,7 @@ public class PathAssessmentSerializationTests
             PathCandidateReason.UniqueKnownPrefixMatch,
             PathCandidateReason.NeighbourSupport,
         ];
-        var support = new PathNeighbourSupport(
-            Guid.NewGuid(),
-            Guid.NewGuid(),
-            Guid.NewGuid(),
-            Guid.NewGuid(),
-            "ab00",
-            "cd00",
-            basis,
-            side
-        );
+        var support = new PathNeighbourSupport("ab00", "cd00", basis, side, 3);
         var candidate = new PathCandidateAssessment(
             Guid.NewGuid(),
             "ab00",
@@ -139,7 +130,7 @@ public class PathAssessmentSerializationTests
         Assert.Equal(storedSide, storedSupport.GetProperty("Side").GetString());
 
         var existingJson = $$"""
-            {"PathKind":"FloodHistory","Status":"Unresolved","Hops":[{"Position":0,"Width":1,"Prefix":"ab","Outcome":"Unresolved","Candidates":[{"NodeId":"{{candidate.NodeId}}","PublicKey":"ab00","Confidence":"{{storedConfidence}}","Selected":false,"Reasons":["PrefixMatch","UniqueKnownPrefixMatch","NeighbourSupport"],"Supports":[{"ObservationId":"{{support.ObservationId}}","SourcePacketId":"{{support.SourcePacketId}}","SourceReceptionId":"{{support.SourceReceptionId}}","SourceContentId":"{{support.SourceContentId}}","FromKey":"ab00","ToKey":"cd00","Basis":"{{storedBasis}}","Side":"{{storedSide}}"}]}]}]}
+            {"PathKind":"FloodHistory","Status":"Unresolved","Hops":[{"Position":0,"Width":1,"Prefix":"ab","Outcome":"Unresolved","Candidates":[{"NodeId":"{{candidate.NodeId}}","PublicKey":"ab00","Confidence":"{{storedConfidence}}","Selected":false,"Reasons":["PrefixMatch","UniqueKnownPrefixMatch","NeighbourSupport"],"Supports":[{"FromKey":"ab00","ToKey":"cd00","Basis":"{{storedBasis}}","Side":"{{storedSide}}","Count":3}]}]}]}
             """;
         var restored = JsonSerializer.Deserialize<PathAssessmentResult>(existingJson);
         Assert.NotNull(restored);

@@ -62,6 +62,41 @@ and empty history, use `PULSAS_TELEMETRY_WEB_SMOKE=1` with `FullyQualifiedName~N
 For scheduled deletion warnings under a controlled Gateway clock, use
 `PULSAS_LIFECYCLE_WEB_SMOKE=1` with `FullyQualifiedName~Node_lifecycle_uses`.
 
+## Path assessment summary upgrade and growth measurement
+
+Path assessments store a directional summary instead of one support object per
+historical hearing. `DatabaseSetup` converts any pending assessments before it
+rebuilds resolved-hop projections: the conversion is paged, streams one page into
+converted summaries, closes the reader, then replaces the page in one
+transaction. Unconverted rows keep their readiness marker false; live path reads
+and hop quality treat them as pending rather than as zero support, and compaction
+and retention do not treat them as complete. An interrupted page rolls back, so
+a retry starts at the first pending page without double counting converted rows.
+A malformed legacy assessment fails the page closed with the offending reception
+ID; an operator repairs the row and reruns setup. Admin restoration may decode a
+compact legacy archive before rewriting. See `projects/Persistence/README.md` for
+backup, irreversibility and recovery steps.
+
+The disposable PostgreSQL suite includes a bounded regression: it compares matching
+candidate/path assessment text after 64 and 512 real directional evidence
+receptions and asserts that the text does not grow with support history. To
+measure larger real workloads on a disposable database, opt in with a reception
+target. The harness advertises a 15-hop chain, adds growing evidence, and
+assesses real flood receptions; it does not fabricate copies of stored support.
+
+```sh
+PULSAS_PGMQ_TEST_PORT=<printed-port> PULSAS_PATH_GROWTH_MEASURE=100000 \
+PULSAS_PATH_GROWTH_OUT=$PWD/.tmp/path-growth.txt \
+dotnet test tests/Pulsas.Worker.Tests --no-restore \
+  --filter 'FullyQualifiedName~Path_assessment_growth_measurement'
+```
+
+Each round reports actual assessments, per-round assessment latency and the
+round's assessment JSON text bytes; the final line reports the sample size,
+assessment-text distribution, total assessment text bytes and the last-round
+latency. These are text bytes, not PostgreSQL storage or WAL. Use 1000, 10000 and
+100000 as separate disposable runs and keep the output files as evidence.
+
 ## Broker and executable
 
 Set `PULSAS_WORKER_MQTT_ENDPOINT` to the approved disposable WebSocket broker

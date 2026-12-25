@@ -28,6 +28,22 @@ dotnet ef migrations has-pending-model-changes --project projects/Persistence --
   `--RebuildResolvedHops=true`. This does not reassess packets, rematch deleted
   nodes or change the original evidence. A missing assessment is not a zero-hop
   result. Readers apply the active prefix minimum to the index.
+- `AssessmentSummaries` is a one-way data conversion. Back up first and stop
+  old Workers and Gateways. Run normal DatabaseSetup, not just EF migrations.
+  Setup replaces plain and compact assessment JSON in place, including values
+  above the inspector's 4 MiB limit. It keeps the original time, policy, outcomes
+  and selections, not per-observation source IDs. Allow disk space for the
+  rewrite and WAL; smaller live rows don't immediately shrink database files.
+  Rollback to older readers requires restoring the pre-upgrade backup.
+  If interrupted, rerun setup: committed pages are skipped. Investigate malformed
+  rows before retrying; don't delete them, set readiness flags or reassess them
+  against today's catalogue. Start matched Worker and Gateway versions only
+  after setup succeeds. No explicit resolved-hop rebuild is needed.
+
+  The Worker retries previously failed closed hours at startup and hourly.
+  Verify that the affected hours have complete coverage, not just an old totals
+  row. Check pending delivery and missing assessments if they still fail. Never
+  mark a failed hour complete by hand or rebuild a pruned hour from partial data.
 - `DeviceMeasurements` starts empty. Migrate before starting the new Worker.
   Previously interpreted payloads and the observer's last uptime are not a
   measurement history. Downgrading drops all detailed device measurements.
@@ -224,6 +240,13 @@ hearings and anonymous prefixes survive. A name or prefix alone cannot
 establish identity. Review ambiguous mentions, opaque data, external stores
 and any nonstandard queues separately. Do not bypass a shared-data refusal.
 Use a maintenance window: snapshot and queue inspection can delay delivery.
+
+Path support is counted by direction and basis, not by source ID. Deletion
+removes the identity and conservatively drops affected support counts, including
+links inferred from a retained advert heard by the deleted reporter. This can
+remove credit even if another observation also supported the same link. It never
+promotes a different candidate. After observations expire, the summary cannot
+reconstruct which reporters contributed to a forwarded link.
 
 After commit, closed unpruned hours are rebuilt from remaining evidence;
 unfinished hours are retried by the Worker. Pruned anonymous totals cannot be

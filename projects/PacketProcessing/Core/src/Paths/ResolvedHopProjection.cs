@@ -20,7 +20,9 @@ public static class ResolvedHopProjection
         Guid? after = null;
         while (true)
         {
-            var pending = db.ReceptionPathAssessments.Where(a => rebuild || !a.HopsProjected);
+            var pending = db.ReceptionPathAssessments.Where(a =>
+                a.SummaryStored && (rebuild || !a.HopsProjected)
+            );
             if (after is { } cursor)
             {
                 pending = pending.Where(a => a.ReceptionId.CompareTo(cursor) > 0);

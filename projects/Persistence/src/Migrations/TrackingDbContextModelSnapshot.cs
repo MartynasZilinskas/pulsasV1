@@ -814,9 +814,16 @@ namespace Pulsas.Persistence.Migrations
 
                 b.Property<string>("Result").IsRequired().HasColumnType("jsonb");
 
+                b.Property<bool>("SummaryStored")
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("boolean")
+                    .HasDefaultValue(false);
+
                 b.HasKey("ReceptionId");
 
                 b.HasIndex("HopsProjected", "ReceptionId");
+
+                b.HasIndex("SummaryStored", "ReceptionId");
 
                 b.ToTable("reception_path_assessments", (string)null);
             });

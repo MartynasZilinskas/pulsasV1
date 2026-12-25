@@ -117,12 +117,11 @@ public partial class PathEvidenceManager
                 Rejected = p.Content.AdvertRejection != null,
                 Unsupported = p.PathPrefixWidth > 3
                     || p.Content.PayloadVersion != MeshCorePacket.SupportedPayloadVersion,
-                Pending = a == null,
+                Pending = a == null || !a.SummaryStored,
                 Result = p.PathPrefixWidth >= minimum
                 && p.PathPrefixWidth <= 3
                 && a != null
-                && AssessmentSnapshotText.ByteLength(AssessmentSnapshotText.FromJsonb(a.Result))
-                    <= ReceptionReadManager.MaximumAssessmentBytes
+                && a.SummaryStored
                     ? AssessmentSnapshotText.FromJsonb(a.Result)
                     : null,
             };

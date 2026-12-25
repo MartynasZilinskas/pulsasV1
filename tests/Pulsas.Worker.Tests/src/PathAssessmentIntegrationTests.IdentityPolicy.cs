@@ -298,20 +298,14 @@ public partial class PathAssessmentIntegrationTests
         await ReceiveAndProcessAsync(database, observer, SignedAdvert(relay, at), at, token);
         var raw = SignedAdvertWithFirstHop(advertiser, at.AddMinutes(1), [relay.PublicKey[0]]);
         var first = await ReceiveAndProcessAsync(database, observer, raw, at.AddMinutes(1), token);
-        var second = await ReceiveAndProcessAsync(
-            database,
-            observer,
-            raw,
-            at.AddMinutes(31),
-            token
-        );
+        await ReceiveAndProcessAsync(database, observer, raw, at.AddMinutes(31), token);
         await AdminAsync(
             database,
             0,
             ["invalidateHop", key, first.ToString(), "0", "--confirm", key],
             token
         );
-        async Task AssertSupport(int minute)
+        async Task AssertSupport(int minute, int expected)
         {
             var later = at.AddMinutes(minute);
             var id = await ReceiveAndProcessAsync(
@@ -326,14 +320,12 @@ public partial class PathAssessmentIntegrationTests
                 .RootElement.GetProperty("Hops")[0]
                 .GetProperty("Candidates")[0]
                 .GetProperty("Supports");
-            Assert.Contains(supports.EnumerateArray(), s =>
-                s.GetProperty("SourceReceptionId").GetGuid() == second
-            );
-            Assert.DoesNotContain(supports.EnumerateArray(), s =>
-                s.GetProperty("SourceReceptionId").GetGuid() == first
-            );
+            var support = Assert.Single(supports.EnumerateArray());
+            Assert.Equal(expected, support.GetProperty("Count").GetInt32());
+            Assert.Equal("Incoming", support.GetProperty("Side").GetString());
+            Assert.Equal("AdvertToUniqueFirstForwarder", support.GetProperty("Basis").GetString());
         }
-        await AssertSupport(61);
+        await AssertSupport(61, 1);
         await using var db = database.CreateDbContext();
         var totals = await db
             .TrafficHours.Where(h => h.Start == start)
@@ -357,7 +349,91 @@ public partial class PathAssessmentIntegrationTests
                 .Select(h => h.Totals)
                 .SingleAsync(token)
         );
-        await AssertSupport(62);
+        await AssertSupport(62, 2);
+    }
+
+    [PgmqFact]
+    public async Task Restricted_competing_witness_vetoes_selection_without_earning_credit()
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        var token = timeout.Token;
+        await using var database = await TestDatabase.CreateAsync(token);
+        database.Policy = new(1);
+        await SeedRegionAsync(database, token);
+        using var candidate = AdvertSigningKey.Generate();
+        var prefix = candidate.PublicKey[0];
+        using var alternative = GenerateWithPrefixExcludingSecond(
+            candidate.PublicKey[0],
+            candidate.PublicKey[1]
+        );
+        using var advertiser = GenerateExcludingPrefix(prefix);
+        using var restrictedObserver = GenerateExcludingPrefix(prefix);
+        using var observer = GenerateExcludingPrefix(prefix);
+        using var targetObserver = GenerateExcludingPrefix(prefix);
+        var at = DateTimeOffset.UtcNow.AddHours(-2);
+
+        await ReceiveAndProcessAsync(database, observer, SignedAdvert(candidate, at), at, token);
+        await ReceiveAndProcessAsync(database, observer, SignedAdvert(alternative, at), at, token);
+        await ReceiveAndProcessAsync(database, observer, SignedAdvert(advertiser, at), at, token);
+        // The restricted reporter hears this advert before its exclusion. The
+        // resulting hearing remains available as a veto but never earns credit.
+        await ReceiveAndProcessAsync(
+            database,
+            restrictedObserver,
+            SignedAdvertWithWideFirstHop(
+                advertiser,
+                at.AddSeconds(1),
+                alternative.PublicKey.AsSpan(..2).ToArray()
+            ),
+            at.AddSeconds(1),
+            token
+        );
+        var restrictedKey = Convert.ToHexStringLower(restrictedObserver.PublicKey.AsSpan());
+        await AdminAsync(
+            database,
+            0,
+            ["exclude", restrictedKey, "--confirm", restrictedKey],
+            token
+        );
+        await ReceiveAndProcessAsync(
+            database,
+            observer,
+            SignedAdvertWithWideFirstHop(
+                advertiser,
+                at.AddSeconds(2),
+                candidate.PublicKey.AsSpan(..2).ToArray()
+            ),
+            at.AddSeconds(2),
+            token
+        );
+        var target = await ReceiveAndProcessAsync(
+            database,
+            targetObserver,
+            SignedAdvertWithFirstHop(advertiser, at.AddSeconds(3), [prefix]),
+            at.AddSeconds(3),
+            token
+        );
+
+        using var result = await ReadAssessmentAsync(database, target, token);
+        var hop = Assert.Single(result.RootElement.GetProperty("Hops").EnumerateArray());
+        Assert.Equal("Ambiguous", hop.GetProperty("Outcome").GetString());
+        var candidates = hop.GetProperty("Candidates").EnumerateArray().ToArray();
+        Assert.Equal(2, candidates.Length);
+        var supported = candidates.Single(c =>
+            c.GetProperty("PublicKey").GetString()
+            == Convert.ToHexStringLower(candidate.PublicKey.AsSpan())
+        );
+        var veto = candidates.Single(c =>
+            c.GetProperty("PublicKey").GetString()
+            == Convert.ToHexStringLower(alternative.PublicKey.AsSpan())
+        );
+        Assert.Equal("Strong", supported.GetProperty("Confidence").GetString());
+        Assert.NotEmpty(supported.GetProperty("Supports").EnumerateArray());
+        Assert.False(supported.GetProperty("Selected").GetBoolean());
+        Assert.Equal("Weak", veto.GetProperty("Confidence").GetString());
+        Assert.Equal(0, veto.GetProperty("SupportCount").GetInt32());
+        Assert.Empty(veto.GetProperty("Supports").EnumerateArray());
+        Assert.False(veto.GetProperty("Selected").GetBoolean());
     }
 
     [PgmqFact]

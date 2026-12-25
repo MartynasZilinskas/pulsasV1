@@ -14,13 +14,71 @@ public partial class IdentityDeletionManager
         CancellationToken cancellationToken
     )
     {
+        // Retire support credited to the affected observations themselves. A deleted
+        // reporter of a forwarded advert is not necessarily an endpoint: match the
+        // retained advertiser and the first-hop prefix instead of the reporter key.
+        var affected = await (
+            from observation in db.NeighbourObservations
+            join advertiser in db.MeshNodes on observation.AdvertiserNodeId equals advertiser.Id
+            join observer in db.Observers on observation.ObserverId equals observer.Id
+            where plan.Observations.Contains(observation.Id)
+            select new
+            {
+                Advertiser = advertiser.PublicKey,
+                DirectEndpoint = observation.FirstHopPrefix == null
+                    ? observer.PublicKey
+                    : (byte[]?)null,
+                observation.FirstHopPrefix,
+            }
+        )
+            .Distinct()
+            .ToArrayAsync(cancellationToken);
+        var direct = affected
+            .Where(row => row.FirstHopPrefix is null)
+            .Select(row =>
+                (
+                    From: Convert.ToHexStringLower(row.Advertiser),
+                    To: Convert.ToHexStringLower(row.DirectEndpoint!)
+                )
+            )
+            .ToHashSet();
+        var forwarded = affected
+            .Where(row => row.FirstHopPrefix is not null)
+            .GroupBy(row => Convert.ToHexStringLower(row.Advertiser), StringComparer.Ordinal)
+            .ToDictionary(
+                group => group.Key,
+                group =>
+                    group
+                        .Select(row => Convert.ToHexStringLower(row.FirstHopPrefix!))
+                        .ToHashSet(StringComparer.Ordinal),
+                StringComparer.Ordinal
+            );
+        bool Affected(PathNeighbourSupport support)
+        {
+            if (plan.Matches(support.FromKey) || plan.Matches(support.ToKey))
+            {
+                return true;
+            }
+            if (support.Basis == PathNeighbourSupportBasis.AdvertToObserver)
+            {
+                return direct.Contains((support.FromKey, support.ToKey));
+            }
+            if (!forwarded.TryGetValue(support.FromKey, out var prefixes))
+            {
+                return false;
+            }
+            // Path widths are at most three bytes; probe each hex prefix length.
+            return prefixes.Contains(support.ToKey[..2])
+                || prefixes.Contains(support.ToKey[..4])
+                || prefixes.Contains(support.ToKey[..6]);
+        }
         var snapshots = db
             .ReceptionPathAssessments.AsNoTracking()
             .Where(a => !plan.Receptions.Contains(a.ReceptionId));
         await foreach (var row in snapshots.AsAsyncEnumerable().WithCancellation(cancellationToken))
         {
             var result = PathAssessmentSnapshot.Restore(row.Result);
-            var revised = result.Hops.Select(hop => Redact(hop, plan)).ToImmutableArray();
+            var revised = result.Hops.Select(hop => Redact(hop, plan, Affected)).ToImmutableArray();
             if (!result.Hops.SequenceEqual(revised))
             {
                 plan.Revisions[row.ReceptionId] = result with
@@ -32,7 +90,11 @@ public partial class IdentityDeletionManager
         }
     }
 
-    private static PathHopAssessment Redact(PathHopAssessment hop, Plan plan)
+    private static PathHopAssessment Redact(
+        PathHopAssessment hop,
+        Plan plan,
+        Func<PathNeighbourSupport, bool> affected
+    )
     {
         var candidates = ImmutableArray.CreateBuilder<PathCandidateAssessment>();
         foreach (var candidate in hop.Candidates)
@@ -41,16 +103,7 @@ public partial class IdentityDeletionManager
             {
                 continue;
             }
-            var supports = candidate
-                .Supports.Where(s =>
-                    !plan.Matches(s.FromKey)
-                    && !plan.Matches(s.ToKey)
-                    && !plan.Receptions.Contains(s.SourceReceptionId)
-                    && !plan.Observations.Contains(s.ObservationId)
-                    && !plan.Contents.Contains(s.SourceContentId)
-                    && !plan.Packets.Contains(s.SourcePacketId)
-                )
-                .ToImmutableArray();
+            var supports = candidate.Supports.Where(s => !affected(s)).ToImmutableArray();
             candidates.Add(
                 supports.Length == candidate.Supports.Length ? candidate
                 : !supports.IsEmpty ? candidate with { Supports = supports }
@@ -90,7 +143,12 @@ public partial class IdentityDeletionManager
             var json = PathAssessmentSnapshot.Write(result);
             await db
                 .ReceptionPathAssessments.Where(a => a.ReceptionId == id)
-                .ExecuteUpdateAsync(set => set.SetProperty(a => a.Result, json), cancellationToken);
+                .ExecuteUpdateAsync(
+                    set =>
+                        set.SetProperty(a => a.Result, json)
+                            .SetProperty(a => a.SummaryStored, true),
+                    cancellationToken
+                );
             var surviving = ResolvedHopProjection
                 .Select(id, PathAssessmentSnapshot.Summarize(result))
                 .Select(h => h.Position)

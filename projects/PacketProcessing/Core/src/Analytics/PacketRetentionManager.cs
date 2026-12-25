@@ -76,7 +76,7 @@ public class PacketRetentionManager(
                         && !r.AdvertRejectionProcessed
                         && !r.Suppressed
                         && !db.ReceptionPathAssessments.Any(a =>
-                            a.ReceptionId == r.Id && a.HopsProjected
+                            a.ReceptionId == r.Id && a.HopsProjected && a.SummaryStored
                         )
                     ),
                 cancellationToken

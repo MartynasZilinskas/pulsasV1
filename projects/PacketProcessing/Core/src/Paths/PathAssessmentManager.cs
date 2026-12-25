@@ -155,6 +155,7 @@ public class PathAssessmentManager(TrackingDbContext database, IClock clock, Hop
                 AdmitsNeighbourEvidence = advertiser != Option<string>.None,
                 Result = PathAssessmentSnapshot.Write(result),
                 HopsProjected = true,
+                SummaryStored = true,
             }
         );
         if (result.Status is PathAssessmentStatus.Resolved or PathAssessmentStatus.Partial)
@@ -253,8 +254,8 @@ public class PathAssessmentManager(TrackingDbContext database, IClock clock, Hop
             return result;
         }
 
+        var edges = BuildEdges(knowledge.Groups, Candidates);
         var sets = prefixes.Select(Candidates).ToArray();
-        var edges = IndexDirectedObservations(knowledge.Observations, Candidates);
         var observer = packet.HasRecordedAssociation
             ? Option.Some(packet.ObserverKey)
             : Option<string>.None;
@@ -268,23 +269,44 @@ public class PathAssessmentManager(TrackingDbContext database, IClock clock, Hop
         return hops;
     }
 
-    private static ILookup<(string From, string To), DirectedObservation> IndexDirectedObservations(
-        ImmutableArray<Observation> observations,
+    private static Dictionary<(string From, string To), EdgeSupport> BuildEdges(
+        ImmutableArray<ObservationGroup> groups,
         Func<string, CatalogueNode[]> candidates
-    ) =>
-        observations
-            .SelectMany(o =>
-                o.Prefix.Select(prefix =>
-                        candidates(prefix) is [var only]
-                            ? Option.Some(only.Key)
-                            : Option<string>.None
-                    )
-                    .GetOrElse(() => Option.Some(o.ObserverKey))
-                    .Where(to => o.FromKey != to)
-                    .Select(to => new DirectedObservation(o, to))
-                    .ToEnumerable()
-            )
-            .ToLookup(edge => (edge.Source.FromKey, edge.To));
+    )
+    {
+        var edges = new Dictionary<(string From, string To), EdgeSupport>();
+        foreach (var group in groups)
+        {
+            var from = Convert.ToHexStringLower(group.AdvertiserKey);
+            var to = group.Prefix is null
+                ? Option.Some(Convert.ToHexStringLower(group.DirectEndpoint!))
+                : candidates(Convert.ToHexStringLower(group.Prefix)) switch
+                {
+                    [var only] => Option.Some(only.Key),
+                    _ => Option<string>.None,
+                };
+            if (to is not [var endpoint] || from == endpoint)
+            {
+                continue;
+            }
+            var support = edges.GetValueOrDefault((from, endpoint));
+            support = support with { Total = support.Total + group.Count };
+            if (!group.Restricted)
+            {
+                support = group.Prefix is null
+                    ? support with
+                    {
+                        Direct = support.Direct + group.Count,
+                    }
+                    : support with
+                    {
+                        Forwarded = support.Forwarded + group.Count,
+                    };
+            }
+            edges[(from, endpoint)] = support;
+        }
+        return edges;
+    }
 
     internal static PathAssessmentStatus GetStatus(ImmutableArray<PathHopAssessment> hops) =>
         hops.IsEmpty ? PathAssessmentStatus.Empty
@@ -315,38 +337,41 @@ public class PathAssessmentManager(TrackingDbContext database, IClock clock, Hop
                 .ToArray()
             : pathBytes;
         var contentId = packet.ContentId;
-        var catalogue = database
-            .MeshNodes.Where(n => n.Role == NodeRole.Repeater)
-            .Select(n => new
+        // One statement keeps the catalogue, identity policies and admitted
+        // observations in the same snapshot. Repeated forwarded hearings are
+        // aggregated per advertiser, first-hop prefix and reporter restriction,
+        // never per individual reporter.
+        var catalogue =
+            from node in database.MeshNodes
+            where node.Role == NodeRole.Repeater
+            join nodePolicy in database.IdentityPolicies
+                on node.PublicKey equals nodePolicy.PublicKey
+                into policies
+            from nodePolicy in policies.DefaultIfEmpty()
+            select new
             {
                 IsCatalogue = true,
-                Restricted = database.IdentityPolicies.Any(p => p.PublicKey == n.PublicKey),
-                Id = n.Id,
-                Key = n.PublicKey,
-                PacketId = (Guid?)null,
-                ReceptionId = (Guid?)null,
-                ContentId = (Guid?)null,
-                ObserverKey = (byte[]?)null,
+                Restricted = nodePolicy != null,
+                Id = node.Id,
+                Key = node.PublicKey,
+                AdvertiserKey = (byte[]?)null,
+                DirectEndpoint = (byte[]?)null,
                 Prefix = (byte[]?)null,
-            });
+                Count = 0,
+            };
         var admitted =
             from observation in database.NeighbourObservations
-            from reception in database
-                .MeshPacketReceptions.Where(r =>
-                    r.PacketId == observation.SourcePacketId
-                    && r.ObserverId == observation.ObserverId
-                    && !r.FirstHopInvalidated
-                    && r.Association != PacketAssociation.Unverified
-                    && database.ReceptionPathAssessments.Any(a =>
-                        a.ReceptionId == r.Id && a.AdmitsNeighbourEvidence
-                    )
-                )
-                .OrderByDescending(r => r.Id == observation.SourceReceptionId)
-                .ThenBy(r => r.Id)
-                .Take(1)
             join source in database.MeshPackets on observation.SourcePacketId equals source.Id
             join node in database.MeshNodes on observation.AdvertiserNodeId equals node.Id
             join observer in database.Observers on observation.ObserverId equals observer.Id
+            join advertiserPolicy in database.IdentityPolicies
+                on node.PublicKey equals advertiserPolicy.PublicKey
+                into advertiserPolicies
+            from advertiserPolicy in advertiserPolicies.DefaultIfEmpty()
+            join observerPolicy in database.IdentityPolicies
+                on observer.PublicKey equals observerPolicy.PublicKey
+                into observerPolicies
+            from observerPolicy in observerPolicies.DefaultIfEmpty()
             where
                 source.ContentId != contentId
                 && (
@@ -359,19 +384,42 @@ public class PathAssessmentManager(TrackingDbContext database, IClock clock, Hop
                         : observation.FirstHopPrefix!.Length >= policy.MinimumBytes
                             && targets.Contains(observation.FirstHopPrefix![0])
                 )
+                && database.MeshPacketReceptions.Any(r =>
+                    r.PacketId == observation.SourcePacketId
+                    && r.ObserverId == observation.ObserverId
+                    && !r.FirstHopInvalidated
+                    && r.Association != PacketAssociation.Unverified
+                    && database.ReceptionPathAssessments.Any(a =>
+                        a.ReceptionId == r.Id && a.AdmitsNeighbourEvidence
+                    )
+                )
+            group new
+            {
+                AdvertiserKey = node.PublicKey,
+                DirectEndpoint = observation.FirstHopPrefix == null
+                    ? observer.PublicKey
+                    : (byte[]?)null,
+                observation.FirstHopPrefix,
+                Restricted = advertiserPolicy != null || observerPolicy != null,
+            } by new
+            {
+                AdvertiserKey = node.PublicKey,
+                DirectEndpoint = observation.FirstHopPrefix == null
+                    ? observer.PublicKey
+                    : (byte[]?)null,
+                observation.FirstHopPrefix,
+                Restricted = advertiserPolicy != null || observerPolicy != null,
+            } into aggregated
             select new
             {
                 IsCatalogue = false,
-                Restricted = database.IdentityPolicies.Any(p =>
-                    p.PublicKey == node.PublicKey || p.PublicKey == observer.PublicKey
-                ),
-                Id = observation.Id,
-                Key = node.PublicKey,
-                PacketId = (Guid?)observation.SourcePacketId,
-                ReceptionId = (Guid?)reception.Id,
-                ContentId = (Guid?)source.ContentId,
-                ObserverKey = (byte[]?)observer.PublicKey,
-                Prefix = observation.FirstHopPrefix,
+                Restricted = aggregated.Key.Restricted,
+                Id = Guid.Empty,
+                Key = aggregated.Key.AdvertiserKey,
+                AdvertiserKey = (byte[]?)aggregated.Key.AdvertiserKey,
+                DirectEndpoint = aggregated.Key.DirectEndpoint,
+                Prefix = aggregated.Key.FirstHopPrefix,
+                Count = aggregated.Count(),
             };
         var rows = await catalogue.Concat(admitted).ToArrayAsync(cancellationToken);
         return new(
@@ -385,14 +433,11 @@ public class PathAssessmentManager(TrackingDbContext database, IClock clock, Hop
             ],
             [
                 .. rows.Where(r => !r.IsCatalogue)
-                    .Select(r => new Observation(
-                        r.Id,
-                        r.PacketId!.Value,
-                        r.ReceptionId!.Value,
-                        r.ContentId!.Value,
-                        Convert.ToHexStringLower(r.Key),
-                        Convert.ToHexStringLower(r.ObserverKey!),
-                        Option.FromNullable(r.Prefix).Select(Convert.ToHexStringLower),
+                    .Select(r => new ObservationGroup(
+                        r.AdvertiserKey!,
+                        r.DirectEndpoint,
+                        r.Prefix,
+                        r.Count,
                         r.Restricted
                     )),
             ]
@@ -504,7 +549,7 @@ public class PathAssessmentManager(TrackingDbContext database, IClock clock, Hop
         int width,
         string prefix,
         CatalogueNode[][] sets,
-        ILookup<(string From, string To), DirectedObservation> edges,
+        Dictionary<(string From, string To), EdgeSupport> edges,
         Option<string> advertiser,
         Option<string> observer
     )
@@ -526,25 +571,18 @@ public class PathAssessmentManager(TrackingDbContext database, IClock clock, Hop
         var candidates = sets[position]
             .Select(candidate =>
             {
-                var evidence = GetSupports(edges, previous, candidate.Key, next).ToArray();
-                if (evidence.Length > 0)
+                var (evidence, supports) = GetSupports(
+                    edges,
+                    previous,
+                    candidate.Key,
+                    next,
+                    allowPrevious && !candidate.Restricted,
+                    allowNext && !candidate.Restricted
+                );
+                if (evidence)
                 {
                     contenders++;
                 }
-                var supports = evidence
-                    .Where(s =>
-                        !candidate.Restricted
-                        && !s.Restricted
-                        && (
-                            s.Support.Side == PathNeighbourSupportSide.Incoming
-                                ? allowPrevious
-                                : allowNext
-                        )
-                    )
-                    .Select(s => s.Support)
-                    .OrderBy(s => s.ObservationId)
-                    .ThenBy(s => s.Side)
-                    .ToImmutableArray();
                 var reasons = new List<PathCandidateReason> { PathCandidateReason.PrefixMatch };
                 if (sets[position].Length == 1)
                 {
@@ -587,51 +625,92 @@ public class PathAssessmentManager(TrackingDbContext database, IClock clock, Hop
         );
     }
 
-    private static IEnumerable<(PathNeighbourSupport Support, bool Restricted)> GetSupports(
-        ILookup<(string From, string To), DirectedObservation> edges,
+    // One aggregate entry per directed relationship, never one per hearing.
+    private static (bool Evidence, ImmutableArray<PathNeighbourSupport> Supports) GetSupports(
+        Dictionary<(string From, string To), EdgeSupport> edges,
         Option<string> previous,
         string candidate,
-        Option<string> next
+        Option<string> next,
+        bool allowPrevious,
+        bool allowNext
     )
     {
+        var evidence = false;
+        var supports = ImmutableArray.CreateBuilder<PathNeighbourSupport>();
         foreach (var from in previous.ToEnumerable())
         {
-            foreach (var edge in edges[(from, candidate)])
+            if (!edges.TryGetValue((from, candidate), out var incoming))
             {
-                yield return (
-                    CreateSupport(edge, PathNeighbourSupportSide.Incoming),
-                    edge.Source.Restricted
+                continue;
+            }
+            evidence |= incoming.Total > 0;
+            if (!allowPrevious)
+            {
+                continue;
+            }
+            if (incoming.Direct > 0)
+            {
+                supports.Add(
+                    new(
+                        from,
+                        candidate,
+                        PathNeighbourSupportBasis.AdvertToObserver,
+                        PathNeighbourSupportSide.Incoming,
+                        incoming.Direct
+                    )
+                );
+            }
+            if (incoming.Forwarded > 0)
+            {
+                supports.Add(
+                    new(
+                        from,
+                        candidate,
+                        PathNeighbourSupportBasis.AdvertToUniqueFirstForwarder,
+                        PathNeighbourSupportSide.Incoming,
+                        incoming.Forwarded
+                    )
                 );
             }
         }
         foreach (var to in next.ToEnumerable())
         {
-            foreach (var edge in edges[(candidate, to)])
+            if (!edges.TryGetValue((candidate, to), out var outgoing))
             {
-                yield return (
-                    CreateSupport(edge, PathNeighbourSupportSide.Outgoing),
-                    edge.Source.Restricted
+                continue;
+            }
+            evidence |= outgoing.Total > 0;
+            if (!allowNext)
+            {
+                continue;
+            }
+            if (outgoing.Direct > 0)
+            {
+                supports.Add(
+                    new(
+                        candidate,
+                        to,
+                        PathNeighbourSupportBasis.AdvertToObserver,
+                        PathNeighbourSupportSide.Outgoing,
+                        outgoing.Direct
+                    )
+                );
+            }
+            if (outgoing.Forwarded > 0)
+            {
+                supports.Add(
+                    new(
+                        candidate,
+                        to,
+                        PathNeighbourSupportBasis.AdvertToUniqueFirstForwarder,
+                        PathNeighbourSupportSide.Outgoing,
+                        outgoing.Forwarded
+                    )
                 );
             }
         }
+        return (evidence, supports.ToImmutable());
     }
-
-    private static PathNeighbourSupport CreateSupport(
-        DirectedObservation edge,
-        PathNeighbourSupportSide side
-    ) =>
-        new(
-            edge.Source.Id,
-            edge.Source.PacketId,
-            edge.Source.ReceptionId,
-            edge.Source.ContentId,
-            edge.Source.FromKey,
-            edge.To,
-            edge.Source.Prefix == Option<string>.None
-                ? PathNeighbourSupportBasis.AdvertToObserver
-                : PathNeighbourSupportBasis.AdvertToUniqueFirstForwarder,
-            side
-        );
 
     internal static Option<string> VerifiedAdvertiser(StoredPacketContent content) =>
         content.Type == PacketType.Advert
@@ -639,8 +718,6 @@ public class PathAssessmentManager(TrackingDbContext database, IClock clock, Hop
         && content.SignatureVerification.Status == AdvertSignatureStatus.Verified
             ? Option.FromNullable(content.PayloadFacts?.PublicKey)
             : Option<string>.None;
-
-    private record DirectedObservation(Observation Source, string To);
 
     private record ReceptionPacket(
         Guid PacketId,
@@ -652,19 +729,18 @@ public class PathAssessmentManager(TrackingDbContext database, IClock clock, Hop
 
     private record CatalogueNode(Guid Id, string Key, bool Restricted);
 
-    private record Observation(
-        Guid Id,
-        Guid PacketId,
-        Guid ReceptionId,
-        Guid ContentId,
-        string FromKey,
-        string ObserverKey,
-        Option<string> Prefix,
+    private readonly record struct EdgeSupport(int Total, int Direct, int Forwarded);
+
+    private record ObservationGroup(
+        byte[] AdvertiserKey,
+        byte[]? DirectEndpoint,
+        byte[]? Prefix,
+        int Count,
         bool Restricted
     );
 
     private record AssessmentKnowledge(
         ImmutableArray<CatalogueNode> Nodes,
-        ImmutableArray<Observation> Observations
+        ImmutableArray<ObservationGroup> Groups
     );
 }

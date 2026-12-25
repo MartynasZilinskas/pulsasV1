@@ -265,7 +265,9 @@ public class IdentityPolicyManager(
                 );
                 if (
                     await assessment.ExecuteUpdateAsync(
-                        set => set.SetProperty(a => a.Result, result),
+                        set =>
+                            set.SetProperty(a => a.Result, result)
+                                .SetProperty(a => a.SummaryStored, true),
                         cancellationToken
                     ) != 1
                     || await credit.ExecuteDeleteAsync(cancellationToken) != 1

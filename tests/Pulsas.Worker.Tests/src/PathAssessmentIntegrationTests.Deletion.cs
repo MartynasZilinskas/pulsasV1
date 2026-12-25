@@ -139,7 +139,8 @@ public partial class PathAssessmentIntegrationTests
         );
         await using var db = database.CreateDbContext();
         var row = db.ReceptionPathAssessments.Where(a => a.ReceptionId == id).Select(a => a.Result);
-        Assert.Contains("\"Evidence\"", await row.SingleAsync(token));
+        using var storedFormat = System.Text.Json.JsonDocument.Parse(await row.SingleAsync(token));
+        Assert.Equal(2, storedFormat.RootElement.GetProperty("Format").GetInt32());
         var preview = (await AdminAsync(database, 0, ["delete", key], token)).Split("Preview = ")[
             1
         ][..64];

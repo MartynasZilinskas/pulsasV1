@@ -67,6 +67,7 @@ public interface IReceptionReadManager
         PathCandidateConfidence Confidence,
         bool Selected,
         ImmutableArray<PathCandidateReason> Reasons,
-        int SupportCount
+        int SupportCount,
+        ImmutableArray<PathNeighbourSupport> Supports = default
     );
 }
