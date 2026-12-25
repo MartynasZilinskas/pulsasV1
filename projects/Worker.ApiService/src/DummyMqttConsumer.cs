@@ -4,6 +4,7 @@ using Microsoft.Extensions.Options;
 using MQTTnet;
 using MQTTnet.Formatter;
 using MQTTnet.Protocol;
+using NodaTime;
 using Pulsas.Worker.ApiService.Delivery;
 
 namespace Pulsas.Worker.ApiService;
@@ -17,6 +18,16 @@ public class DummyMqttConsumer(
 {
     private readonly IMqttClient client = new MqttClientFactory().CreateMqttClient();
     private volatile bool subscribed;
+    private long failedAtTicks;
+
+    // Not yet subscribed during startup is not evidence of an interruption.
+    internal Instant? SubscriptionFailedSince =>
+        Volatile.Read(ref failedAtTicks) switch
+        {
+            0 => null,
+            var ticks => Instant.FromUnixTimeTicks(ticks),
+        };
+    internal IEnumerable<string> ReceivingRegions => options.Value.ReceivingRegions;
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -74,6 +85,7 @@ public class DummyMqttConsumer(
                         );
                     }
 
+                    Volatile.Write(ref failedAtTicks, 0);
                     subscribed = true;
                     logger.LogInformation(
                         "Dummy MQTT consumer subscribed to status and packets for {Regions}",
@@ -83,6 +95,7 @@ public class DummyMqttConsumer(
                     {
                         await Task.Delay(TimeSpan.FromSeconds(1), stoppingToken);
                     }
+                    RecordFailure();
                     logger.LogWarning("Dummy MQTT consumer disconnected; retrying.");
                 }
                 catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
@@ -91,6 +104,7 @@ public class DummyMqttConsumer(
                 }
                 catch (Exception exception)
                 {
+                    RecordFailure();
                     logger.LogWarning(
                         exception,
                         "Dummy MQTT consumer connection/subscription failed; retrying."
@@ -125,6 +139,14 @@ public class DummyMqttConsumer(
             client.ApplicationMessageReceivedAsync -= OnMessage;
         }
     }
+
+    // Keep the first failure time across reconnect attempts.
+    private void RecordFailure() =>
+        Interlocked.CompareExchange(
+            ref failedAtTicks,
+            SystemClock.Instance.GetCurrentInstant().ToUnixTimeTicks(),
+            0
+        );
 
     private async Task OnMessageReceivedAsync(
         MqttApplicationMessageReceivedEventArgs args,

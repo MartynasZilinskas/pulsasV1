@@ -20,6 +20,8 @@ public interface ITrafficCompactionManager
 
     Task<ImmutableArray<Instant>> PendingAsync(Run run, CancellationToken cancellationToken);
 
+    Task BackfillLoopsAsync(Run run, CancellationToken cancellationToken);
+
     /// <summary>
     /// Complete, retained, unpruned hours whose observer rows still lack quality detail.
     /// </summary>

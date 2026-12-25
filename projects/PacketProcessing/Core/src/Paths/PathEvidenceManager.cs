@@ -35,7 +35,7 @@ public partial class PathEvidenceManager(
         ).ToLookup(pair => pair.Prefix, pair => pair.Id, StringComparer.Ordinal);
     }
 
-    private record Direction(Guid From, Guid? To, Guid? Listener, Evidence Kind);
+    internal record Direction(Guid From, Guid? To, Guid? Listener, Evidence Kind);
 
     private record Hearing(Guid Reception, Guid Observer, Instant At, double? Snr, int? Rssi);
 
@@ -165,7 +165,7 @@ public partial class PathEvidenceManager(
         CancellationToken cancellationToken
     ) => db.RestrictedNodes.Select(n => n.Id).ToHashSetAsync(cancellationToken);
 
-    private static async Task<(HashSet<Guid>, Dictionary<string, Guid>)> PrefixesAsync(
+    internal static async Task<(HashSet<Guid>, Dictionary<string, Guid>)> PrefixesAsync(
         TrackingDbContext db,
         int minimum,
         CancellationToken cancellationToken

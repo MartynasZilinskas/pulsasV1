@@ -42,6 +42,7 @@ const ChannelsPage = lazy(() => import("./routes/channels/page"));
 const NodesPage = lazy(() => import("./routes/nodes/page"));
 const FullNodePage = lazy(() => import("./routes/nodes/full-page"));
 const AnalyticsPage = lazy(() => import("./routes/analytics/page"));
+const NetworkHealthPage = lazy(() => import("./routes/network-health/page"));
 const SimulatedObservers =
     import.meta.env.DEV && import.meta.env.VITE_SIMULATED_STATUS === "true"
         ? lazy(() => import("./routes/observers/simulated-observers"))
@@ -302,6 +303,17 @@ const analytics = createRoute({
     ),
     errorComponent: RouteFailure,
 });
+const networkHealth = createRoute({
+    getParentRoute: () => appRoute,
+    path: "/network-health",
+    component: () => (
+        <Suspense fallback={<LoadingState label="Loading network health" />}>
+            <NetworkHealthPage />
+        </Suspense>
+    ),
+    errorComponent: RouteFailure,
+});
+
 const router = createRouter({
     parseSearch: parseInvestigationUrl,
     routeTree: rootRoute.addChildren([
@@ -315,6 +327,7 @@ const router = createRouter({
             observers,
             ...(SimulatedObservers ? [simulator] : []),
             analytics,
+            networkHealth,
         ]),
     ]),
     scrollRestoration: true,

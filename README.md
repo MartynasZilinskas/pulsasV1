@@ -94,6 +94,69 @@ reported whole seconds since boot (`stats.uptime_secs`, falling back to top-leve
 or invalid samples preserve the previous value, or display `—` if none exists.
 Packets alone leave status Unknown. No status history is backfilled.
 
+### Network Health: forwarding declines
+
+The Worker compares the last two completed UTC hours with the same hours on
+the previous seven days. It needs at least three comparable days and a mean
+of at least five distinct forwarded non-advert payloads per hour. Both hours
+must fall to 25% or less of their respective means while regional traffic
+remains at least 50% of normal. Each usual listener must still report status
+and have heard non-advert flood traffic in both hours. The Worker reads each
+batch in a consistent database snapshot, using a second connection while it
+holds the coordination locks. A late reception appears on the next check.
+
+A warning requires a recent verified repeater advert. Missing listeners,
+quiet regions and incomplete hours cannot establish a forwarding fault.
+Recovery requires two hours at or above 50% of usual forwarding. The finding
+links to the repeater traffic view on the node’s details page.
+
+### Distant neighbour observations
+
+Network Health compares each directed pair in the last
+24 hours with the preceding 168 hours. It calls a link new only if it was
+absent in at least 126 covered hours of that history. With less coverage,
+the observation says there is too little history to judge. A change in the
+evidence type alone does not make an existing link new. Reception counts and
+active hours describe the latest 24-hour window with evidence for the link.
+
+The Worker needs usable locations at both ends to calculate distance.
+The threshold starts at 100 km. If the source had at least eight distinct
+neighbours with usable locations in the prior week, the Worker uses the
+median distance to those neighbours when it exceeds 100 km.
+The threshold only selects observations for this view. It does not
+invalidate a route. A single distant link does not establish ducting.
+
+Network Health groups at least three unusual links with known prior history
+when they appear within three hours and both ends lie within 50 km of the
+corresponding ends of one reference link. Reverse directions and repeated
+receptions do not add another physical link. The event lists its links and
+flags changes in observer coverage or reported positions. These can make
+existing paths appear new. The event does not change any path assessment.
+
+A routing loop warning requires three distinct flood payloads returning to
+the same repeater in the last 24 completed hours. Unknown, ambiguous and
+excluded hops break the path. Each reception counts once per repeater, even
+if the path returns several times. The share compares affected receptions
+with eligible flood receptions through that repeater. Examples use retained
+selections, not a new match against today's catalogue. A loop does not
+identify a firmware fault.
+
+Path resolution compares the last two completed UTC hours with matching
+hours on at least three of the previous seven days, by region and prefix
+width. Each hour needs 30 eligible hops. Both resolution rates must fall
+at least 20 percentage points below normal. Pending, rejected, unsupported
+and policy-excluded hops do not enter the denominator. A newly ambiguous
+prefix can suggest a collision, not a radio fault.
+
+Observed route changes compare the last completed day with the preceding
+week. The Worker uses the existing hourly link refresh, not a graph request
+from the page. A baseline direction needs 12 active hours on at least three
+days. The comparison needs at least 18 covered hours in the day and 126 in
+the week, plus relevant listener coverage. First-hop choices count distinct
+ways to start a directed route, not independent end-to-end paths. Only
+repeaters can extend a route. A missing route is not proof of a physical
+split. The node inspector's simulated removal estimates remain separate.
+
 ### Synthetic observer traffic
 
 In Aspire, select **Start traffic** on `traffic-generator` to run `Lithuania`

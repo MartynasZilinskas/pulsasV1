@@ -106,6 +106,161 @@ namespace Pulsas.Persistence.Migrations
             NpgsqlModelBuilderExtensions.HasPostgresExtension(modelBuilder, "postgis");
             NpgsqlModelBuilderExtensions.UseIdentityByDefaultColumns(modelBuilder);
 
+            modelBuilder.Entity("Pulsas.Persistence.Analytics.DistantLinkFinding", b =>
+            {
+                b.Property<Guid>("Id").HasColumnType("uuid");
+
+                b.Property<int>("ActiveHours").HasColumnType("integer");
+
+                b.Property<Instant>("CheckedAt").HasColumnType("timestamp with time zone");
+
+                b.Property<Instant>("DetectedAt").HasColumnType("timestamp with time zone");
+
+                b.Property<double>("DistanceKm").HasColumnType("double precision");
+
+                b.Property<short>("Evidence").HasColumnType("smallint");
+
+                b.Property<Instant>("FirstObserved").HasColumnType("timestamp with time zone");
+
+                b.Property<double?>("FromLatitude").HasColumnType("double precision");
+
+                b.Property<string>("FromLocationSource").IsRequired().HasColumnType("text");
+
+                b.Property<double?>("FromLongitude").HasColumnType("double precision");
+
+                b.Property<Guid>("FromNodeId").HasColumnType("uuid");
+
+                b.Property<bool>("HistoryUnknown").HasColumnType("boolean");
+
+                b.Property<Instant>("LastObserved").HasColumnType("timestamp with time zone");
+
+                b.Property<int>("MinimumHopPrefixBytes").HasColumnType("integer");
+
+                b.Property<bool?>("Open").HasColumnType("boolean");
+
+                b.Property<int>("PriorCoveredHours").HasColumnType("integer");
+
+                b.Property<long>("Receptions").HasColumnType("bigint");
+
+                b.Property<Instant?>("RecoveredAt").HasColumnType("timestamp with time zone");
+
+                b.Property<double>("ThresholdKm").HasColumnType("double precision");
+
+                b.Property<double?>("ToLatitude").HasColumnType("double precision");
+
+                b.Property<string>("ToLocationSource").IsRequired().HasColumnType("text");
+
+                b.Property<double?>("ToLongitude").HasColumnType("double precision");
+
+                b.Property<Guid>("ToNodeId").HasColumnType("uuid");
+
+                b.HasKey("Id");
+
+                b.HasIndex("ToNodeId");
+
+                b.HasIndex("FromNodeId", "ToNodeId", "MinimumHopPrefixBytes", "Open")
+                    .IsUnique()
+                    .HasDatabaseName("ux_distant_link_findings_open");
+
+                b.ToTable("distant_link_findings", (string)null);
+            });
+
+            modelBuilder.Entity("Pulsas.Persistence.Analytics.ForwardingDeclineFinding", b =>
+            {
+                b.Property<Guid>("Id").HasColumnType("uuid");
+
+                b.Property<int>("BaselineDays").HasColumnType("integer");
+
+                b.Property<Instant>("CheckedAt").HasColumnType("timestamp with time zone");
+
+                b.Property<Instant>("DetectedAt").HasColumnType("timestamp with time zone");
+
+                b.Property<long>("ExpectedForwarded").HasColumnType("bigint");
+
+                b.Property<long>("ExpectedRegionalTraffic").HasColumnType("bigint");
+
+                b.Property<long>("Forwarded").HasColumnType("bigint");
+
+                b.Property<Instant>("From").HasColumnType("timestamp with time zone");
+
+                b.Property<bool>("InsufficientEvidence").HasColumnType("boolean");
+
+                b.Property<Instant>("LastAdvert").HasColumnType("timestamp with time zone");
+
+                b.Property<int>("MinimumHopPrefixBytes").HasColumnType("integer");
+
+                b.Property<Guid>("NodeId").HasColumnType("uuid");
+
+                b.Property<bool?>("Open").HasColumnType("boolean");
+
+                b.Property<Instant?>("RecoveredAt").HasColumnType("timestamp with time zone");
+
+                b.Property<long>("RegionalTraffic").HasColumnType("bigint");
+
+                b.Property<int>("ReportingObservers").HasColumnType("integer");
+
+                b.Property<Instant>("To").HasColumnType("timestamp with time zone");
+
+                b.Property<int>("UsualObservers").HasColumnType("integer");
+
+                b.HasKey("Id");
+
+                b.HasIndex("NodeId", "Open").IsUnique();
+
+                b.ToTable("forwarding_decline_findings", (string)null);
+            });
+
+            modelBuilder.Entity("Pulsas.Persistence.Analytics.LinkDeclineFinding", b =>
+            {
+                b.Property<Guid>("Id").HasColumnType("uuid");
+
+                b.Property<int>("BaselineCoveredHours").HasColumnType("integer");
+
+                b.Property<Instant>("BaselineFrom").HasColumnType("timestamp with time zone");
+
+                b.Property<int>("BaselineHours").HasColumnType("integer");
+
+                b.Property<Instant>("CheckedAt").HasColumnType("timestamp with time zone");
+
+                b.Property<bool>("CoverageUnknown").HasColumnType("boolean");
+
+                b.Property<Instant>("DetectedAt").HasColumnType("timestamp with time zone");
+
+                b.Property<short>("Evidence").HasColumnType("smallint");
+
+                b.Property<Instant>("From").HasColumnType("timestamp with time zone");
+
+                b.Property<Guid>("FromNodeId").HasColumnType("uuid");
+
+                b.Property<Instant>("LastObserved").HasColumnType("timestamp with time zone");
+
+                b.Property<bool>("Lost").HasColumnType("boolean");
+
+                b.Property<int>("MinimumHopPrefixBytes").HasColumnType("integer");
+
+                b.Property<bool?>("Open").HasColumnType("boolean");
+
+                b.Property<int>("RecentCoveredHours").HasColumnType("integer");
+
+                b.Property<int>("RecentHours").HasColumnType("integer");
+
+                b.Property<Instant?>("RecoveredAt").HasColumnType("timestamp with time zone");
+
+                b.Property<Instant>("To").HasColumnType("timestamp with time zone");
+
+                b.Property<Guid>("ToNodeId").HasColumnType("uuid");
+
+                b.HasKey("Id");
+
+                b.HasIndex("ToNodeId");
+
+                b.HasIndex("FromNodeId", "ToNodeId", "Evidence", "MinimumHopPrefixBytes", "Open")
+                    .IsUnique()
+                    .HasDatabaseName("ux_link_decline_findings_open");
+
+                b.ToTable("link_decline_findings", (string)null);
+            });
+
             modelBuilder.Entity("Pulsas.Persistence.Analytics.LinkTrafficHour", b =>
             {
                 b.Property<Guid>("Id").HasColumnType("uuid");
@@ -155,6 +310,149 @@ namespace Pulsas.Persistence.Migrations
                 });
             });
 
+            modelBuilder.Entity("Pulsas.Persistence.Analytics.NightGapFinding", b =>
+            {
+                b.Property<Guid>("Id").HasColumnType("uuid");
+
+                b.Property<int>("AffectedNights").HasColumnType("integer");
+
+                b.Property<Instant>("CheckedAt").HasColumnType("timestamp with time zone");
+
+                b.Property<bool>("CoverageUnknown").HasColumnType("boolean");
+
+                b.Property<int>("CoveredNights").HasColumnType("integer");
+
+                b.Property<Instant>("DetectedAt").HasColumnType("timestamp with time zone");
+
+                b.Property<int>("MinimumHopPrefixBytes").HasColumnType("integer");
+
+                b.Property<Guid>("NodeId").HasColumnType("uuid");
+
+                b.Property<bool?>("Open").HasColumnType("boolean");
+
+                b.Property<Instant?>("RecoveredAt").HasColumnType("timestamp with time zone");
+
+                b.Property<bool>("Solar").HasColumnType("boolean");
+
+                b.ComplexCollection(
+                    typeof(List<Dictionary<string, object>>),
+                    "Periods",
+                    "Pulsas.Persistence.Analytics.NightGapFinding.Periods#NightGapPeriod",
+                    b1 =>
+                    {
+                        b1.IsRequired();
+
+                        b1.Property<int>("AdvertHours");
+
+                        b1.Property<int>("ForwardingHours");
+
+                        b1.Property<int>("ReportingObservers");
+
+                        b1.Property<long>("ReturnedAt");
+
+                        b1.Property<long>("SilentFrom");
+
+                        b1.Property<long>("Sunrise");
+
+                        b1.Property<long>("Sunset");
+
+                        b1.ToJson("Periods").HasColumnType("jsonb");
+                    }
+                );
+
+                b.HasKey("Id");
+
+                b.HasIndex("NodeId", "MinimumHopPrefixBytes", "Open").IsUnique();
+
+                b.ToTable("night_gap_findings", (string)null);
+            });
+
+            modelBuilder.Entity("Pulsas.Persistence.Analytics.ObserverReceptionFinding", b =>
+            {
+                b.Property<Guid>("Id").HasColumnType("uuid");
+
+                b.Property<int>("BaselineDays").HasColumnType("integer");
+
+                b.Property<Instant>("BaselineFrom").HasColumnType("timestamp with time zone");
+
+                b.Property<Instant>("BaselineTo").HasColumnType("timestamp with time zone");
+
+                b.Property<Instant>("CheckedAt").HasColumnType("timestamp with time zone");
+
+                b.Property<Instant>("DetectedAt").HasColumnType("timestamp with time zone");
+
+                b.Property<long>("ExpectedReceptions").HasColumnType("bigint");
+
+                b.Property<Instant>("From").HasColumnType("timestamp with time zone");
+
+                b.Property<bool>("InsufficientEvidence").HasColumnType("boolean");
+
+                b.Property<double?>("MaximumRssi").HasColumnType("double precision");
+
+                b.Property<double?>("MinimumRssi").HasColumnType("double precision");
+
+                b.Property<double?>("NoiseFloor").HasColumnType("double precision");
+
+                b.Property<Guid>("ObserverId").HasColumnType("uuid");
+
+                b.Property<bool?>("Open").HasColumnType("boolean");
+
+                b.Property<int>("PeerCount").HasColumnType("integer");
+
+                b.Property<long>("PeerReceptions").HasColumnType("bigint");
+
+                b.Property<long>("Receptions").HasColumnType("bigint");
+
+                b.Property<Instant?>("RecoveredAt").HasColumnType("timestamp with time zone");
+
+                b.Property<Instant>("To").HasColumnType("timestamp with time zone");
+
+                b.HasKey("Id");
+
+                b.HasIndex("ObserverId", "Open").IsUnique();
+
+                b.ToTable("observer_reception_findings", (string)null);
+            });
+
+            modelBuilder.Entity("Pulsas.Persistence.Analytics.ObserverReportFinding", b =>
+            {
+                b.Property<Guid>("Id").HasColumnType("uuid");
+
+                b.Property<string>("Assessment").IsRequired().HasColumnType("text");
+
+                b.Property<Instant>("CheckedAt")
+                    .IsConcurrencyToken()
+                    .HasColumnType("timestamp with time zone");
+
+                b.Property<Instant>("DetectedAt").HasColumnType("timestamp with time zone");
+
+                b.Property<long?>("ExpectedPacketSeconds").HasColumnType("bigint");
+
+                b.Property<long?>("ExpectedStatusSeconds").HasColumnType("bigint");
+
+                b.Property<Instant?>("LastPacketArrival").HasColumnType("timestamp with time zone");
+
+                b.Property<Instant?>("LastStatusArrival").HasColumnType("timestamp with time zone");
+
+                b.Property<Guid>("ObserverId").HasColumnType("uuid");
+
+                b.Property<bool?>("Open").HasColumnType("boolean");
+
+                b.Property<Instant?>("RecoveredAt").HasColumnType("timestamp with time zone");
+
+                b.PrimitiveCollection<string[]>("RegionCodes").IsRequired().HasColumnType("text[]");
+
+                b.Property<string>("Severity").IsRequired().HasColumnType("text");
+
+                b.HasKey("Id");
+
+                b.HasIndex("ObserverId", "Open")
+                    .IsUnique()
+                    .HasDatabaseName("ux_observer_report_findings_open");
+
+                b.ToTable("observer_report_findings", (string)null);
+            });
+
             modelBuilder.Entity("Pulsas.Persistence.Analytics.ObserverTrafficHour", b =>
             {
                 b.Property<Instant>("Start").HasColumnType("timestamp with time zone");
@@ -170,6 +468,62 @@ namespace Pulsas.Persistence.Migrations
                 b.HasIndex("ObserverId");
 
                 b.ToTable("observer_traffic_hours", (string)null);
+            });
+
+            modelBuilder.Entity("Pulsas.Persistence.Analytics.PropagationFinding", b =>
+            {
+                b.Property<Guid>("Id").HasColumnType("uuid");
+
+                b.Property<Instant>("CheckedAt").HasColumnType("timestamp with time zone");
+
+                b.Property<Instant>("DetectedAt").HasColumnType("timestamp with time zone");
+
+                b.Property<int>("MinimumHopPrefixBytes").HasColumnType("integer");
+
+                b.Property<Instant?>("RecoveredAt").HasColumnType("timestamp with time zone");
+
+                b.HasKey("Id");
+
+                b.HasIndex("MinimumHopPrefixBytes", "RecoveredAt");
+
+                b.ToTable("propagation_findings", (string)null);
+            });
+
+            modelBuilder.Entity("Pulsas.Persistence.Analytics.PropagationMember", b =>
+            {
+                b.Property<Guid>("PropagationId").HasColumnType("uuid");
+
+                b.Property<Guid>("FindingId").HasColumnType("uuid");
+
+                b.Property<int>("ActiveHours").HasColumnType("integer");
+
+                b.Property<bool>("CoverageChanged").HasColumnType("boolean");
+
+                b.Property<Instant>("FirstObserved").HasColumnType("timestamp with time zone");
+
+                b.Property<string>("FromArea").IsRequired().HasColumnType("text");
+
+                b.Property<double>("FromLatitude").HasColumnType("double precision");
+
+                b.Property<double>("FromLongitude").HasColumnType("double precision");
+
+                b.Property<Instant>("LastObserved").HasColumnType("timestamp with time zone");
+
+                b.Property<bool>("PositionsChanged").HasColumnType("boolean");
+
+                b.Property<long>("Receptions").HasColumnType("bigint");
+
+                b.Property<string>("ToArea").IsRequired().HasColumnType("text");
+
+                b.Property<double>("ToLatitude").HasColumnType("double precision");
+
+                b.Property<double>("ToLongitude").HasColumnType("double precision");
+
+                b.HasKey("PropagationId", "FindingId");
+
+                b.HasIndex("FindingId");
+
+                b.ToTable("propagation_members", (string)null);
             });
 
             modelBuilder.Entity("Pulsas.Persistence.Analytics.RelayTrafficHour", b =>
@@ -197,6 +551,251 @@ namespace Pulsas.Persistence.Migrations
                 b.HasIndex("NodeId");
 
                 b.ToTable("relay_traffic_hours", (string)null);
+            });
+
+            modelBuilder.Entity("Pulsas.Persistence.Analytics.RepeaterActivityFinding", b =>
+            {
+                b.Property<Guid>("Id").HasColumnType("uuid");
+
+                b.Property<Instant>("CheckedAt").HasColumnType("timestamp with time zone");
+
+                b.Property<bool>("CoverageUnknown").HasColumnType("boolean");
+
+                b.Property<Instant>("DetectedAt").HasColumnType("timestamp with time zone");
+
+                b.Property<Instant>("LastAdvert").HasColumnType("timestamp with time zone");
+
+                b.Property<Instant?>("LastForwarding").HasColumnType("timestamp with time zone");
+
+                b.Property<long>("LimitSeconds").HasColumnType("bigint");
+
+                b.Property<int>("MinimumHopPrefixBytes").HasColumnType("integer");
+
+                b.Property<Guid>("NodeId").HasColumnType("uuid");
+
+                b.Property<bool?>("Open").HasColumnType("boolean");
+
+                b.Property<Instant?>("RecoveredAt").HasColumnType("timestamp with time zone");
+
+                b.Property<int>("ReportingObservers").HasColumnType("integer");
+
+                b.Property<int>("UsualObservers").HasColumnType("integer");
+
+                b.HasKey("Id");
+
+                b.HasIndex("NodeId", "Open").IsUnique();
+
+                b.ToTable("repeater_activity_findings", (string)null);
+            });
+
+            modelBuilder.Entity("Pulsas.Persistence.Analytics.ResolutionDeclineFinding", b =>
+            {
+                b.Property<Guid>("Id").HasColumnType("uuid");
+
+                b.Property<int>("BaselineDays").HasColumnType("integer");
+
+                b.Property<Instant>("BaselineFrom").HasColumnType("timestamp with time zone");
+
+                b.Property<Instant>("BaselineTo").HasColumnType("timestamp with time zone");
+
+                b.Property<Instant>("CheckedAt").HasColumnType("timestamp with time zone");
+
+                b.Property<bool>("CoverageUnknown").HasColumnType("boolean");
+
+                b.Property<Instant>("DetectedAt").HasColumnType("timestamp with time zone");
+
+                b.Property<decimal>("FirstBaselineRate").HasColumnType("numeric");
+
+                b.Property<Instant>("From").HasColumnType("timestamp with time zone");
+
+                b.Property<int>("MinimumHopPrefixBytes").HasColumnType("integer");
+
+                b.PrimitiveCollection<string[]>("NewCollisions")
+                    .IsRequired()
+                    .HasColumnType("text[]");
+
+                b.Property<bool?>("Open").HasColumnType("boolean");
+
+                b.Property<int>("PrefixBytes").HasColumnType("integer");
+
+                b.PrimitiveCollection<string[]>("Prefixes").IsRequired().HasColumnType("text[]");
+
+                b.Property<Instant?>("RecoveredAt").HasColumnType("timestamp with time zone");
+
+                b.Property<string>("RegionCode").IsRequired().HasColumnType("text");
+
+                b.Property<decimal>("SecondBaselineRate").HasColumnType("numeric");
+
+                b.Property<Instant>("To").HasColumnType("timestamp with time zone");
+
+                b.ComplexProperty(
+                    typeof(Dictionary<string, object>),
+                    "Baseline",
+                    "Pulsas.Persistence.Analytics.ResolutionDeclineFinding.Baseline#ResolutionCounts",
+                    b1 =>
+                    {
+                        b1.IsRequired();
+
+                        b1.Property<long>("Ambiguous").HasColumnType("bigint");
+
+                        b1.Property<long>("Excluded").HasColumnType("bigint");
+
+                        b1.Property<long>("Pending").HasColumnType("bigint");
+
+                        b1.Property<long>("Rejected").HasColumnType("bigint");
+
+                        b1.Property<long>("Resolved").HasColumnType("bigint");
+
+                        b1.Property<long>("Unknown").HasColumnType("bigint");
+
+                        b1.Property<long>("Unresolved").HasColumnType("bigint");
+
+                        b1.Property<long>("Unsupported").HasColumnType("bigint");
+                    }
+                );
+
+                b.ComplexProperty(
+                    typeof(Dictionary<string, object>),
+                    "Current",
+                    "Pulsas.Persistence.Analytics.ResolutionDeclineFinding.Current#ResolutionCounts",
+                    b1 =>
+                    {
+                        b1.IsRequired();
+
+                        b1.Property<long>("Ambiguous").HasColumnType("bigint");
+
+                        b1.Property<long>("Excluded").HasColumnType("bigint");
+
+                        b1.Property<long>("Pending").HasColumnType("bigint");
+
+                        b1.Property<long>("Rejected").HasColumnType("bigint");
+
+                        b1.Property<long>("Resolved").HasColumnType("bigint");
+
+                        b1.Property<long>("Unknown").HasColumnType("bigint");
+
+                        b1.Property<long>("Unresolved").HasColumnType("bigint");
+
+                        b1.Property<long>("Unsupported").HasColumnType("bigint");
+                    }
+                );
+
+                b.HasKey("Id");
+
+                b.HasIndex("RegionCode", "PrefixBytes", "MinimumHopPrefixBytes", "Open").IsUnique();
+
+                b.ToTable("resolution_decline_findings", (string)null);
+            });
+
+            modelBuilder.Entity("Pulsas.Persistence.Analytics.RouteChangeFinding", b =>
+            {
+                b.Property<Guid>("Id").HasColumnType("uuid");
+
+                b.Property<int>("BaselineCoveredHours").HasColumnType("integer");
+
+                b.Property<Instant>("BaselineFrom").HasColumnType("timestamp with time zone");
+
+                b.Property<Instant>("BaselineTo").HasColumnType("timestamp with time zone");
+
+                b.Property<Guid?>("BridgeNodeId").HasColumnType("uuid");
+
+                b.Property<Instant>("CheckedAt").HasColumnType("timestamp with time zone");
+
+                b.Property<bool>("CoverageUnknown").HasColumnType("boolean");
+
+                b.Property<int>("CurrentAlternatives").HasColumnType("integer");
+
+                b.Property<int?>("CurrentHops").HasColumnType("integer");
+
+                b.Property<Instant>("DetectedAt").HasColumnType("timestamp with time zone");
+
+                b.Property<Instant>("From").HasColumnType("timestamp with time zone");
+
+                b.Property<Guid>("FromNodeId").HasColumnType("uuid");
+
+                b.Property<int>("MinimumHopPrefixBytes").HasColumnType("integer");
+
+                b.Property<bool?>("Open").HasColumnType("boolean");
+
+                b.Property<int>("PreviousAlternatives").HasColumnType("integer");
+
+                b.Property<int>("PreviousHops").HasColumnType("integer");
+
+                b.Property<int>("RecentCoveredHours").HasColumnType("integer");
+
+                b.Property<Instant?>("RecoveredAt").HasColumnType("timestamp with time zone");
+
+                b.Property<Instant>("To").HasColumnType("timestamp with time zone");
+
+                b.Property<Guid>("ToNodeId").HasColumnType("uuid");
+
+                b.HasKey("Id");
+
+                b.HasIndex("BridgeNodeId");
+
+                b.HasIndex("ToNodeId");
+
+                b.HasIndex("FromNodeId", "ToNodeId", "MinimumHopPrefixBytes", "Open")
+                    .IsUnique()
+                    .HasDatabaseName("ux_route_change_findings_open");
+
+                b.ToTable("route_change_findings", (string)null);
+            });
+
+            modelBuilder.Entity("Pulsas.Persistence.Analytics.RoutingLoopFinding", b =>
+            {
+                b.Property<Guid>("Id").HasColumnType("uuid");
+
+                b.Property<long>("AffectedReceptions").HasColumnType("bigint");
+
+                b.Property<Instant>("CheckedAt").HasColumnType("timestamp with time zone");
+
+                b.Property<bool>("CoverageUnknown").HasColumnType("boolean");
+
+                b.Property<Instant>("DetectedAt").HasColumnType("timestamp with time zone");
+
+                b.Property<int>("DistinctPayloads").HasColumnType("integer");
+
+                b.Property<long>("EligibleReceptions").HasColumnType("bigint");
+
+                b.PrimitiveCollection<Guid[]>("ExampleIds").IsRequired().HasColumnType("uuid[]");
+
+                b.Property<Instant>("From").HasColumnType("timestamp with time zone");
+
+                b.Property<int>("MinimumHopPrefixBytes").HasColumnType("integer");
+
+                b.Property<Guid>("NodeId").HasColumnType("uuid");
+
+                b.Property<bool?>("Open").HasColumnType("boolean");
+
+                b.Property<Instant?>("RecoveredAt").HasColumnType("timestamp with time zone");
+
+                b.Property<Instant>("To").HasColumnType("timestamp with time zone");
+
+                b.HasKey("Id");
+
+                b.HasIndex("NodeId", "MinimumHopPrefixBytes", "Open").IsUnique();
+
+                b.ToTable("routing_loop_findings", (string)null);
+            });
+
+            modelBuilder.Entity("Pulsas.Persistence.Analytics.RoutingLoopHour", b =>
+            {
+                b.Property<Instant>("Start").HasColumnType("timestamp with time zone");
+
+                b.Property<Guid>("NodeId").HasColumnType("uuid");
+
+                b.Property<long>("AffectedReceptions").HasColumnType("bigint");
+
+                b.PrimitiveCollection<Guid[]>("ExampleIds").IsRequired().HasColumnType("uuid[]");
+
+                b.PrimitiveCollection<Guid[]>("PayloadIds").IsRequired().HasColumnType("uuid[]");
+
+                b.HasKey("Start", "NodeId");
+
+                b.HasIndex("NodeId");
+
+                b.ToTable("routing_loop_hours", (string)null);
             });
 
             modelBuilder.Entity("Pulsas.Persistence.Analytics.StoredDailyReceptionTypeCount", b =>
@@ -288,6 +887,8 @@ namespace Pulsas.Persistence.Migrations
                 b.Property<Instant>("CompletedAt").HasColumnType("timestamp with time zone");
 
                 b.Property<Instant?>("LinksCompletedAt").HasColumnType("timestamp with time zone");
+
+                b.Property<Instant?>("LoopsCompletedAt").HasColumnType("timestamp with time zone");
 
                 b.Property<int>("MinimumHopPrefixBytes").HasColumnType("integer");
 
@@ -501,9 +1102,13 @@ namespace Pulsas.Persistence.Migrations
 
                 b.Property<Instant?>("LastOnlineAt").HasColumnType("timestamp with time zone");
 
+                b.Property<Instant?>("LastStatusArrival").HasColumnType("timestamp with time zone");
+
                 b.Property<Instant?>("LastStatusAt")
                     .IsConcurrencyToken()
                     .HasColumnType("timestamp with time zone");
+
+                b.Property<long?>("LastStatusGapSeconds").HasColumnType("bigint");
 
                 b.Property<Instant>("ModifiedAt").HasColumnType("timestamp with time zone");
 
@@ -512,6 +1117,8 @@ namespace Pulsas.Persistence.Migrations
                 b.Property<Instant?>("OnlineSince").HasColumnType("timestamp with time zone");
 
                 b.Property<byte[]>("PublicKey").IsRequired().HasColumnType("bytea");
+
+                b.Property<long?>("StatusIntervalSeconds").HasColumnType("bigint");
 
                 b.Property<string>("StatusRegionCode").HasColumnType("text");
 
@@ -1092,6 +1699,45 @@ namespace Pulsas.Persistence.Migrations
                 b.ToTable("telemetry_hours", (string)null);
             });
 
+            modelBuilder.Entity("Pulsas.Persistence.Analytics.DistantLinkFinding", b =>
+            {
+                b.HasOne("Pulsas.Persistence.Nodes.MeshNode", null)
+                    .WithMany()
+                    .HasForeignKey("FromNodeId")
+                    .OnDelete(DeleteBehavior.Cascade)
+                    .IsRequired();
+
+                b.HasOne("Pulsas.Persistence.Nodes.MeshNode", null)
+                    .WithMany()
+                    .HasForeignKey("ToNodeId")
+                    .OnDelete(DeleteBehavior.Cascade)
+                    .IsRequired();
+            });
+
+            modelBuilder.Entity("Pulsas.Persistence.Analytics.ForwardingDeclineFinding", b =>
+            {
+                b.HasOne("Pulsas.Persistence.Nodes.MeshNode", null)
+                    .WithMany()
+                    .HasForeignKey("NodeId")
+                    .OnDelete(DeleteBehavior.Cascade)
+                    .IsRequired();
+            });
+
+            modelBuilder.Entity("Pulsas.Persistence.Analytics.LinkDeclineFinding", b =>
+            {
+                b.HasOne("Pulsas.Persistence.Nodes.MeshNode", null)
+                    .WithMany()
+                    .HasForeignKey("FromNodeId")
+                    .OnDelete(DeleteBehavior.Cascade)
+                    .IsRequired();
+
+                b.HasOne("Pulsas.Persistence.Nodes.MeshNode", null)
+                    .WithMany()
+                    .HasForeignKey("ToNodeId")
+                    .OnDelete(DeleteBehavior.Cascade)
+                    .IsRequired();
+            });
+
             modelBuilder.Entity("Pulsas.Persistence.Analytics.LinkTrafficHour", b =>
             {
                 b.HasOne("Pulsas.Persistence.Nodes.MeshNode", null)
@@ -1117,6 +1763,33 @@ namespace Pulsas.Persistence.Migrations
                     .OnDelete(DeleteBehavior.Cascade);
             });
 
+            modelBuilder.Entity("Pulsas.Persistence.Analytics.NightGapFinding", b =>
+            {
+                b.HasOne("Pulsas.Persistence.Nodes.MeshNode", null)
+                    .WithMany()
+                    .HasForeignKey("NodeId")
+                    .OnDelete(DeleteBehavior.Cascade)
+                    .IsRequired();
+            });
+
+            modelBuilder.Entity("Pulsas.Persistence.Analytics.ObserverReceptionFinding", b =>
+            {
+                b.HasOne("Pulsas.Persistence.Observers.StoredObserver", null)
+                    .WithMany()
+                    .HasForeignKey("ObserverId")
+                    .OnDelete(DeleteBehavior.Cascade)
+                    .IsRequired();
+            });
+
+            modelBuilder.Entity("Pulsas.Persistence.Analytics.ObserverReportFinding", b =>
+            {
+                b.HasOne("Pulsas.Persistence.Observers.StoredObserver", null)
+                    .WithMany()
+                    .HasForeignKey("ObserverId")
+                    .OnDelete(DeleteBehavior.Cascade)
+                    .IsRequired();
+            });
+
             modelBuilder.Entity("Pulsas.Persistence.Analytics.ObserverTrafficHour", b =>
             {
                 b.HasOne("Pulsas.Persistence.Observers.StoredObserver", null)
@@ -1132,7 +1805,77 @@ namespace Pulsas.Persistence.Migrations
                     .IsRequired();
             });
 
+            modelBuilder.Entity("Pulsas.Persistence.Analytics.PropagationMember", b =>
+            {
+                b.HasOne("Pulsas.Persistence.Analytics.DistantLinkFinding", "Finding")
+                    .WithMany()
+                    .HasForeignKey("FindingId")
+                    .OnDelete(DeleteBehavior.Cascade)
+                    .IsRequired();
+
+                b.HasOne("Pulsas.Persistence.Analytics.PropagationFinding", null)
+                    .WithMany("Members")
+                    .HasForeignKey("PropagationId")
+                    .OnDelete(DeleteBehavior.Cascade)
+                    .IsRequired();
+
+                b.Navigation("Finding");
+            });
+
             modelBuilder.Entity("Pulsas.Persistence.Analytics.RelayTrafficHour", b =>
+            {
+                b.HasOne("Pulsas.Persistence.Nodes.MeshNode", null)
+                    .WithMany()
+                    .HasForeignKey("NodeId")
+                    .OnDelete(DeleteBehavior.Cascade)
+                    .IsRequired();
+
+                b.HasOne("Pulsas.Persistence.Analytics.TrafficHour", null)
+                    .WithMany()
+                    .HasForeignKey("Start")
+                    .OnDelete(DeleteBehavior.Cascade)
+                    .IsRequired();
+            });
+
+            modelBuilder.Entity("Pulsas.Persistence.Analytics.RepeaterActivityFinding", b =>
+            {
+                b.HasOne("Pulsas.Persistence.Nodes.MeshNode", null)
+                    .WithMany()
+                    .HasForeignKey("NodeId")
+                    .OnDelete(DeleteBehavior.Cascade)
+                    .IsRequired();
+            });
+
+            modelBuilder.Entity("Pulsas.Persistence.Analytics.RouteChangeFinding", b =>
+            {
+                b.HasOne("Pulsas.Persistence.Nodes.MeshNode", null)
+                    .WithMany()
+                    .HasForeignKey("BridgeNodeId")
+                    .OnDelete(DeleteBehavior.Cascade);
+
+                b.HasOne("Pulsas.Persistence.Nodes.MeshNode", null)
+                    .WithMany()
+                    .HasForeignKey("FromNodeId")
+                    .OnDelete(DeleteBehavior.Cascade)
+                    .IsRequired();
+
+                b.HasOne("Pulsas.Persistence.Nodes.MeshNode", null)
+                    .WithMany()
+                    .HasForeignKey("ToNodeId")
+                    .OnDelete(DeleteBehavior.Cascade)
+                    .IsRequired();
+            });
+
+            modelBuilder.Entity("Pulsas.Persistence.Analytics.RoutingLoopFinding", b =>
+            {
+                b.HasOne("Pulsas.Persistence.Nodes.MeshNode", null)
+                    .WithMany()
+                    .HasForeignKey("NodeId")
+                    .OnDelete(DeleteBehavior.Cascade)
+                    .IsRequired();
+            });
+
+            modelBuilder.Entity("Pulsas.Persistence.Analytics.RoutingLoopHour", b =>
             {
                 b.HasOne("Pulsas.Persistence.Nodes.MeshNode", null)
                     .WithMany()
@@ -1419,6 +2162,11 @@ namespace Pulsas.Persistence.Migrations
                     .WithMany()
                     .HasForeignKey("ReporterNodeId")
                     .OnDelete(DeleteBehavior.SetNull);
+            });
+
+            modelBuilder.Entity("Pulsas.Persistence.Analytics.PropagationFinding", b =>
+            {
+                b.Navigation("Members");
             });
 
             modelBuilder.Entity("Pulsas.Persistence.Nodes.MeshNode", b =>

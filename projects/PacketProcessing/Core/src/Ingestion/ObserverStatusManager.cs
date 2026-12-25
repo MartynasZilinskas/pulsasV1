@@ -115,7 +115,12 @@ public class ObserverStatusManager(TrackingDbContext database, IClock clock)
         var changed = observer.LastStatusAt is null || report.At > observer.LastStatusAt;
         if (changed)
         {
-            ApplyStatus(observer, report, region);
+            ApplyStatus(
+                observer,
+                report,
+                region,
+                Instant.FromDateTimeOffset(input.Context.ArrivedAt)
+            );
         }
         try
         {
@@ -140,7 +145,12 @@ public class ObserverStatusManager(TrackingDbContext database, IClock clock)
         }
     }
 
-    private static void ApplyStatus(StoredObserver observer, Report report, string region)
+    private static void ApplyStatus(
+        StoredObserver observer,
+        Report report,
+        string region,
+        Instant arrival
+    )
     {
         if (report.Online)
         {
@@ -158,6 +168,7 @@ public class ObserverStatusManager(TrackingDbContext database, IClock clock)
             observer.OnlineSince = null;
         }
         observer.LastStatusAt = report.At;
+        RecordArrival(observer, arrival);
         observer.StatusRegionCode = region;
         observer.Name = report.Name ?? observer.Name;
         observer.FirmwareVersion = report.FirmwareVersion ?? observer.FirmwareVersion;
@@ -168,6 +179,43 @@ public class ObserverStatusManager(TrackingDbContext database, IClock clock)
         {
             observer.DeviceUptimeSeconds = (long)uptime;
         }
+    }
+
+    // The status arrival is independent of the publisher clock. It only moves forward,
+    // and two similar gaps establish the usual heartbeat; one gap cannot tell a
+    // heartbeat apart from a pause, and an outage gap is not similar.
+    private static void RecordArrival(StoredObserver observer, Instant arrival)
+    {
+        if (observer.LastStatusArrival is not { } previous)
+        {
+            observer.LastStatusArrival = arrival;
+            return;
+        }
+        if (arrival <= previous)
+        {
+            return;
+        }
+        var seconds = (long)(arrival - previous).TotalSeconds;
+        if (seconds > 0)
+        {
+            if (
+                observer.LastStatusGapSeconds is { } last
+                && last <= seconds * 2
+                && seconds <= last * 2
+                // Two long gaps after an outage are not a new heartbeat. Once a cadence
+                // exists, an outage-sized gap keeps it, so recovery is still judged
+                // against the pre-incident rhythm.
+                && (
+                    observer.StatusIntervalSeconds is not { } established
+                    || seconds <= established * 2
+                )
+            )
+            {
+                observer.StatusIntervalSeconds = (last + seconds) / 2;
+            }
+            observer.LastStatusGapSeconds = seconds;
+        }
+        observer.LastStatusArrival = arrival;
     }
 
     private record Report(

@@ -12,7 +12,7 @@ namespace Pulsas.PacketProcessing.Core.Paths;
 
 public partial class PathEvidenceManager
 {
-    private static async Task<List<Instant>> CoveredLinkHoursAsync(
+    internal static async Task<List<Instant>> CoveredLinkHoursAsync(
         TrackingDbContext db,
         Instant from,
         Instant to,
@@ -43,7 +43,7 @@ public partial class PathEvidenceManager
         ];
     }
 
-    private static Task<Dictionary<Guid, Guid>> ListenersAsync(
+    internal static Task<Dictionary<Guid, Guid>> ListenersAsync(
         TrackingDbContext db,
         CancellationToken cancellationToken
     ) =>
@@ -146,7 +146,7 @@ public partial class PathEvidenceManager
         }
     }
 
-    private static Direction? Resolve(
+    internal static Direction? Resolve(
         Guid from,
         Guid? to,
         Guid? listener,

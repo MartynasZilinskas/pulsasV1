@@ -13,6 +13,7 @@ using Pulsas.PacketProcessing.Contracts.Chat;
 using Pulsas.PacketProcessing.Contracts.Nodes;
 using Pulsas.PacketProcessing.Contracts.Paths;
 using Pulsas.PacketProcessing.Contracts.Telemetry;
+using Pulsas.PacketProcessing.Core.Analytics;
 using Pulsas.PacketProcessing.Core.Chat;
 using Pulsas.PacketProcessing.Core.Geography;
 using Pulsas.PacketProcessing.Core.Nodes;
@@ -121,6 +122,10 @@ public static class GatewayApplication
             );
             builder.Services.TryAddSingleton<IClock>(SystemClock.Instance);
             builder.Services.TryAddSingleton<IMeshTrafficReadManager, MeshTrafficReadManager>();
+            builder.Services.TryAddSingleton<
+                IObserverReportReadManager,
+                ObserverReportReadManager
+            >();
             builder.Services.TryAddSingleton<
                 IMeshPacketGroupReadManager,
                 MeshPacketGroupReadManager

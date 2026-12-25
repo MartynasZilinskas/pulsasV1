@@ -52,6 +52,17 @@ if (deliveryEnabled)
         )
     );
     builder.Services.AddSingleton<ITrafficCompactionManager, TrafficCompactionManager>();
+    builder.Services.AddSingleton<IObserverReportManager, ObserverReportManager>();
+    builder.Services.AddSingleton<IObserverReceptionManager, ObserverReceptionManager>();
+    builder.Services.AddSingleton<IRepeaterActivityManager, RepeaterActivityManager>();
+    builder.Services.AddSingleton<IForwardingDeclineManager, ForwardingDeclineManager>();
+    builder.Services.AddSingleton<ILinkDeclineManager, LinkDeclineManager>();
+    builder.Services.AddSingleton<IDistantLinkManager, DistantLinkManager>();
+    builder.Services.AddSingleton<INightGapManager, NightGapManager>();
+    builder.Services.AddSingleton<IPropagationManager, PropagationManager>();
+    builder.Services.AddSingleton<IRoutingLoopManager, RoutingLoopManager>();
+    builder.Services.AddSingleton<IResolutionDeclineManager, ResolutionDeclineManager>();
+    builder.Services.AddSingleton<IRouteChangeManager, RouteChangeManager>();
     builder.Services.AddSingleton<ITelemetryCompactionManager, TelemetryCompactionManager>();
     builder.Services.AddSingleton<IPacketRetentionManager, PacketRetentionManager>();
     builder.Services.AddSingleton(

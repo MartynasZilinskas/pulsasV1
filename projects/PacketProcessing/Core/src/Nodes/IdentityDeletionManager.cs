@@ -39,6 +39,7 @@ public partial class IdentityDeletionManager(
         public HashSet<Guid> Receptions { get; } = [];
         public HashSet<Guid> Observations { get; } = [];
         public Dictionary<Guid, PathAssessmentResult> Revisions { get; } = [];
+        public HashSet<Guid> FindingIds { get; } = [];
         public List<(string Table, long Id)> Queue { get; } = [];
         public bool Pending { get; set; }
         public string? Blocker { get; set; }
@@ -157,6 +158,52 @@ public partial class IdentityDeletionManager(
             plan.Blocker =
                 "Identifying evidence is shared with another message or measurement. Resolve it before removal.";
         }
+        // Findings cascade with the observer row. Collecting their ids keeps the
+        // preview honest and the residual check independent of the cascade.
+        plan.FindingIds.UnionWith(
+            await db
+                .ObserverReportFindings.Where(f => f.ObserverId == plan.Observer)
+                .Select(f => f.Id)
+                .Concat(
+                    db.ObserverReceptionFindings.Where(f => f.ObserverId == plan.Observer)
+                        .Select(f => f.Id)
+                )
+                .Concat(
+                    db.RepeaterActivityFindings.Where(f => f.NodeId == plan.Node).Select(f => f.Id)
+                )
+                .Concat(
+                    db.ForwardingDeclineFindings.Where(f => f.NodeId == plan.Node).Select(f => f.Id)
+                )
+                .Concat(db.NightGapFindings.Where(f => f.NodeId == plan.Node).Select(f => f.Id))
+                .Concat(db.RoutingLoopFindings.Where(f => f.NodeId == plan.Node).Select(f => f.Id))
+                .Concat(
+                    db.RouteChangeFindings.Where(f =>
+                            f.FromNodeId == plan.Node
+                            || f.ToNodeId == plan.Node
+                            || (plan.Node != null && f.BridgeNodeId == plan.Node)
+                        )
+                        .Select(f => f.Id)
+                )
+                .Concat(
+                    db.PropagationMembers.Where(m =>
+                            m.Finding.FromNodeId == plan.Node || m.Finding.ToNodeId == plan.Node
+                        )
+                        .Select(m => m.PropagationId)
+                )
+                .Concat(
+                    db.DistantLinkFindings.Where(f =>
+                            f.FromNodeId == plan.Node || f.ToNodeId == plan.Node
+                        )
+                        .Select(f => f.Id)
+                )
+                .Concat(
+                    db.LinkDeclineFindings.Where(f =>
+                            f.FromNodeId == plan.Node || f.ToNodeId == plan.Node
+                        )
+                        .Select(f => f.Id)
+                )
+                .ToArrayAsync(cancellationToken)
+        );
         await InspectSnapshotsAsync(db, plan, cancellationToken);
         await InspectDeliveryAsync(db, plan, cancellationToken);
     }
@@ -320,6 +367,7 @@ public partial class IdentityDeletionManager(
             await reporters.CountAsync(cancellationToken),
             plan.Observations.Count,
             plan.Revisions.Count,
+            plan.FindingIds.Count,
             plan.Queue.Count,
             identified,
             await db.TrafficPruningHours.CountAsync(cancellationToken),
@@ -367,6 +415,7 @@ public partial class IdentityDeletionManager(
                         Receptions = plan.Receptions.Order(),
                         Packets = plan.Packets.Order(),
                         Revisions = plan.Revisions.Keys.Order(),
+                        Findings = plan.FindingIds.Order(),
                         Queue = plan.Queue.Select(q => new { q.Table, q.Id }),
                     }
                 )
@@ -449,6 +498,9 @@ public partial class IdentityDeletionManager(
             .ExecuteDeleteAsync(cancellationToken);
         await db.Observers.Where(o => o.Id == observer).ExecuteDeleteAsync(cancellationToken);
         await db.MeshNodes.Where(n => n.Id == plan.Node).ExecuteDeleteAsync(cancellationToken);
+        await db
+            .PropagationFindings.Where(f => plan.FindingIds.Contains(f.Id) && f.Members.Count < 3)
+            .ExecuteDeleteAsync(cancellationToken);
         if (report.RetainBlock)
         {
             if (policy == null)
@@ -474,6 +526,7 @@ public partial class IdentityDeletionManager(
                 + residual.Receptions.Count
                 + residual.Contents.Count
                 + residual.Observations.Count
+                + residual.FindingIds.Count
                 > 0
             || await measurements.AnyAsync(cancellationToken)
             || await reporters.AnyAsync(cancellationToken)

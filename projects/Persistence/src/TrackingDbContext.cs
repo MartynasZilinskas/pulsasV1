@@ -67,6 +67,23 @@ public class TrackingDbContext(
     public DbSet<StoredNeighbourObservation> NeighbourObservations =>
         Set<StoredNeighbourObservation>();
     public DbSet<StoredObserver> Observers => Set<StoredObserver>();
+    public DbSet<ObserverReportFinding> ObserverReportFindings => Set<ObserverReportFinding>();
+    public DbSet<LinkDeclineFinding> LinkDeclineFindings => Set<LinkDeclineFinding>();
+    public DbSet<DistantLinkFinding> DistantLinkFindings => Set<DistantLinkFinding>();
+    public DbSet<NightGapFinding> NightGapFindings => Set<NightGapFinding>();
+    public DbSet<RoutingLoopFinding> RoutingLoopFindings => Set<RoutingLoopFinding>();
+    public DbSet<RouteChangeFinding> RouteChangeFindings => Set<RouteChangeFinding>();
+    public DbSet<ResolutionDeclineFinding> ResolutionDeclineFindings =>
+        Set<ResolutionDeclineFinding>();
+    public DbSet<RoutingLoopHour> RoutingLoopHours => Set<RoutingLoopHour>();
+    public DbSet<PropagationFinding> PropagationFindings => Set<PropagationFinding>();
+    public DbSet<PropagationMember> PropagationMembers => Set<PropagationMember>();
+    public DbSet<ForwardingDeclineFinding> ForwardingDeclineFindings =>
+        Set<ForwardingDeclineFinding>();
+    public DbSet<RepeaterActivityFinding> RepeaterActivityFindings =>
+        Set<RepeaterActivityFinding>();
+    public DbSet<ObserverReceptionFinding> ObserverReceptionFindings =>
+        Set<ObserverReceptionFinding>();
     public DbSet<DeviceMeasurement> DeviceMeasurements => Set<DeviceMeasurement>();
     public DbSet<TelemetryHour> TelemetryHours => Set<TelemetryHour>();
     public DbSet<TelemetryBoundary> TelemetryBoundaries => Set<TelemetryBoundary>();
@@ -393,6 +410,47 @@ public class TrackingDbContext(
             .WithMany()
             .HasForeignKey(x => x.ObserverId)
             .OnDelete(DeleteBehavior.Cascade);
+        var loopHour = model.Entity<RoutingLoopHour>();
+        loopHour.ToTable("routing_loop_hours");
+        loopHour.HasKey(x => new { x.Start, x.NodeId });
+        loopHour
+            .HasOne<TrafficHour>()
+            .WithMany()
+            .HasForeignKey(x => x.Start)
+            .OnDelete(DeleteBehavior.Cascade);
+        loopHour
+            .HasOne<MeshNode>()
+            .WithMany()
+            .HasForeignKey(x => x.NodeId)
+            .OnDelete(DeleteBehavior.Cascade);
+        var resolution = model.Entity<ResolutionDeclineFinding>();
+        resolution.ToTable("resolution_decline_findings");
+        resolution.Property(f => f.Id).ValueGeneratedNever();
+        resolution.ComplexProperty(f => f.Current);
+        resolution.ComplexProperty(f => f.Baseline);
+        resolution
+            .HasIndex(f => new
+            {
+                f.RegionCode,
+                f.PrefixBytes,
+                f.MinimumHopPrefixBytes,
+                f.Open,
+            })
+            .IsUnique();
+        var loop = model.Entity<RoutingLoopFinding>();
+        loop.ToTable("routing_loop_findings");
+        loop.Property(x => x.Id).ValueGeneratedNever();
+        loop.HasIndex(x => new
+            {
+                x.NodeId,
+                x.MinimumHopPrefixBytes,
+                x.Open,
+            })
+            .IsUnique();
+        loop.HasOne<MeshNode>()
+            .WithMany()
+            .HasForeignKey(x => x.NodeId)
+            .OnDelete(DeleteBehavior.Cascade);
         var relayHour = model.Entity<RelayTrafficHour>();
         relayHour.ToTable("relay_traffic_hours");
         relayHour.HasKey(x => new { x.Start, x.NodeId });
@@ -545,7 +603,184 @@ public class TrackingDbContext(
         observer.Property(x => x.CreatedAt).HasColumnType("timestamp with time zone");
         observer.Property(x => x.ModifiedAt).HasColumnType("timestamp with time zone");
         observer.Property(x => x.LastStatusAt).IsConcurrencyToken();
+        observer.Property(x => x.LastStatusArrival).HasColumnType("timestamp with time zone");
         observer.HasIndex(x => x.PublicKey).IsUnique().HasDatabaseName("ux_observers_key");
+        var finding = model.Entity<ObserverReportFinding>();
+        finding.ToTable("observer_report_findings");
+        finding.HasKey(x => x.Id);
+        finding.Property(x => x.Id).ValueGeneratedNever();
+        finding.Property(x => x.Assessment).HasConversion<string>();
+        finding.Property(x => x.Severity).HasConversion<string>();
+        // Checks and recovery share this row. A racing check loses safely instead of
+        // merging evidence from two different observations.
+        finding.Property(x => x.CheckedAt).IsConcurrencyToken();
+        // Open is true while the occurrence is unresolved and null after recovery. The
+        // nullable marker allows history and keeps one open occurrence per observer.
+        finding
+            .HasIndex(x => new { x.ObserverId, x.Open })
+            .IsUnique()
+            .HasDatabaseName("ux_observer_report_findings_open");
+        finding
+            .HasOne<StoredObserver>()
+            .WithMany()
+            .HasForeignKey(x => x.ObserverId)
+            .OnDelete(DeleteBehavior.Cascade);
+        var receptionFinding = model.Entity<ObserverReceptionFinding>();
+        receptionFinding.ToTable("observer_reception_findings");
+        receptionFinding.Property(x => x.Id).ValueGeneratedNever();
+        receptionFinding.HasIndex(x => new { x.ObserverId, x.Open }).IsUnique();
+        receptionFinding
+            .HasOne<StoredObserver>()
+            .WithMany()
+            .HasForeignKey(x => x.ObserverId)
+            .OnDelete(DeleteBehavior.Cascade);
+        var activity = model.Entity<RepeaterActivityFinding>();
+        activity.ToTable("repeater_activity_findings");
+        activity.Property(x => x.Id).ValueGeneratedNever();
+        activity.HasIndex(x => new { x.NodeId, x.Open }).IsUnique();
+        activity
+            .HasOne<MeshNode>()
+            .WithMany()
+            .HasForeignKey(x => x.NodeId)
+            .OnDelete(DeleteBehavior.Cascade);
+        var decline = model.Entity<ForwardingDeclineFinding>();
+        decline.ToTable("forwarding_decline_findings");
+        decline.Property(x => x.Id).ValueGeneratedNever();
+        decline.HasIndex(x => new { x.NodeId, x.Open }).IsUnique();
+        decline
+            .HasOne<MeshNode>()
+            .WithMany()
+            .HasForeignKey(x => x.NodeId)
+            .OnDelete(DeleteBehavior.Cascade);
+        var propagation = model.Entity<PropagationFinding>();
+        propagation.ToTable("propagation_findings");
+        propagation.Property(x => x.Id).ValueGeneratedNever();
+        propagation.HasIndex(x => new { x.MinimumHopPrefixBytes, x.RecoveredAt });
+        var member = model.Entity<PropagationMember>();
+        member.ToTable("propagation_members");
+        member.HasKey(x => new { x.PropagationId, x.FindingId });
+        propagation
+            .HasMany(x => x.Members)
+            .WithOne()
+            .HasForeignKey(x => x.PropagationId)
+            .OnDelete(DeleteBehavior.Cascade);
+        member
+            .HasOne(x => x.Finding)
+            .WithMany()
+            .HasForeignKey(x => x.FindingId)
+            .OnDelete(DeleteBehavior.Cascade);
+        var night = model.Entity<NightGapFinding>();
+        night.ToTable("night_gap_findings");
+        night.Property(x => x.Id).ValueGeneratedNever();
+        night
+            .HasIndex(x => new
+            {
+                x.NodeId,
+                x.MinimumHopPrefixBytes,
+                x.Open,
+            })
+            .IsUnique();
+        night
+            .HasOne<MeshNode>()
+            .WithMany()
+            .HasForeignKey(x => x.NodeId)
+            .OnDelete(DeleteBehavior.Cascade);
+        night.ComplexCollection(
+            x => x.Periods,
+            periods =>
+            {
+                periods.ToJson();
+                periods
+                    .Property(p => p.Sunset)
+                    .HasConversion(t => t.ToUnixTimeTicks(), t => Instant.FromUnixTimeTicks(t));
+                periods
+                    .Property(p => p.Sunrise)
+                    .HasConversion(t => t.ToUnixTimeTicks(), t => Instant.FromUnixTimeTicks(t));
+                periods
+                    .Property(p => p.SilentFrom)
+                    .HasConversion(t => t.ToUnixTimeTicks(), t => Instant.FromUnixTimeTicks(t));
+                periods
+                    .Property(p => p.ReturnedAt)
+                    .HasConversion(t => t.ToUnixTimeTicks(), t => Instant.FromUnixTimeTicks(t));
+            }
+        );
+        var distant = model.Entity<DistantLinkFinding>();
+        distant.ToTable("distant_link_findings");
+        distant.Property(x => x.Id).ValueGeneratedNever();
+        distant.Property(x => x.Evidence).HasConversion<short>().HasColumnType("smallint");
+        distant
+            .HasIndex(x => new
+            {
+                x.FromNodeId,
+                x.ToNodeId,
+                x.MinimumHopPrefixBytes,
+                x.Open,
+            })
+            .IsUnique()
+            .HasDatabaseName("ux_distant_link_findings_open");
+        distant
+            .HasOne<MeshNode>()
+            .WithMany()
+            .HasForeignKey(x => x.FromNodeId)
+            .OnDelete(DeleteBehavior.Cascade);
+        distant
+            .HasOne<MeshNode>()
+            .WithMany()
+            .HasForeignKey(x => x.ToNodeId)
+            .OnDelete(DeleteBehavior.Cascade);
+        var route = model.Entity<RouteChangeFinding>();
+        route.ToTable("route_change_findings");
+        route.Property(f => f.Id).ValueGeneratedNever();
+        route
+            .HasIndex(f => new
+            {
+                f.FromNodeId,
+                f.ToNodeId,
+                f.MinimumHopPrefixBytes,
+                f.Open,
+            })
+            .IsUnique()
+            .HasDatabaseName("ux_route_change_findings_open");
+        route
+            .HasOne<MeshNode>()
+            .WithMany()
+            .HasForeignKey(f => f.FromNodeId)
+            .OnDelete(DeleteBehavior.Cascade);
+        route
+            .HasOne<MeshNode>()
+            .WithMany()
+            .HasForeignKey(f => f.ToNodeId)
+            .OnDelete(DeleteBehavior.Cascade);
+        route
+            .HasOne<MeshNode>()
+            .WithMany()
+            .HasForeignKey(f => f.BridgeNodeId)
+            .OnDelete(DeleteBehavior.Cascade);
+        var linkDecline = model.Entity<LinkDeclineFinding>();
+        linkDecline.ToTable("link_decline_findings");
+        linkDecline.Property(x => x.Id).ValueGeneratedNever();
+        linkDecline.Property(x => x.Evidence).HasConversion<short>().HasColumnType("smallint");
+        linkDecline
+            .HasIndex(x => new
+            {
+                x.FromNodeId,
+                x.ToNodeId,
+                x.Evidence,
+                x.MinimumHopPrefixBytes,
+                x.Open,
+            })
+            .IsUnique()
+            .HasDatabaseName("ux_link_decline_findings_open");
+        linkDecline
+            .HasOne<MeshNode>()
+            .WithMany()
+            .HasForeignKey(x => x.FromNodeId)
+            .OnDelete(DeleteBehavior.Cascade);
+        linkDecline
+            .HasOne<MeshNode>()
+            .WithMany()
+            .HasForeignKey(x => x.ToNodeId)
+            .OnDelete(DeleteBehavior.Cascade);
         var measurement = model.Entity<DeviceMeasurement>();
         measurement.ToTable("device_measurements");
         measurement.HasKey(x => x.Id);

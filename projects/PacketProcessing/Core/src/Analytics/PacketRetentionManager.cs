@@ -117,11 +117,17 @@ public class PacketRetentionManager(
             await db
                 .TrafficHours.Where(h => h.Start == start)
                 .ExecuteUpdateAsync(
-                    update => update.SetProperty(h => h.LinksCompletedAt, (Instant?)null),
+                    update =>
+                        update
+                            .SetProperty(h => h.LinksCompletedAt, (Instant?)null)
+                            .SetProperty(h => h.LoopsCompletedAt, (Instant?)null),
                     cancellationToken
                 );
             await db
                 .LinkTrafficHours.Where(row => row.Start == start)
+                .ExecuteDeleteAsync(cancellationToken);
+            await db
+                .RoutingLoopHours.Where(row => row.Start == start)
                 .ExecuteDeleteAsync(cancellationToken);
             // Hop detail cannot be rebuilt exactly once source rows start disappearing.
             // Clear it for every observer in the same transaction as the first prune.

@@ -20,6 +20,59 @@ public class TrafficCompactionManager(
 {
     private static readonly Duration Width = Duration.FromHours(1);
 
+    // Only the active comparison window needs legacy detail. A marker also
+    // distinguishes a known zero from an hour that has not been evaluated.
+    public async Task BackfillLoopsAsync(Run run, CancellationToken cancellationToken)
+    {
+        var end = HistoryRetention.Hour(run.Now);
+        var from = Instant.Max(
+            end - Duration.FromHours(24),
+            PacketHistory.StoredBoundary(run.Now - retention.Detail)
+        );
+        await using var db = await factory.CreateDbContextAsync(cancellationToken);
+        var pending = TrafficCoverage
+            .Complete(db)
+            .Where(h =>
+                h.Start >= from
+                && h.Start < end
+                && h.LoopsCompletedAt == null
+                && h.MinimumHopPrefixBytes == policy.MinimumBytes
+                && !db.TrafficPruningHours.Any(p => p.Start == h.Start)
+            );
+        var starts = await pending.Select(h => h.Start).ToArrayAsync(cancellationToken);
+        foreach (var start in starts)
+        {
+            await using var transaction = await db.Database.BeginTransactionAsync(
+                IsolationLevel.RepeatableRead,
+                cancellationToken
+            );
+            var claimed = await pending
+                .Where(h => h.Start == start)
+                .ExecuteUpdateAsync(
+                    set => set.SetProperty(h => h.LoopsCompletedAt, (Instant?)run.Now),
+                    cancellationToken
+                );
+            if (claimed == 0)
+            {
+                continue;
+            }
+            var until = start + Width;
+            var floods = ReceptionPredicates.FloodHistory(
+                db.EligibleReceptions.Where(r => r.ArrivedAt >= start && r.ArrivedAt < until)
+            );
+            await RoutingLoopManager.SummarizeAsync(
+                db,
+                floods,
+                start,
+                policy.MinimumBytes,
+                cancellationToken
+            );
+            await db.SaveChangesAsync(cancellationToken);
+            await transaction.CommitAsync(cancellationToken);
+            db.ChangeTracker.Clear();
+        }
+    }
+
     public async Task<ImmutableArray<Instant>> PendingAsync(
         Run run,
         CancellationToken cancellationToken
@@ -244,6 +297,7 @@ public class TrafficCompactionManager(
             policy.MinimumBytes,
             (id, region, width) => quality[id].Quality(region, width),
             (id, region, hop) => quality[id].Ambiguous(region, hop),
+            (id, region, prefix) => quality[id].Missing(region, prefix),
             cancellationToken
         );
 
@@ -251,6 +305,40 @@ public class TrafficCompactionManager(
     {
         await using var db = await factory.CreateDbContextAsync(cancellationToken);
         var cutoff = HistoryRetention.Hour(run.Now - retention.Total);
+        // An open gap can outlive its source detail. Only completed occurrences age out.
+        await db
+            .ObserverReportFindings.Where(f => f.RecoveredAt < cutoff)
+            .ExecuteDeleteAsync(cancellationToken);
+        await db
+            .ObserverReceptionFindings.Where(f => f.RecoveredAt < cutoff)
+            .ExecuteDeleteAsync(cancellationToken);
+        await db
+            .RepeaterActivityFindings.Where(f => f.RecoveredAt < cutoff)
+            .ExecuteDeleteAsync(cancellationToken);
+        await db
+            .ForwardingDeclineFindings.Where(f => f.RecoveredAt < cutoff)
+            .ExecuteDeleteAsync(cancellationToken);
+        await db
+            .LinkDeclineFindings.Where(f => f.RecoveredAt < cutoff)
+            .ExecuteDeleteAsync(cancellationToken);
+        await db
+            .RouteChangeFindings.Where(f => f.RecoveredAt < cutoff)
+            .ExecuteDeleteAsync(cancellationToken);
+        await db
+            .DistantLinkFindings.Where(f => f.RecoveredAt < cutoff)
+            .ExecuteDeleteAsync(cancellationToken);
+        await db
+            .PropagationFindings.Where(f => f.RecoveredAt < cutoff || f.Members.Count < 3)
+            .ExecuteDeleteAsync(cancellationToken);
+        await db
+            .NightGapFindings.Where(f => f.RecoveredAt < cutoff)
+            .ExecuteDeleteAsync(cancellationToken);
+        await db
+            .RoutingLoopFindings.Where(f => f.RecoveredAt < cutoff)
+            .ExecuteDeleteAsync(cancellationToken);
+        await db
+            .ResolutionDeclineFindings.Where(f => f.RecoveredAt < cutoff)
+            .ExecuteDeleteAsync(cancellationToken);
         return await db
             .TrafficHours.Where(h => h.Start < cutoff)
             .ExecuteDeleteAsync(cancellationToken);
@@ -357,6 +445,13 @@ public class TrafficCompactionManager(
             cancellationToken
         );
         await db.TrafficHours.Where(h => h.Start == start).ExecuteDeleteAsync(cancellationToken);
+        await RoutingLoopManager.SummarizeAsync(
+            db,
+            floods,
+            start,
+            policy.MinimumBytes,
+            cancellationToken
+        );
         foreach (var (id, observer) in observers)
         {
             var detail = quality[id];
@@ -381,6 +476,7 @@ public class TrafficCompactionManager(
                 Start = start,
                 CompletedAt = hour.Now,
                 LinksCompletedAt = hour.Now,
+                LoopsCompletedAt = hour.Now,
                 MinimumHopPrefixBytes = policy.MinimumBytes,
                 Totals = network.Serialize(),
             }

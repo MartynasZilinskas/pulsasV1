@@ -166,6 +166,116 @@ type Query {
     filter: MeshObserverActivityFilterInput
     mode: FloodOverlapMode
   ): MeshObserverFloodOverlapResult @cost(weight: "12001")
+  "Observed directed route losses, detours and reductions in alternatives, not simulated removals."
+  routeChangeFindings(first: Int, after: Cursor): RouteChangeFindingConnection!
+    @listSize(
+      assumedSize: 100
+      slicingArguments: ["first"]
+      slicingArgumentDefaultValue: 20
+      sizedFields: ["edges"]
+      requireOneSlicingArgument: false
+    )
+    @cost(weight: "10")
+  "Sustained declines in resolved flood hops by region and prefix width."
+  resolutionDeclineFindings(first: Int, after: Cursor): ResolutionDeclineFindingConnection!
+    @listSize(
+      assumedSize: 100
+      slicingArguments: ["first"]
+      slicingArgumentDefaultValue: 20
+      sizedFields: ["edges"]
+      requireOneSlicingArgument: false
+    )
+    @cost(weight: "10")
+  "Repeated returns to a repeater within contiguous, strongly resolved flood paths."
+  routingLoopFindings(first: Int, after: Cursor): RoutingLoopFindingConnection!
+    @listSize(
+      assumedSize: 100
+      slicingArguments: ["first"]
+      slicingArgumentDefaultValue: 20
+      sizedFields: ["edges"]
+      requireOneSlicingArgument: false
+    )
+    @cost(weight: "10")
+  "Groups of unusual links consistent with a possible propagation event, not a confirmed cause."
+  propagationFindings(first: Int, after: Cursor): PropagationFindingConnection!
+    @listSize(
+      assumedSize: 100
+      slicingArguments: ["first"]
+      slicingArgumentDefaultValue: 20
+      sizedFields: ["edges"]
+      requireOneSlicingArgument: false
+    )
+    @cost(weight: "10")
+  "Recurring nighttime gaps with observed returns and device-supplied telemetry where available."
+  nightGapFindings(first: Int, after: Cursor): NightGapFindingConnection!
+    @listSize(
+      assumedSize: 100
+      slicingArguments: ["first"]
+      slicingArgumentDefaultValue: 20
+      sizedFields: ["edges"]
+      requireOneSlicingArgument: false
+    )
+    @cost(weight: "10")
+  "Unusual directed link distances, reported as observations rather than faults."
+  distantLinkFindings(first: Int, after: Cursor): DistantLinkFindingConnection!
+    @listSize(
+      assumedSize: 100
+      slicingArguments: ["first"]
+      slicingArgumentDefaultValue: 20
+      sizedFields: ["edges"]
+      requireOneSlicingArgument: false
+    )
+    @cost(weight: "10")
+  "Directed neighbour links with lost or declining activity, measured in completed UTC hours."
+  linkDeclineFindings(first: Int, after: Cursor): LinkDeclineFindingConnection!
+    @listSize(
+      assumedSize: 100
+      slicingArguments: ["first"]
+      slicingArgumentDefaultValue: 20
+      sizedFields: ["edges"]
+      requireOneSlicingArgument: false
+    )
+    @cost(weight: "10")
+  "Sustained declines in forwarding by advertising repeaters, compared with equivalent completed hours."
+  forwardingDeclineFindings(first: Int, after: Cursor): ForwardingDeclineFindingConnection!
+    @listSize(
+      assumedSize: 100
+      slicingArguments: ["first"]
+      slicingArgumentDefaultValue: 20
+      sizedFields: ["edges"]
+      requireOneSlicingArgument: false
+    )
+    @cost(weight: "10")
+  "Repeater inactivity under the recorded prefix policy. Unknown coverage is not evidence of an outage."
+  repeaterActivityFindings(first: Int, after: Cursor): RepeaterActivityFindingConnection!
+    @listSize(
+      assumedSize: 100
+      slicingArguments: ["first"]
+      slicingArgumentDefaultValue: 20
+      sizedFields: ["edges"]
+      requireOneSlicingArgument: false
+    )
+    @cost(weight: "10")
+  "Observer reception drops across completed hours. Unknown signal readings are null. Insufficient evidence is not a receiver fault."
+  observerReceptionFindings(first: Int, after: Cursor): ObserverReceptionFindingConnection!
+    @listSize(
+      assumedSize: 100
+      slicingArguments: ["first"]
+      slicingArgumentDefaultValue: 20
+      sizedFields: ["edges"]
+      requireOneSlicingArgument: false
+    )
+    @cost(weight: "10")
+  "Open observer reporting gaps first, followed by the most recent recoveries. Missing times or intervals indicate unavailable evidence."
+  observerReportFindings(first: Int, after: Cursor): ObserverReportFindingConnection!
+    @listSize(
+      assumedSize: 100
+      slicingArguments: ["first"]
+      slicingArgumentDefaultValue: 20
+      sizedFields: ["edges"]
+      requireOneSlicingArgument: false
+    )
+    @cost(weight: "10")
   "Directed evidence by type in [from, to) server arrivals. Listener identity and signal samples belong only to directly received adverts."
   meshNodeNeighbours(nodeId: ID!, from: Instant!, to: Instant!): [MeshNeighbourLink!]!
     @cost(weight: "12001")
@@ -266,6 +376,70 @@ type DecodedGroupTextPayload implements DecodedPayload {
   channelHash: String
 }
 
+type DistantLinkFinding {
+  id: ID!
+  fromNodeId: ID!
+  toNodeId: ID!
+  fromName: String
+  toName: String
+  evidence: MeshNeighbourEvidence!
+  detectedAt: Instant!
+  checkedAt: Instant!
+  recoveredAt: Instant
+  firstObserved: Instant!
+  lastObserved: Instant!
+  receptions: Long!
+  activeHours: Int!
+  priorCoveredHours: Int!
+  minimumHopPrefixBytes: Int!
+  distanceKm: Float!
+  thresholdKm: Float!
+  fromLocationSource: String!
+  toLocationSource: String!
+  historyUnknown: Boolean!
+}
+
+type DistantLinkFindingConnection {
+  edges: [DistantLinkFindingEdge!]!
+  pageInfo: PageInfo!
+}
+
+type DistantLinkFindingEdge {
+  cursor: Cursor!
+  node: DistantLinkFinding!
+}
+
+type ForwardingDeclineFinding {
+  id: ID!
+  nodeId: ID!
+  nodeName: String
+  detectedAt: Instant!
+  checkedAt: Instant!
+  recoveredAt: Instant
+  from: Instant!
+  to: Instant!
+  lastAdvert: Instant!
+  forwarded: Long!
+  expectedForwarded: Long!
+  regionalTraffic: Long!
+  expectedRegionalTraffic: Long!
+  reportingObservers: Int!
+  usualObservers: Int!
+  baselineDays: Int!
+  minimumHopPrefixBytes: Int!
+  insufficientEvidence: Boolean!
+}
+
+type ForwardingDeclineFindingConnection {
+  edges: [ForwardingDeclineFindingEdge!]!
+  pageInfo: PageInfo!
+}
+
+type ForwardingDeclineFindingEdge {
+  cursor: Cursor!
+  node: ForwardingDeclineFinding!
+}
+
 type GroupDataPayload implements PacketPayload & DecodedPayload {
   type: Int!
   channelHash: String
@@ -275,6 +449,39 @@ type GroupTextPayload implements PacketPayload {
   chatMessage: MeshChannelMessage @cost(weight: "10")
   type: Int!
   channelHash: String
+}
+
+type LinkDeclineFinding {
+  id: ID!
+  fromNodeId: ID!
+  toNodeId: ID!
+  fromName: String
+  toName: String
+  evidence: MeshNeighbourEvidence!
+  detectedAt: Instant!
+  checkedAt: Instant!
+  recoveredAt: Instant
+  from: Instant!
+  to: Instant!
+  baselineFrom: Instant!
+  lastObserved: Instant!
+  recentHours: Int!
+  baselineHours: Int!
+  recentCoveredHours: Int!
+  baselineCoveredHours: Int!
+  minimumHopPrefixBytes: Int!
+  coverageUnknown: Boolean!
+  lost: Boolean!
+}
+
+type LinkDeclineFindingConnection {
+  edges: [LinkDeclineFindingEdge!]!
+  pageInfo: PageInfo!
+}
+
+type LinkDeclineFindingEdge {
+  cursor: Cursor!
+  node: LinkDeclineFinding!
 }
 
 type MapCenter {
@@ -1108,6 +1315,45 @@ type MultipartPayload implements PacketPayload & DecodedPayload {
   checksumHex: String
 }
 
+type NightGapFinding {
+  id: ID!
+  nodeId: ID!
+  name: String
+  detectedAt: Instant!
+  checkedAt: Instant!
+  recoveredAt: Instant
+  affectedNights: Int!
+  coveredNights: Int!
+  minimumHopPrefixBytes: Int!
+  coverageUnknown: Boolean!
+  solar: Boolean!
+  periods: [NightGapPeriod!]!
+    @listSize(assumedSize: 7, requireOneSlicingArgument: false)
+}
+
+type NightGapFindingConnection {
+  edges: [NightGapFindingEdge!]!
+  pageInfo: PageInfo!
+}
+
+type NightGapFindingEdge {
+  cursor: Cursor!
+  node: NightGapFinding!
+}
+
+type NightGapPeriod {
+  sunset: Instant!
+  sunrise: Instant!
+  silentFrom: Instant!
+  returnedAt: Instant!
+  forwardingHours: Int!
+  advertHours: Int!
+  reportingObservers: Int!
+  batteryVoltage: Float
+  supplyVoltage: Float
+  uptimeResetAt: Instant
+}
+
 type NodeLifecycle {
   state: NodeLifecycleState!
   asOf: Instant!
@@ -1122,6 +1368,64 @@ type NodeLocation {
   longitude: Float!
 }
 
+type ObserverReceptionFinding {
+  id: ID!
+  observerId: ID!
+  observerName: String
+  detectedAt: Instant!
+  checkedAt: Instant!
+  recoveredAt: Instant
+  from: Instant!
+  to: Instant!
+  baselineFrom: Instant!
+  baselineTo: Instant!
+  receptions: Long!
+  expectedReceptions: Long!
+  peerReceptions: Long!
+  baselineDays: Int!
+  peerCount: Int!
+  noiseFloor: Float
+  minimumRssi: Float
+  maximumRssi: Float
+  insufficientEvidence: Boolean!
+}
+
+type ObserverReceptionFindingConnection {
+  edges: [ObserverReceptionFindingEdge!]!
+  pageInfo: PageInfo!
+}
+
+type ObserverReceptionFindingEdge {
+  cursor: Cursor!
+  node: ObserverReceptionFinding!
+}
+
+type ObserverReportFinding {
+  id: ID!
+  observerId: ID!
+  observerName: String
+  regionCodes: [String!]!
+  assessment: ObserverReportAssessment!
+  severity: NetworkHealthSeverity!
+  detectedAt: Instant!
+  checkedAt: Instant!
+  recoveredAt: Instant
+  lastStatusArrival: Instant
+  lastPacketArrival: Instant
+  expectedStatusSeconds: Long
+  expectedPacketSeconds: Long
+}
+
+type ObserverReportFindingConnection {
+  edges: [ObserverReportFindingEdge!]!
+  pageInfo: PageInfo!
+}
+
+type ObserverReportFindingEdge {
+  cursor: Cursor!
+  node: ObserverReportFinding!
+}
+
 type PageInfo {
   hasNextPage: Boolean!
   hasPreviousPage: Boolean!
@@ -1133,6 +1437,31 @@ type PathPayload implements PacketPayload & DecodedPayload {
   type: Int!
   destinationHash: String
   sourceHash: String
+}
+
+type PropagationFinding {
+  id: ID!
+  detectedAt: Instant!
+  checkedAt: Instant!
+  recoveredAt: Instant
+  firstObserved: Instant!
+  lastObserved: Instant!
+  fromArea: String!
+  toArea: String!
+  coverageChanged: Boolean!
+  positionsChanged: Boolean!
+  links: [DistantLinkFinding!]!
+    @listSize(assumedSize: 20, requireOneSlicingArgument: false)
+}
+
+type PropagationFindingConnection {
+  edges: [PropagationFindingEdge!]!
+  pageInfo: PageInfo!
+}
+
+type PropagationFindingEdge {
+  cursor: Cursor!
+  node: PropagationFinding!
 }
 
 type RawCustomPayload implements PacketPayload & DecodedPayload {
@@ -1199,6 +1528,32 @@ type RegionEdge {
   node: Region!
 }
 
+type RepeaterActivityFinding {
+  id: ID!
+  nodeId: ID!
+  nodeName: String
+  detectedAt: Instant!
+  checkedAt: Instant!
+  recoveredAt: Instant
+  lastAdvert: Instant!
+  lastForwarding: Instant
+  limitSeconds: Long!
+  reportingObservers: Int!
+  usualObservers: Int!
+  minimumHopPrefixBytes: Int!
+  coverageUnknown: Boolean!
+}
+
+type RepeaterActivityFindingConnection {
+  edges: [RepeaterActivityFindingEdge!]!
+  pageInfo: PageInfo!
+}
+
+type RepeaterActivityFindingEdge {
+  cursor: Cursor!
+  node: RepeaterActivityFinding!
+}
+
 type RequestPayload implements PacketPayload & DecodedPayload {
   type: Int!
   destinationHash: String
@@ -1217,10 +1572,116 @@ type Reserved14Payload implements PacketPayload & DecodedPayload {
   type: Int!
 }
 
+type ResolutionDeclineFinding {
+  id: ID!
+  regionCode: String!
+  prefixBytes: Int!
+  minimumHopPrefixBytes: Int!
+  baselineDays: Int!
+  detectedAt: Instant!
+  checkedAt: Instant!
+  recoveredAt: Instant
+  from: Instant!
+  to: Instant!
+  baselineFrom: Instant!
+  baselineTo: Instant!
+  coverageUnknown: Boolean!
+  current: MeshPathWidthQuality!
+  baseline: MeshPathWidthQuality!
+  prefixes: [String!]!
+    @listSize(assumedSize: 5, requireOneSlicingArgument: false)
+  newCollisions: [String!]!
+    @listSize(assumedSize: 5, requireOneSlicingArgument: false)
+}
+
+type ResolutionDeclineFindingConnection {
+  edges: [ResolutionDeclineFindingEdge!]!
+  pageInfo: PageInfo!
+}
+
+type ResolutionDeclineFindingEdge {
+  cursor: Cursor!
+  node: ResolutionDeclineFinding!
+}
+
 type ResponsePayload implements PacketPayload & DecodedPayload {
   type: Int!
   destinationHash: String
   sourceHash: String
+}
+
+type RouteChangeFinding {
+  id: ID!
+  fromNodeId: ID!
+  toNodeId: ID!
+  fromName: String
+  toName: String
+  bridgeNodeId: ID
+  bridgeName: String
+  minimumHopPrefixBytes: Int!
+  detectedAt: Instant!
+  checkedAt: Instant!
+  recoveredAt: Instant
+  from: Instant!
+  to: Instant!
+  baselineFrom: Instant!
+  baselineTo: Instant!
+  coverageUnknown: Boolean!
+  baselineCoveredHours: Int!
+  recentCoveredHours: Int!
+  previousHops: Int!
+  currentHops: Int
+  previousAlternatives: Int!
+  currentAlternatives: Int!
+}
+
+type RouteChangeFindingConnection {
+  edges: [RouteChangeFindingEdge!]!
+  pageInfo: PageInfo!
+}
+
+type RouteChangeFindingEdge {
+  cursor: Cursor!
+  node: RouteChangeFinding!
+}
+
+type RoutingLoopExample {
+  observedAt: Instant!
+  hops: [RoutingLoopHop!]!
+    @listSize(assumedSize: 8, requireOneSlicingArgument: false)
+}
+
+type RoutingLoopFinding {
+  id: ID!
+  nodeId: ID!
+  name: String
+  detectedAt: Instant!
+  checkedAt: Instant!
+  recoveredAt: Instant
+  from: Instant!
+  to: Instant!
+  affectedReceptions: Long!
+  eligibleReceptions: Long!
+  distinctPayloads: Int!
+  minimumHopPrefixBytes: Int!
+  coverageUnknown: Boolean!
+  examples: [RoutingLoopExample!]!
+    @listSize(assumedSize: 3, requireOneSlicingArgument: false)
+}
+
+type RoutingLoopFindingConnection {
+  edges: [RoutingLoopFindingEdge!]!
+  pageInfo: PageInfo!
+}
+
+type RoutingLoopFindingEdge {
+  cursor: Cursor!
+  node: RoutingLoopFinding!
+}
+
+type RoutingLoopHop {
+  nodeId: ID!
+  name: String
 }
 
 type ScopeCount {
@@ -1434,11 +1895,23 @@ enum MeshTrafficHistoryCoverage {
   UNKNOWN
 }
 
+enum NetworkHealthSeverity {
+  WARNING
+  OBSERVATION
+}
+
 enum NodeLifecycleState {
   ACTIVE
   STALE
   PENDING_DELETION
   DELETION_DUE
+}
+
+enum ObserverReportAssessment {
+  STATUS_MISSING
+  FEED_MISSING
+  INGESTION_FAILURE
+  COVERAGE_UNCERTAIN
 }
 
 enum PathAssessmentKind {

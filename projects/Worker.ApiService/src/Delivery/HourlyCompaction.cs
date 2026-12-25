@@ -1,6 +1,7 @@
 using NodaTime;
 using Pulsas.PacketProcessing.Contracts.Analytics;
 using Pulsas.PacketProcessing.Contracts.Nodes;
+using Pulsas.PacketProcessing.Contracts.Paths;
 using Pulsas.PacketProcessing.Contracts.Telemetry;
 using static Pulsas.PacketProcessing.Contracts.Analytics.ITrafficCompactionManager;
 
@@ -12,10 +13,54 @@ public class HourlyCompaction(
     IPacketRetentionManager packets,
     IIdentityDeletionManager identities,
     ITelemetryCompactionManager telemetry,
+    IObserverReportManager reports,
+    IObserverReceptionManager receptions,
+    IRepeaterActivityManager repeaters,
+    IForwardingDeclineManager forwarding,
+    ILinkDeclineManager links,
+    IDistantLinkManager distantLinks,
+    INightGapManager nights,
+    IPropagationManager propagation,
+    IRoutingLoopManager loops,
+    IResolutionDeclineManager resolution,
+    IRouteChangeManager routes,
+    DummyMqttConsumer mqtt,
     ILogger<HourlyCompaction> logger
 ) : BackgroundService
 {
-    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+    protected override Task ExecuteAsync(CancellationToken stoppingToken) =>
+        Task.WhenAll(CheckReportsAsync(stoppingToken), MaintainHistoryAsync(stoppingToken));
+
+    private async Task CheckReportsAsync(CancellationToken cancellationToken)
+    {
+        // Check at the existing presence interval, independently of long hourly backfills.
+        using var timer = new PeriodicTimer(ObserverRow.Freshness.ToTimeSpan());
+        do
+        {
+            try
+            {
+                var failedSince = mqtt.SubscriptionFailedSince;
+                await reports.CheckAsync(
+                    new(
+                        clock.GetCurrentInstant(),
+                        failedSince.HasValue,
+                        [.. mqtt.ReceivingRegions],
+                        failedSince
+                    ),
+                    cancellationToken
+                );
+            }
+            catch (Exception error) when (!cancellationToken.IsCancellationRequested)
+            {
+                logger.LogError(
+                    "Observer report check failed: {ErrorType}. Retrying next minute.",
+                    error.GetType().Name
+                );
+            }
+        } while (await timer.WaitForNextTickAsync(cancellationToken));
+    }
+
+    private async Task MaintainHistoryAsync(CancellationToken stoppingToken)
     {
         LocalDate? lastCleanup = null;
         LocalDate? lastTelemetryCleanup = null;
@@ -45,6 +90,29 @@ public class HourlyCompaction(
             try
             {
                 await CompactTrafficAsync(now, stoppingToken);
+                var asOf = clock.GetCurrentInstant();
+                await CheckAsync("Observer reception", receptions.CheckAsync, asOf, stoppingToken);
+                await CheckAsync("Repeater activity", repeaters.CheckAsync, asOf, stoppingToken);
+                await CheckAsync("Forwarding decline", forwarding.CheckAsync, asOf, stoppingToken);
+                var linksReady = await CheckAsync(
+                    "Link decline",
+                    links.CheckAsync,
+                    asOf,
+                    stoppingToken
+                );
+                if (await CheckAsync("Distant links", distantLinks.CheckAsync, asOf, stoppingToken))
+                {
+                    if (
+                        await CheckAsync("Propagation", propagation.CheckAsync, asOf, stoppingToken)
+                        && linksReady
+                    )
+                    {
+                        await CheckAsync("Observed routes", routes.CheckAsync, asOf, stoppingToken);
+                    }
+                }
+                await CheckAsync("Nighttime gaps", nights.CheckAsync, asOf, stoppingToken);
+                await CheckAsync("Routing loops", CheckLoopsAsync, asOf, stoppingToken);
+                await CheckAsync("Path resolution", resolution.CheckAsync, asOf, stoppingToken);
                 if (today != lastCleanup)
                 {
                     var result = await packets.CleanAsync(new(now), stoppingToken);
@@ -133,6 +201,35 @@ public class HourlyCompaction(
             );
         }
         return complete;
+    }
+
+    private async Task CheckLoopsAsync(Instant now, CancellationToken cancellationToken)
+    {
+        await traffic.BackfillLoopsAsync(new(now), cancellationToken);
+        await loops.CheckAsync(now, cancellationToken);
+    }
+
+    private async Task<bool> CheckAsync(
+        string name,
+        Func<Instant, CancellationToken, Task> check,
+        Instant asOf,
+        CancellationToken cancellationToken
+    )
+    {
+        try
+        {
+            await check(asOf, cancellationToken);
+            return true;
+        }
+        catch (Exception error) when (!cancellationToken.IsCancellationRequested)
+        {
+            logger.LogError(
+                "{Check} check failed: {ErrorType}. Retrying next hour.",
+                name,
+                error.GetType().Name
+            );
+            return false;
+        }
     }
 
     private async Task CompactTrafficAsync(Instant now, CancellationToken cancellationToken)

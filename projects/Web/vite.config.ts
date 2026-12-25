@@ -17,6 +17,8 @@ export default defineConfig(({ command, isPreview }) => {
             ? new URL("/graphql/ws", gateway.replace(/^http:/i, "ws:")).href
             : "";
     return {
+        // Avoid re-optimizing an existing cache while the lazy health route mounts.
+        optimizeDeps: { include: ["@ui-sdk/react/timeline"] },
         define: {
             "import.meta.env.PULSAS_GRAPHQL_SOCKET_URL": JSON.stringify(socketUrl),
             "import.meta.env.VITE_SIMULATED_STATUS": JSON.stringify(String(!!generator)),

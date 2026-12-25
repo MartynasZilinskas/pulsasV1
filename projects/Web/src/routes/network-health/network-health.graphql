@@ -1,0 +1,370 @@
+query NetworkHealth($first: Int!, $after: Cursor) {
+    observerReportFindings(first: $first, after: $after) {
+        pageInfo {
+            hasNextPage
+            endCursor
+        }
+        edges {
+            node {
+                id
+                observerId
+                observerName
+                regionCodes
+                assessment
+                severity
+                detectedAt
+                checkedAt
+                recoveredAt
+                lastStatusArrival
+                lastPacketArrival
+                expectedStatusSeconds
+                expectedPacketSeconds
+            }
+        }
+    }
+}
+
+query ObserverReceptionHealth($first: Int!, $after: Cursor) {
+    observerReceptionFindings(first: $first, after: $after) {
+        pageInfo {
+            hasNextPage
+            endCursor
+        }
+        edges {
+            node {
+                id
+                observerId
+                observerName
+                detectedAt
+                checkedAt
+                recoveredAt
+                from
+                to
+                baselineFrom
+                baselineTo
+                receptions
+                expectedReceptions
+                peerReceptions
+                baselineDays
+                peerCount
+                noiseFloor
+                minimumRssi
+                maximumRssi
+                insufficientEvidence
+            }
+        }
+    }
+}
+
+query RepeaterActivityHealth($first: Int!, $after: Cursor) {
+    repeaterActivityFindings(first: $first, after: $after) {
+        pageInfo {
+            hasNextPage
+            endCursor
+        }
+        edges {
+            node {
+                id
+                nodeId
+                nodeName
+                detectedAt
+                checkedAt
+                recoveredAt
+                lastAdvert
+                lastForwarding
+                limitSeconds
+                reportingObservers
+                usualObservers
+                minimumHopPrefixBytes
+                coverageUnknown
+            }
+        }
+    }
+}
+
+query ForwardingDeclineHealth($first: Int!, $after: Cursor) {
+    forwardingDeclineFindings(first: $first, after: $after) {
+        pageInfo {
+            hasNextPage
+            endCursor
+        }
+        edges {
+            node {
+                id
+                nodeId
+                nodeName
+                detectedAt
+                checkedAt
+                recoveredAt
+                lastAdvert
+                from
+                to
+                forwarded
+                expectedForwarded
+                regionalTraffic
+                expectedRegionalTraffic
+                reportingObservers
+                usualObservers
+                baselineDays
+                minimumHopPrefixBytes
+                insufficientEvidence
+            }
+        }
+    }
+}
+
+query LinkDeclineHealth($first: Int!, $after: Cursor) {
+    linkDeclineFindings(first: $first, after: $after) {
+        pageInfo {
+            hasNextPage
+            endCursor
+        }
+        edges {
+            node {
+                id
+                fromNodeId
+                toNodeId
+                fromName
+                toName
+                evidence
+                detectedAt
+                checkedAt
+                recoveredAt
+                lastObserved
+                from
+                to
+                baselineFrom
+                recentHours
+                baselineHours
+                recentCoveredHours
+                baselineCoveredHours
+                minimumHopPrefixBytes
+                coverageUnknown
+                lost
+            }
+        }
+    }
+}
+
+query DistantLinkHealth($first: Int!, $after: Cursor) {
+    distantLinkFindings(first: $first, after: $after) {
+        pageInfo {
+            hasNextPage
+            endCursor
+        }
+        edges {
+            node {
+                id
+                fromNodeId
+                toNodeId
+                fromName
+                toName
+                evidence
+                detectedAt
+                checkedAt
+                recoveredAt
+                firstObserved
+                lastObserved
+                activeHours
+                priorCoveredHours
+                minimumHopPrefixBytes
+                receptions
+                distanceKm
+                thresholdKm
+                fromLocationSource
+                toLocationSource
+                historyUnknown
+            }
+        }
+    }
+}
+
+query NightGapHealth($first: Int!, $after: Cursor) {
+    nightGapFindings(first: $first, after: $after) {
+        pageInfo {
+            hasNextPage
+            endCursor
+        }
+        edges {
+            node {
+                id
+                nodeId
+                name
+                detectedAt
+                checkedAt
+                recoveredAt
+                affectedNights
+                coveredNights
+                minimumHopPrefixBytes
+                coverageUnknown
+                solar
+                periods {
+                    sunset
+                    sunrise
+                    silentFrom
+                    returnedAt
+                    forwardingHours
+                    advertHours
+                    reportingObservers
+                    batteryVoltage
+                    supplyVoltage
+                    uptimeResetAt
+                }
+            }
+        }
+    }
+}
+
+query PropagationHealth($first: Int!, $after: Cursor) {
+    propagationFindings(first: $first, after: $after) {
+        pageInfo {
+            hasNextPage
+            endCursor
+        }
+        edges {
+            node {
+                id
+                detectedAt
+                checkedAt
+                recoveredAt
+                firstObserved
+                lastObserved
+                fromArea
+                toArea
+                coverageChanged
+                positionsChanged
+                links {
+                    id
+                    fromNodeId
+                    toNodeId
+                    fromName
+                    toName
+                    evidence
+                    firstObserved
+                    lastObserved
+                    distanceKm
+                    receptions
+                    activeHours
+                    priorCoveredHours
+                    historyUnknown
+                }
+            }
+        }
+    }
+}
+
+query RoutingLoopHealth($first: Int!, $after: Cursor) {
+    routingLoopFindings(first: $first, after: $after) {
+        pageInfo {
+            hasNextPage
+            endCursor
+        }
+        edges {
+            node {
+                id
+                nodeId
+                name
+                detectedAt
+                checkedAt
+                recoveredAt
+                from
+                to
+                affectedReceptions
+                eligibleReceptions
+                distinctPayloads
+                minimumHopPrefixBytes
+                coverageUnknown
+                examples {
+                    observedAt
+                    hops {
+                        nodeId
+                        name
+                    }
+                }
+            }
+        }
+    }
+}
+
+query ResolutionDeclineHealth($first: Int!, $after: Cursor) {
+    resolutionDeclineFindings(first: $first, after: $after) {
+        pageInfo {
+            hasNextPage
+            endCursor
+        }
+        edges {
+            node {
+                id
+                regionCode
+                prefixBytes
+                minimumHopPrefixBytes
+                baselineDays
+                detectedAt
+                checkedAt
+                recoveredAt
+                from
+                to
+                baselineFrom
+                baselineTo
+                coverageUnknown
+                prefixes
+                newCollisions
+                current {
+                    resolved
+                    ambiguous
+                    unknown
+                    unresolved
+                    pending
+                    rejected
+                    unsupported
+                    excluded
+                }
+                baseline {
+                    resolved
+                    ambiguous
+                    unknown
+                    unresolved
+                    pending
+                    rejected
+                    unsupported
+                    excluded
+                }
+            }
+        }
+    }
+}
+
+query RouteChangeHealth($first: Int!, $after: Cursor) {
+    routeChangeFindings(first: $first, after: $after) {
+        pageInfo {
+            hasNextPage
+            endCursor
+        }
+        edges {
+            node {
+                id
+                fromNodeId
+                toNodeId
+                fromName
+                toName
+                bridgeNodeId
+                bridgeName
+                minimumHopPrefixBytes
+                detectedAt
+                checkedAt
+                recoveredAt
+                from
+                to
+                baselineFrom
+                baselineTo
+                coverageUnknown
+                baselineCoveredHours
+                recentCoveredHours
+                previousHops
+                currentHops
+                previousAlternatives
+                currentAlternatives
+            }
+        }
+    }
+}

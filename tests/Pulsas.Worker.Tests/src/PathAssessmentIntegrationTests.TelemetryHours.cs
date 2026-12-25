@@ -215,6 +215,7 @@ public partial class PathAssessmentIntegrationTests
             (await db.DeviceMeasurements.SingleAsync(m => m.NodeId == node, token)).Compacted
         );
         var committed = new HourCommit(requireTelemetry: true);
+        using var mqtt = CreateMaintenanceConsumer(database);
         using var job = new HourlyCompaction(
             new FixedAssessmentClock(now),
             new TrafficCompactionManager(database, new(), database.Policy),
@@ -224,6 +225,18 @@ public partial class PathAssessmentIntegrationTests
                 new ChannelReadTestFactory(() => database.CreateDbContext(committed)),
                 new("01:00:00")
             ),
+            new ObserverReportManager(database, new FixedAssessmentClock(now)),
+            new ObserverReceptionManager(database, new FixedAssessmentClock(now), new()),
+            RepeaterActivityDetector(database, new FixedAssessmentClock(now)),
+            ForwardingDeclineDetector(database, new FixedAssessmentClock(now)),
+            NewLinkDeclineDetector(database, new FixedAssessmentClock(now)),
+            NewDistantLinkDetector(database, new FixedAssessmentClock(now)),
+            NewNightGapDetector(database, new FixedAssessmentClock(now)),
+            NewPropagationDetector(database, new FixedAssessmentClock(now)),
+            new RoutingLoopManager(database, new FixedAssessmentClock(now), database.Policy),
+            new ResolutionDeclineManager(database, new FixedAssessmentClock(now), database.Policy),
+            new RouteChangeManager(database, new FixedAssessmentClock(now), database.Policy),
+            mqtt,
             NullLogger<HourlyCompaction>.Instance
         );
         await job.StartAsync(token);

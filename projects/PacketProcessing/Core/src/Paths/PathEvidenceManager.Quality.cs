@@ -258,6 +258,7 @@ public partial class PathEvidenceManager
                     1,
                     hop.Candidates.Select(candidate => candidate.NodeId)
                 ),
+            null,
             cancellationToken
         );
     }
@@ -314,6 +315,7 @@ public partial class PathEvidenceManager
         int minimum,
         Func<Guid, string, int, Counts> group,
         Action<Guid, string, IReceptionReadManager.HopSummary>? ambiguous,
+        Action<Guid, string, string>? missing,
         CancellationToken cancellationToken
     )
     {
@@ -388,6 +390,10 @@ public partial class PathEvidenceManager
                         continue;
                     }
                     counts.Record(hop.Outcome);
+                    if (hop.Outcome is PathHopOutcome.Unknown or PathHopOutcome.Unresolved)
+                    {
+                        missing?.Invoke(row.ObserverId, row.RegionCode, hop.Prefix);
+                    }
                     if (hop.Outcome != PathHopOutcome.Ambiguous)
                     {
                         continue;

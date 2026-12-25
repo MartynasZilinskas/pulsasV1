@@ -59,6 +59,25 @@ public class IdentityGate
         _ = await query.SingleAsync(cancellationToken);
     }
 
+    // Take after the shared identity gate. Only competing checks need to wait:
+    // their new occurrence IDs can order the same observer keys differently.
+    public static async Task CoordinateObserverReportsAsync(
+        TrackingDbContext db,
+        CancellationToken cancellationToken
+    )
+    {
+        if (db.Database.CurrentTransaction == null)
+        {
+            throw new InvalidOperationException(
+                "Observer report coordination requires a transaction."
+            );
+        }
+        _ = await db.Set<IdentityGate>()
+            .Where(g => g.Id == 1)
+            .Select(g => Write(0x4F425352, g.Id))
+            .SingleAsync(cancellationToken);
+    }
+
     // Always after the shared identity gate. Concurrent deliveries still share the target;
     // only maintenance needs a stable set of samples for this particular device.
     public static async Task CoordinateTelemetryAsync(

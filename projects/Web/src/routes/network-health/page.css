@@ -1,0 +1,224 @@
+.app-section.network-health {
+    max-inline-size: 68rem;
+    margin-inline: auto;
+    container: health / inline-size;
+    font-variant-numeric: tabular-nums;
+}
+
+.network-health :is(h2, h3, h4, dl, dd) {
+    margin: 0;
+}
+
+.network-health h1 {
+    padding-block-end: 0.5rem;
+    border: 0;
+}
+
+.health-intro {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+    margin-block-end: 1rem;
+    color: var(--ks-muted);
+}
+
+.network-health button {
+    min-block-size: 2.75rem;
+    padding: 0.5rem 1rem;
+    border: 1px solid var(--ks-control-edge);
+    border-radius: var(--ks-radius);
+    background: var(--ks-paper);
+    color: var(--ks-ink);
+    font: inherit;
+    font-weight: 600;
+    cursor: pointer;
+}
+
+.network-health button:hover:enabled {
+    background: var(--ks-accent-wash);
+}
+
+.network-health button:disabled {
+    color: var(--ks-muted);
+    cursor: wait;
+}
+
+.network-health > section {
+    margin-block: 1.5rem;
+}
+
+.network-health > section > h2 {
+    font-size: 1.25rem;
+    margin-block-end: 0.5rem;
+}
+
+.health-warnings h2 {
+    color: var(--ks-warning);
+}
+
+.health-report {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(32rem, 1.9fr);
+    gap: 1rem;
+    padding: 1rem;
+    background: var(--ks-paper);
+    border-block-start: 1px solid var(--ks-rule);
+}
+
+.health-report h3 {
+    font-size: 1rem;
+    margin-block-end: 0.25rem;
+}
+
+.health-report a {
+    display: inline-flex;
+    align-items: center;
+    min-block-size: 2.75rem;
+    color: var(--ks-accent);
+    text-underline-offset: 0.2em;
+}
+
+.health-report a:hover {
+    text-decoration-thickness: 2px;
+}
+
+.health-report dl {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 10rem), 1fr));
+    align-content: start;
+    gap: 0.75rem;
+}
+
+.health-report :is(dt, dd + dd, .health-regions) {
+    color: var(--ks-muted);
+}
+
+.health-report dt {
+    font-weight: 600;
+    font-size: 0.8125rem;
+}
+
+.health-report time {
+    display: inline-block;
+    max-inline-size: 100%;
+}
+
+.resolution-counts {
+    grid-column: 1 / -1;
+    table-layout: fixed;
+    inline-size: 100%;
+    border-collapse: collapse;
+    text-align: end;
+    overflow-wrap: anywhere;
+}
+
+.resolution-counts :is(th, td) {
+    padding: 0.25rem;
+    text-align: inherit;
+    border-block-start: 1px solid var(--ks-rule);
+}
+
+.resolution-counts th:first-child {
+    text-align: start;
+}
+
+.resolution-counts thead th:first-child {
+    inline-size: 42%;
+}
+
+.resolution-counts th[scope="row"] {
+    font-weight: normal;
+}
+
+.resolution-counts th[scope="rowgroup"] {
+    color: var(--ks-muted);
+    font-size: 0.8125rem;
+    padding-block-start: 0.5rem;
+}
+
+.loop-examples {
+    grid-column: 1 / -1;
+    min-width: 0;
+}
+
+.loop-example ol {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.25rem 0.5rem;
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    overflow-wrap: anywhere;
+}
+
+.loop-example time {
+    color: var(--ks-muted);
+}
+
+.propagation-links,
+.night-gaps {
+    grid-column: 1 / -1;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+}
+
+.loop-example,
+.propagation-links li,
+.night-gap {
+    position: relative;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(32rem, 1.9fr);
+    gap: 1rem;
+    padding-block: 0.75rem;
+    border-block-start: 1px solid var(--ks-rule);
+    scroll-margin-block: 6rem;
+}
+
+.night-gap-times {
+    padding-inline-start: 1.25rem;
+}
+
+.night-gap-marker {
+    position: absolute;
+    inset-block-start: 1.15rem;
+    inset-inline-start: 0.125rem;
+    inline-size: 0.5rem;
+    block-size: 0.5rem;
+    border-radius: 50%;
+    background: var(--ks-muted);
+}
+
+.night-gap:focus-visible {
+    outline: 2px solid var(--ks-focus);
+    outline-offset: 2px;
+}
+
+@container health (max-width: 51rem) {
+    .resolution-counts {
+        font-size: 0.875rem;
+    }
+
+    .loop-example,
+    .propagation-links li {
+        grid-template-columns: minmax(0, 1fr);
+        gap: 0.5rem;
+    }
+
+    .night-gap {
+        grid-template-columns: 1fr;
+        gap: 0.25rem;
+        padding-inline-start: 1.25rem;
+    }
+
+    .night-gap-times {
+        padding-inline-start: 0;
+    }
+
+    .health-report {
+        grid-template-columns: 1fr;
+        gap: 0.25rem;
+    }
+}

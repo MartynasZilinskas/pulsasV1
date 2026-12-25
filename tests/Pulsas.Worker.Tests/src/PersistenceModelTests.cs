@@ -63,7 +63,18 @@ public class PersistenceModelTests
             .Model.GetEntityTypes()
             .Where(entity => entity.FindProperty("Id") is not null)
             .ToArray();
-        Assert.Equal(17, entities.Length);
+        Assert.Equal(28, entities.Length);
+        Assert.Single(entities, entity => entity.ClrType == typeof(RouteChangeFinding));
+        Assert.Single(entities, entity => entity.ClrType == typeof(ResolutionDeclineFinding));
+        Assert.Single(entities, entity => entity.ClrType == typeof(RoutingLoopFinding));
+        Assert.Single(entities, entity => entity.ClrType == typeof(PropagationFinding));
+        Assert.Single(entities, entity => entity.ClrType == typeof(NightGapFinding));
+        Assert.Single(entities, entity => entity.ClrType == typeof(DistantLinkFinding));
+        Assert.Single(entities, entity => entity.ClrType == typeof(LinkDeclineFinding));
+        Assert.Single(entities, entity => entity.ClrType == typeof(ForwardingDeclineFinding));
+        Assert.Single(entities, entity => entity.ClrType == typeof(RepeaterActivityFinding));
+        Assert.Single(entities, entity => entity.ClrType == typeof(ObserverReceptionFinding));
+        Assert.Single(entities, entity => entity.ClrType == typeof(ObserverReportFinding));
         Assert.Single(entities, entity => entity.ClrType == typeof(IdentityGate));
         var hour = Assert.Single(entities, entity => entity.ClrType == typeof(TelemetryHour));
         Assert.Equal(

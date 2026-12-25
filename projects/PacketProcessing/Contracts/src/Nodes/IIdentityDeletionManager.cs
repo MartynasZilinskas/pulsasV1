@@ -25,6 +25,7 @@ public interface IIdentityDeletionManager
         int Reporters,
         int Links,
         int Snapshots,
+        int Findings,
         int QueueCopies,
         int IdentifiedHours,
         int PrunedHours,

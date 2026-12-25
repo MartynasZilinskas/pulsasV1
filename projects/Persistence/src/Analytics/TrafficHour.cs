@@ -12,5 +12,6 @@ public class TrafficHour
     // Marks that directed-link detail was summarised for this hour. Legacy
     // completed hours leave it null until the Worker backfills them.
     public Instant? LinksCompletedAt { get; set; }
+    public Instant? LoopsCompletedAt { get; set; }
     public required string Totals { get; init; }
 }

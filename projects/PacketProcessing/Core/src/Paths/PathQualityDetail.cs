@@ -37,10 +37,15 @@ internal static class PathQualityDetail
         public required ImmutableArray<WidthQuality> Widths { get; init; }
         public required ImmutableArray<AmbiguousDetail> Ambiguous { get; init; }
 
+        // Earlier summaries have outcome totals but no missing-prefix breakdown.
+        public ImmutableArray<MissingDetail> Missing { get; init; } = [];
+
         internal bool Valid =>
             Code is { Length: > 0 }
             && !Widths.IsDefault
             && !Ambiguous.IsDefault
+            && !Missing.IsDefault
+            && Missing.All(item => item is { Prefix.Length: > 0, Count: > 0 })
             && Widths.All(width =>
                 width
                     is {
@@ -57,6 +62,8 @@ internal static class PathQualityDetail
             )
             && Ambiguous.All(item => item is not null && item.Valid);
     }
+
+    internal record MissingDetail(string Prefix, long Count);
 
     internal record AmbiguousDetail
     {
@@ -97,6 +104,13 @@ internal static class PathQualityDetail
         private readonly Dictionary<(string Code, int Width), PathEvidenceManager.Counts> widths =
         [];
         private readonly Dictionary<(string Code, string Prefix), Ambiguity> ambiguous = [];
+        private readonly Dictionary<(string Code, string Prefix), long> missing = [];
+
+        internal void Missing(string code, string prefix)
+        {
+            var key = (code, prefix.ToLowerInvariant());
+            missing[key] = missing.GetValueOrDefault(key) + 1;
+        }
 
         internal void AddRegion(string code) => regions.Add(code);
 
@@ -151,6 +165,13 @@ internal static class PathQualityDetail
                                     .Where(row => row.Key.Code == code)
                                     .OrderBy(row => row.Key.Width)
                                     .Select(row => row.Value.Build(row.Key.Width)),
+                            ],
+                            Missing =
+                            [
+                                .. missing
+                                    .Where(row => row.Key.Code == code)
+                                    .OrderBy(row => row.Key.Prefix, StringComparer.Ordinal)
+                                    .Select(row => new MissingDetail(row.Key.Prefix, row.Value)),
                             ],
                             Ambiguous =
                             [

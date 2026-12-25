@@ -1,6 +1,13 @@
 import { LucideGlyph } from "../ui/lucide-glyph";
 
-export type NavigationIconName = "packets" | "channels" | "map" | "nodes" | "analytics" | "more";
+export type NavigationIconName =
+    | "packets"
+    | "channels"
+    | "map"
+    | "nodes"
+    | "analytics"
+    | "health"
+    | "more";
 
 export function NavigationIcon({ name }: { name: NavigationIconName }) {
     if (name === "channels") return <LucideGlyph name="radio" size={18} />;
@@ -44,6 +51,7 @@ export function NavigationIcon({ name }: { name: NavigationIconName }) {
                     <path d="M4 3v17h17M9 15v-4M14 15V6M19 15V9" />
                 </>
             )}
+            {name === "health" && <path d="M2 12h5l3-9 4 18 3-9h5" />}
             {name === "more" && (
                 <>
                     <circle cx="5" cy="12" r="1" />

@@ -41,6 +41,7 @@ const sections = [
     { to: "/map", label: "Map", icon: "map", investigation: investigationRoutes.map },
     { to: "/nodes", label: "Nodes", icon: "nodes" },
     { to: "/analytics", label: "Analytics", icon: "analytics" },
+    { to: "/network-health", label: "Network Health", icon: "health" },
 ] as const satisfies ReadonlyArray<{
     to: string;
     label: string;

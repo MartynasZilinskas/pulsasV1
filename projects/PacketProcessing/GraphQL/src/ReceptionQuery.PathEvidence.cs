@@ -65,14 +65,17 @@ public class MeshNeighbourLink(Link link)
 
     [GraphQLType(typeof(IdType))]
     public Guid? ListenerId => link.ListenerId.ToNullable();
-    public MeshNeighbourEvidence Evidence =>
-        link.Evidence switch
+    public MeshNeighbourEvidence Evidence => ToEvidence(link.Evidence);
+
+    internal static MeshNeighbourEvidence ToEvidence(IPathEvidenceManager.Evidence evidence) =>
+        evidence switch
         {
             IPathEvidenceManager.Evidence.DirectAdvert => MeshNeighbourEvidence.DirectAdvert,
             IPathEvidenceManager.Evidence.AdvertFirstHop => MeshNeighbourEvidence.AdvertFirstHop,
             IPathEvidenceManager.Evidence.ConsecutiveHops => MeshNeighbourEvidence.ConsecutiveHops,
             _ => throw new InvalidOperationException("Unknown link evidence."),
         };
+
     public Instant FirstAt => link.FirstAt;
     public Instant LastAt => link.LastAt;
 

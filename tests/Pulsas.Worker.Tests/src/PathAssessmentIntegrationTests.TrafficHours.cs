@@ -139,6 +139,7 @@ public partial class PathAssessmentIntegrationTests
         Assert.False(await TrafficCoverage.Complete(db).AnyAsync(h => h.Start == start, token));
         Assert.Equal(3, await db.TrafficHours.CountAsync(token));
         var committed = new HourCommit();
+        using var mqtt = CreateMaintenanceConsumer(database);
         using (
             var job = new HourlyCompaction(
                 new FixedAssessmentClock(now),
@@ -150,6 +151,22 @@ public partial class PathAssessmentIntegrationTests
                 new PacketRetentionManager(database, new()),
                 Deletions(database, now),
                 new TelemetryCompactionManager(database, new()),
+                new ObserverReportManager(database, new FixedAssessmentClock(now)),
+                new ObserverReceptionManager(database, new FixedAssessmentClock(now), new()),
+                RepeaterActivityDetector(database, new FixedAssessmentClock(now)),
+                ForwardingDeclineDetector(database, new FixedAssessmentClock(now)),
+                NewLinkDeclineDetector(database, new FixedAssessmentClock(now)),
+                NewDistantLinkDetector(database, new FixedAssessmentClock(now)),
+                NewNightGapDetector(database, new FixedAssessmentClock(now)),
+                NewPropagationDetector(database, new FixedAssessmentClock(now)),
+                new RoutingLoopManager(database, new FixedAssessmentClock(now), database.Policy),
+                new ResolutionDeclineManager(
+                    database,
+                    new FixedAssessmentClock(now),
+                    database.Policy
+                ),
+                new RouteChangeManager(database, new FixedAssessmentClock(now), database.Policy),
+                mqtt,
                 NullLogger<HourlyCompaction>.Instance
             )
         )
