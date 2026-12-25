@@ -48,7 +48,13 @@ public interface IMeshChannelReadManager
         long ReceptionCount = 0
     );
 
-    public record MessagePage(Guid ChannelId, int Limit, Instant? AfterTime, Guid? AfterId);
+    public record MessagePage(
+        Guid ChannelId,
+        int Limit,
+        Instant? AfterTime,
+        Guid? AfterId,
+        bool IncludeReceptionCount = true
+    );
 
     public record MessagePageRow(int PageIndex, MessageRow Message);
 

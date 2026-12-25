@@ -105,7 +105,12 @@ public partial class PathAssessmentIntegrationTests
         var next = new Position(newer.ArrivedAt, newer.Id);
         Assert.Equal([older.Id], await Find("0000000000", next));
 
-        await using var gateway = BuildTrafficGateway(database, new TrafficReadInterceptor());
+        // Keep the synthetic Unix-epoch hearings inside the Gateway's detail window.
+        await using var gateway = BuildTrafficGateway(
+            database,
+            new TrafficReadInterceptor(),
+            DateTimeOffset.UnixEpoch.AddDays(1)
+        );
         gateway.Urls.Add("http://127.0.0.1:0");
         await gateway.StartAsync(token);
         using var client = new HttpClient(new HttpClientHandler { UseProxy = false })

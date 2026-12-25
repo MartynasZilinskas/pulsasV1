@@ -3,6 +3,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.Options;
 using NodaTime;
+using Npgsql;
 using Pulsas.MeshCore.Cryptography;
 using Pulsas.MeshCore.Packets;
 using Pulsas.MeshCore.Payloads.Adverts;
@@ -16,27 +17,9 @@ namespace Pulsas.Worker.Tests;
 
 public partial class PathAssessmentIntegrationTests
 {
-    private class ConcurrentSample : SaveChangesInterceptor
+    private class ConcurrentSample : PauseContentSave
     {
-        private readonly TaskCompletionSource ready = new(
-            TaskCreationOptions.RunContinuationsAsynchronously
-        );
-        private int writers;
         public int Conflicts { get; private set; }
-
-        public override async ValueTask<InterceptionResult<int>> SavingChangesAsync(
-            DbContextEventData eventData,
-            InterceptionResult<int> result,
-            CancellationToken cancellationToken = default
-        )
-        {
-            if (Interlocked.Increment(ref writers) == 2)
-            {
-                ready.TrySetResult();
-            }
-            await ready.Task.WaitAsync(TimeSpan.FromSeconds(10), cancellationToken);
-            return result;
-        }
 
         public override Task SaveChangesFailedAsync(
             DbContextErrorEventData eventData,
@@ -132,12 +115,28 @@ public partial class PathAssessmentIntegrationTests
             battery_mv = 3975,
             battery_percent = 110,
         };
+        // Let one claim commit both metrics before the stale insert. Simultaneous inserts
+        // can deadlock instead of exercising the unique-sample conflict retry.
         var concurrent = new ConcurrentSample();
-        await Task.WhenAll(
-            Deliver(10, 22, late, "a", concurrent),
-            Deliver(10, 22, late, "b", concurrent)
-        );
+        var stale = Deliver(10, 22, late, "a", concurrent);
+        try
+        {
+            await concurrent.Entered.Task.WaitAsync(TimeSpan.FromSeconds(10), token);
+            await Deliver(10, 22, late, "b");
+        }
+        finally
+        {
+            concurrent.Release.TrySetResult();
+            await stale;
+        }
         Assert.Equal(1, concurrent.Conflicts);
+        await using (var source = NpgsqlDataSource.Create(database.ConnectionString))
+        {
+            var settings = database.Options;
+            Assert.Equal(5L, await CountAsync(source, $"pgmq.a_{settings.IngestionQueue}", token));
+            Assert.Equal(0L, await CountAsync(source, $"pgmq.q_{settings.IngestionQueue}", token));
+            Assert.Equal(0L, await CountAsync(source, $"pgmq.q_{settings.QuarantineQueue}", token));
+        }
         await Deliver(
             30,
             31,

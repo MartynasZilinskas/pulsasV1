@@ -1,4 +1,5 @@
 using HotChocolate.CostAnalysis.Types;
+using HotChocolate.Resolvers;
 using Pulsas.PacketProcessing.Contracts.Chat;
 using static Pulsas.PacketProcessing.GraphQL.ReceptionBrowserCursor;
 using static Pulsas.PacketProcessing.GraphQL.ReceptionQuery;
@@ -22,6 +23,7 @@ internal static partial class MeshChannelNode
         [GraphQLType(typeof(CursorType))] string? after,
         MeshChannelMessagesByPageDataLoader pages,
         ReceptionBrowserCursor cursors,
+        IResolverContext context,
         CancellationToken cancellationToken
     )
     {
@@ -33,7 +35,8 @@ internal static partial class MeshChannelNode
             channel.Id,
             page.LookaheadLimit,
             position?.Time,
-            position?.Id
+            position?.Id,
+            context.Select("edges").Select("node").IsSelected("receptionCount")
         );
         var rows = await pages.LoadRequiredAsync(key, cancellationToken);
         var (edges, pageInfo) = page.Build(

@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Data.Common;
 using System.Text.Json;
 using Funcky;
 using Funcky.Monads;
@@ -421,7 +422,7 @@ public partial class AdvertIntegrationTestsDelivery(GeographyDatabase geographyD
         }
     }
 
-    private class ReceptionCreationRace : SaveChangesInterceptor
+    private class ReceptionCreationRace : DbCommandInterceptor, ISaveChangesInterceptor
     {
         private readonly TaskCompletionSource ready = new(
             TaskCreationOptions.RunContinuationsAsynchronously
@@ -429,12 +430,18 @@ public partial class AdvertIntegrationTestsDelivery(GeographyDatabase geographyD
         private int writers;
         public ConcurrentQueue<string?> Constraints { get; } = new();
 
-        public override async ValueTask<InterceptionResult<int>> SavingChangesAsync(
-            DbContextEventData eventData,
+        public override async ValueTask<InterceptionResult<int>> NonQueryExecutingAsync(
+            DbCommand command,
+            CommandEventData eventData,
             InterceptionResult<int> result,
             CancellationToken cancellationToken = default
         )
         {
+            // Both identity lookups must miss before either writer locks the existing advert.
+            if (eventData.CommandSource != CommandSource.ExecuteUpdate)
+            {
+                return result;
+            }
             if (Interlocked.Increment(ref writers) == 2)
             {
                 ready.TrySetResult();
@@ -443,7 +450,7 @@ public partial class AdvertIntegrationTestsDelivery(GeographyDatabase geographyD
             return result;
         }
 
-        public override Task SaveChangesFailedAsync(
+        public Task SaveChangesFailedAsync(
             DbContextErrorEventData eventData,
             CancellationToken cancellationToken = default
         )

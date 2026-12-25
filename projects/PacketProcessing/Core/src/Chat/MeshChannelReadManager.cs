@@ -115,7 +115,8 @@ public class MeshChannelReadManager(IDbContextFactory<TrackingDbContext> dbFacto
                 {
                     var query = ProjectPublicMessages(
                         db,
-                        db.ChatMessages.Where(message => message.ChannelId == page.ChannelId)
+                        db.ChatMessages.Where(message => message.ChannelId == page.ChannelId),
+                        includeReceptionCount: page.IncludeReceptionCount
                     );
                     if (page.AfterTime is { } time && page.AfterId is { } id)
                     {
@@ -147,7 +148,8 @@ public class MeshChannelReadManager(IDbContextFactory<TrackingDbContext> dbFacto
     private static IQueryable<MessageEvidence> ProjectPublicMessages(
         TrackingDbContext db,
         IQueryable<ChatMessage> messages,
-        Guid[]? messageIds = null
+        Guid[]? messageIds = null,
+        bool includeReceptionCount = true
     )
     {
         var receptions = db.RetainedReceptions.Where(reception => reception.PacketId != null);
@@ -181,7 +183,7 @@ public class MeshChannelReadManager(IDbContextFactory<TrackingDbContext> dbFacto
                 .Select(rows => new
                 {
                     Last = rows.Max(row => row.ArrivedAt),
-                    Count = rows.LongCount(),
+                    Count = includeReceptionCount ? rows.LongCount() : 0L,
                 })
             select new MessageEvidence
             {

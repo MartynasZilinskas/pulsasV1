@@ -271,8 +271,10 @@ public partial class PathAssessmentIntegrationTests
             query($id: ID!, $private: ID!, $empty: ID!) {
               meshChannels(first: 20) { edges { node { id name kind latestMessage { id } } } pageInfo { hasNextPage } }
               meshChannelById(id: $id) { ... on MeshChannel {
-                id messages(first: 20) { edges { node {
-                  id text claimedSenderName sentAt firstArrivedAt lastArrivedAt
+                id
+                preview: messages(first: 20) { edges { node { id } } }
+                messages(first: 20) { edges { node {
+                  id text claimedSenderName sentAt firstArrivedAt lastArrivedAt hearings: receptionCount
                   firstPacket { id routeType pathHops { prefix } }
                   receptions(first: 1) { totalCount edges { cursor node { id arrivedAt observer { id publicKey } packet { __typename ... on MeshPacket { id } } } } pageInfo { hasNextPage endCursor } }
                 } } }
@@ -322,6 +324,7 @@ public partial class PathAssessmentIntegrationTests
                 .GetString()
         );
         Assert.Equal("real channel test", message.GetProperty("text").GetString());
+        Assert.Equal(3, message.GetProperty("hearings").GetInt64());
         Assert.Equal(firstPacket, message.GetProperty("firstPacket").GetProperty("id").GetGuid());
         Assert.Equal(
             Instant.FromDateTimeOffset(at).ToString(),
@@ -352,6 +355,15 @@ public partial class PathAssessmentIntegrationTests
                 .GetBoolean()
         );
         var messageId = message.GetProperty("id").GetGuid();
+        Assert.Equal(
+            messageId,
+            data.GetProperty("meshChannelById")
+                .GetProperty("preview")
+                .GetProperty("edges")[0]
+                .GetProperty("node")
+                .GetProperty("id")
+                .GetGuid()
+        );
         var traversal = await PostChannelQueryAsync(
             client,
             """

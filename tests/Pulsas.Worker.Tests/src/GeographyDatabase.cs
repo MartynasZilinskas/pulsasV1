@@ -70,7 +70,7 @@ public class GeographyDatabase : IAsyncLifetime
         }
     }
 
-    public TrackingDbContext CreateDbContext(SaveChangesInterceptor? interceptor = null)
+    public TrackingDbContext CreateDbContext(IInterceptor? interceptor = null)
     {
         var options = TrackingDatabase.Configure(
             new DbContextOptionsBuilder<TrackingDbContext>(),

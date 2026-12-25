@@ -24,6 +24,7 @@ using Pulsas.Persistence.Packets;
 using Pulsas.Worker.ApiService;
 using Pulsas.Worker.ApiService.Delivery;
 using Xunit;
+using static Pulsas.PacketProcessing.Contracts.Chat.IGroupTextManager;
 using static Pulsas.PacketProcessing.Contracts.Chat.IMeshChannelReadManager;
 using static Pulsas.PacketProcessing.Contracts.Paths.IReceptionBrowserManager;
 using AdvertSignatureStatus = Pulsas.Persistence.Packets.AdvertSignatureStatus;
@@ -77,7 +78,7 @@ public partial class PathAssessmentIntegrationTests
         );
         Assert.False(failure.AutoAcknowledge);
         Assert.Contains(
-            "MQTT report enqueue failed; packet was not acknowledged (NpgmqException).",
+            "MQTT report enqueue failed; report was not acknowledged (NpgmqException).",
             logger.Messages
         );
         Assert.DoesNotContain(logger.Messages, entry =>
@@ -456,19 +457,20 @@ public partial class PathAssessmentIntegrationTests
                 )
             )
             : [];
-        byte[] raw = [0x15, 1, 0x11, 0x42];
+        byte[] payload = [0x42];
         if (groupText)
         {
             using var key = channels[0].CreateKey();
-            var payload = Assert.IsType<byte[]>(
+            payload = Assert.IsType<byte[]>(
                 GroupTextCodec
                     .Encode(new(123, "race"), key)
                     .Match<object>(left: error => error, right: bytes => bytes)
             );
-            raw = PacketCodec.Encode(
-                PacketCodec.Create(RouteType.Flood, PacketType.GroupText, payload, path: [0x11])
-            );
         }
+        var type = groupText ? PacketType.GroupText : PacketType.RawCustom;
+        var raw = PacketCodec.Encode(
+            PacketCodec.Create(RouteType.Flood, type, payload, path: [0x11])
+        );
         await ReceiveAsync(database, observer, raw, firstId, at, token);
         await ReceiveAsync(database, observer, raw, secondId, at.AddTicks(1), token);
         await using (var capture = database.CreateDbContext())
@@ -485,7 +487,7 @@ public partial class PathAssessmentIntegrationTests
                         SystemClock.Instance
                     ).ReconcileChannelsAsync(token)
                 ).Switch(left: error => Assert.Fail(error.ToString()), right: _ => { });
-                // Pause on the chat-message link write, not the initial payload decode.
+                // Only the chat-message link should be pending for the competing writers.
                 var content = await capture.PacketContents.SingleAsync(token);
                 new PacketPayloadManager(SystemClock.Instance).Interpret(content, token);
                 await capture.SaveChangesAsync(token);
@@ -493,7 +495,6 @@ public partial class PathAssessmentIntegrationTests
         }
 
         // Model the two claims PGMQ can expose when same-group producers commit out of ID order.
-        // Force the stale writer to reach its UPDATE only after the other transaction has committed.
         var queueName = database.Options.ContentQueue;
         await using var source = NpgsqlDataSource.Create(database.ConnectionString);
         await using (
@@ -507,20 +508,24 @@ public partial class PathAssessmentIntegrationTests
         {
             Assert.Equal(2, await split.ExecuteNonQueryAsync(token));
         }
-        var pause = new PausePendingContentSave();
-        await using var first = database.CreateDbContext(pause);
+        // Pause after loading stale content, before either the chat lock or the optimistic save.
+        var pause = new PauseContentSave();
+        await using var first = groupText
+            ? database.CreateDbContext()
+            : database.CreateDbContext(pause);
         await using var second = database.CreateDbContext();
-        var stale = ContentProcessor(first).ProcessNextAsync(queueName, token);
+        var stale = ContentProcessor(first, groupText ? pause : null)
+            .ProcessNextAsync(queueName, token);
         try
         {
-            await pause.Reached.Task.WaitAsync(token);
+            await pause.Entered.Task.WaitAsync(token);
             Assert.True(await ContentProcessor(second).ProcessNextAsync(queueName, token));
         }
         finally
         {
-            pause.Resume.TrySetResult();
+            pause.Release.TrySetResult();
+            Assert.True(await stale);
         }
-        Assert.True(await stale);
 
         await using var check = database.CreateDbContext();
         var stored = await check.PacketContents.SingleAsync(token);
@@ -539,36 +544,27 @@ public partial class PathAssessmentIntegrationTests
         );
         Assert.Equal(2L, await CountAsync(source, $"pgmq.a_{queueName}", token));
 
-        ReportQueueProcessor ContentProcessor(TrackingDbContext db) =>
-            CreateProcessor(
+        ReportQueueProcessor ContentProcessor(TrackingDbContext db, PauseContentSave? gate = null)
+        {
+            var chat = new GroupTextManager(db, channels, SystemClock.Instance);
+            return CreateProcessor(
                 database,
                 db,
-                chat: new GroupTextManager(db, channels, SystemClock.Instance)
+                chat: gate is null ? chat : new PauseBeforeChatLock(chat, gate)
             );
+        }
     }
 
-    private class PausePendingContentSave : SaveChangesInterceptor
+    private class PauseBeforeChatLock(IGroupTextManager inner, PauseContentSave gate)
+        : IGroupTextManager
     {
-        public TaskCompletionSource Reached { get; } =
-            new(TaskCreationOptions.RunContinuationsAsynchronously);
-        public TaskCompletionSource Resume { get; } =
-            new(TaskCreationOptions.RunContinuationsAsynchronously);
-
-        public override async ValueTask<InterceptionResult<int>> SavingChangesAsync(
-            DbContextEventData eventData,
-            InterceptionResult<int> result,
-            CancellationToken cancellationToken = default
-        )
+        public async Task<
+            Either<ProcessGroupTextError, Option<AddedPublicMessage>>
+        > ProcessGroupTextAsync(ProcessGroupTextInput input, CancellationToken cancellationToken)
         {
-            if (
-                eventData
-                    .Context!.ChangeTracker.Entries<StoredPacketContent>()
-                    .Any(entry => entry.State == EntityState.Modified) && Reached.TrySetResult()
-            )
-            {
-                await Resume.Task.WaitAsync(cancellationToken);
-            }
-            return result;
+            gate.Entered.TrySetResult();
+            await gate.Release.Task.WaitAsync(cancellationToken);
+            return await inner.ProcessGroupTextAsync(input, cancellationToken);
         }
     }
 
