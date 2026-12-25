@@ -19,6 +19,18 @@ public interface ITrafficCompactionManager
     }
 
     Task<ImmutableArray<Instant>> PendingAsync(Run run, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Complete, retained, unpruned hours whose observer rows still lack quality detail.
+    /// </summary>
+    Task<ImmutableArray<Instant>> PendingQualityAsync(Run run, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Fills missing quality detail for one legacy hour without replacing published totals.
+    /// Returns false when the hour is no longer eligible.
+    /// </summary>
+    Task<bool> BackfillQualityAsync(Hour hour, CancellationToken cancellationToken);
+
     Task<Outcome> CompactAsync(Hour hour, CancellationToken cancellationToken);
     Task<int> ExpireAsync(Run run, CancellationToken cancellationToken);
 }

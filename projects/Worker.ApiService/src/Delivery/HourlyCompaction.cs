@@ -172,10 +172,31 @@ public class HourlyCompaction(
                 pending
             );
         }
+        var legacy = await traffic.PendingQualityAsync(new(now), cancellationToken);
+        var backfilled = 0;
+        foreach (var start in legacy)
+        {
+            try
+            {
+                if (await traffic.BackfillQualityAsync(new(start, now), cancellationToken))
+                {
+                    backfilled++;
+                }
+            }
+            catch (Exception error) when (!cancellationToken.IsCancellationRequested)
+            {
+                logger.LogError(
+                    "Traffic quality detail for {Hour} failed: {ErrorType}. Retrying next hour.",
+                    start,
+                    error.GetType().Name
+                );
+            }
+        }
         var expired = await traffic.ExpireAsync(new(now), cancellationToken);
         logger.LogInformation(
-            "Checked {Hours} traffic hours and expired {Expired} historical hours.",
+            "Checked {Hours} traffic hours, backfilled {Backfilled} quality hours and expired {Expired} historical hours.",
             hours.Length,
+            backfilled,
             expired
         );
     }

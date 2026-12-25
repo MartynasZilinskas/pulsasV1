@@ -114,6 +114,14 @@ public class PacketRetentionManager(
         if (!await db.TrafficPruningHours.AnyAsync(h => h.Start == start, cancellationToken))
         {
             db.TrafficPruningHours.Add(new() { Start = start });
+            // Hop detail cannot be rebuilt exactly once source rows start disappearing.
+            // Clear it for every observer in the same transaction as the first prune.
+            await db
+                .ObserverTrafficHours.Where(h => h.Start == start)
+                .ExecuteUpdateAsync(
+                    update => update.SetProperty(h => h.QualityDetail, (string?)null),
+                    cancellationToken
+                );
         }
         var ids = page.Select(r => r.Id).ToArray();
         var packets = page.Where(r => r.PacketId.HasValue)

@@ -7,6 +7,7 @@ using Pulsas.PacketProcessing.Contracts.Analytics;
 using Pulsas.PacketProcessing.Core.Paths;
 using Pulsas.Persistence;
 using Pulsas.Persistence.Analytics;
+using Pulsas.Persistence.Receptions;
 using static Pulsas.PacketProcessing.Contracts.Analytics.ITrafficCompactionManager;
 
 namespace Pulsas.PacketProcessing.Core.Analytics;
@@ -36,6 +37,129 @@ public class TrafficCompactionManager(
                 .ToArrayAsync(cancellationToken),
         ];
     }
+
+    public async Task<ImmutableArray<Instant>> PendingQualityAsync(
+        Run run,
+        CancellationToken cancellationToken
+    )
+    {
+        await using var db = await factory.CreateDbContextAsync(cancellationToken);
+        return
+        [
+            .. await QualityCandidates(db, run.Now)
+                .Select(h => h.Start)
+                .OrderBy(start => start)
+                .ToArrayAsync(cancellationToken),
+        ];
+    }
+
+    // Legacy hours predate detail capture. Filling them must not replace their
+    // published totals, relays or markers, so this updates observer rows only.
+    public async Task<bool> BackfillQualityAsync(Hour hour, CancellationToken cancellationToken)
+    {
+        var start = hour.Start;
+        if (start != HistoryRetention.Hour(start))
+        {
+            throw new ArgumentException("Expected a UTC hour boundary.", nameof(hour));
+        }
+        var end = start + Width;
+        if (end > hour.Now)
+        {
+            return false;
+        }
+        await using var db = await factory.CreateDbContextAsync(cancellationToken);
+        await using var transaction = await db.Database.BeginTransactionAsync(
+            IsolationLevel.RepeatableRead,
+            cancellationToken
+        );
+        if (
+            !await QualityCandidates(db, hour.Now)
+                .AnyAsync(h => h.Start == start, cancellationToken)
+        )
+        {
+            return false;
+        }
+        var rows = db.MeshPacketReceptions.Where(r => r.ArrivedAt >= start && r.ArrivedAt < end);
+        if (await AwaitingProcessingAsync(db, rows, cancellationToken))
+        {
+            return false;
+        }
+        var missing = await db
+            .ObserverTrafficHours.Where(o => o.Start == start && o.QualityDetail == null)
+            .ToArrayAsync(cancellationToken);
+        var observers = missing.ToDictionary(
+            o => o.ObserverId,
+            _ => new PathQualityDetail.Builder()
+        );
+        var ids = observers.Keys.ToArray();
+        var floods = ReceptionPredicates.FloodHistory(
+            db.EligibleReceptions.Where(r =>
+                r.ArrivedAt >= start && r.ArrivedAt < end && ids.Contains(r.ObserverId)
+            )
+        );
+        var options = await floods
+            .Select(r => new { r.ObserverId, r.RegionCode })
+            .Distinct()
+            .ToArrayAsync(cancellationToken);
+        foreach (var option in options)
+        {
+            observers[option.ObserverId].AddRegion(option.RegionCode);
+        }
+        await CollectQualityAsync(db, floods, observers, cancellationToken);
+        foreach (var row in missing)
+        {
+            row.QualityDetail = observers[row.ObserverId].Serialize(policy.MinimumBytes);
+        }
+        await db.SaveChangesAsync(cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
+        return true;
+    }
+
+    private IQueryable<TrafficHour> QualityCandidates(TrackingDbContext db, Instant now)
+    {
+        var end = HistoryRetention.Hour(now);
+        var cutoff = PacketHistory.StoredBoundary(now - retention.Detail);
+        return TrafficCoverage
+            .Complete(db)
+            .Where(h =>
+                h.Start < end
+                && h.Start >= cutoff
+                && h.MinimumHopPrefixBytes == policy.MinimumBytes
+                && !db.TrafficPruningHours.Any(p => p.Start == h.Start)
+                && db.ObserverTrafficHours.Any(o => o.Start == h.Start && o.QualityDetail == null)
+            );
+    }
+
+    private static Task<bool> AwaitingProcessingAsync(
+        TrackingDbContext db,
+        IQueryable<MeshPacketReception> rows,
+        CancellationToken cancellationToken
+    ) =>
+        rows.AnyAsync(
+            r =>
+                r.PacketId != null
+                && !r.AdvertRejectionProcessed
+                && !r.Suppressed
+                && !db.ReceptionPathAssessments.Any(a =>
+                    a.ReceptionId == r.Id && a.HopsProjected && a.SummaryStored
+                ),
+            cancellationToken
+        );
+
+    private Task CollectQualityAsync(
+        TrackingDbContext db,
+        IQueryable<MeshPacketReception> floods,
+        Dictionary<Guid, PathQualityDetail.Builder> quality,
+        CancellationToken cancellationToken
+    ) =>
+        PathEvidenceManager.CountQualityAsync(
+            db,
+            floods,
+            policy.MinimumBytes,
+            (id, region, width) => quality[id].Quality(region, width),
+            (id, region, hop) => quality[id].Ambiguous(region, hop),
+            cancellationToken
+        );
 
     public async Task<int> ExpireAsync(Run run, CancellationToken cancellationToken)
     {
@@ -68,27 +192,18 @@ public class TrafficCompactionManager(
             return Outcome.AlreadyPruned;
         }
         var rows = db.MeshPacketReceptions.Where(r => r.ArrivedAt >= start && r.ArrivedAt < end);
-        if (
-            await rows.AnyAsync(
-                r =>
-                    r.PacketId != null
-                    && !r.AdvertRejectionProcessed
-                    && !r.Suppressed
-                    && !db.ReceptionPathAssessments.Any(a =>
-                        a.ReceptionId == r.Id && a.HopsProjected && a.SummaryStored
-                    ),
-                cancellationToken
-            )
-        )
+        if (await AwaitingProcessingAsync(db, rows, cancellationToken))
         {
             return Outcome.AwaitingProcessing;
         }
         var network = new TrafficTotals();
         var observers = new Dictionary<Guid, TrafficTotals>();
+        var quality = new Dictionary<Guid, PathQualityDetail.Builder>();
         var eligible = db.EligibleReceptions.Where(r => r.ArrivedAt >= start && r.ArrivedAt < end);
         var traffic = eligible.Select(r => new
         {
             r.ObserverId,
+            r.RegionCode,
             r.PacketId,
             Content = (Guid?)r.Packet!.ContentId,
             Type = (PacketType?)r.Packet!.Type,
@@ -101,6 +216,15 @@ public class TrafficCompactionManager(
             if (!observers.TryGetValue(row.ObserverId, out var observer))
             {
                 observers[row.ObserverId] = observer = new();
+                quality[row.ObserverId] = new();
+            }
+            // Zero-hop floods still contribute to the filter options.
+            if (
+                row.Type != PacketType.Trace
+                && row.Route is RouteType.Flood or RouteType.TransportFlood
+            )
+            {
+                quality[row.ObserverId].AddRegion(row.RegionCode);
             }
             network.Add(row.PacketId, row.Content, row.Type, row.Route, row.Rssi, row.Snr);
             observer.Add(row.PacketId, row.Content, row.Type, row.Route, row.Rssi, row.Snr);
@@ -110,14 +234,7 @@ public class TrafficCompactionManager(
             return Outcome.NoEvidence;
         }
         var floods = ReceptionPredicates.FloodHistory(eligible);
-        await PathEvidenceManager.CountQualityAsync(
-            db,
-            floods,
-            policy.MinimumBytes,
-            (id, width) => observers[id].Quality(width),
-            null,
-            cancellationToken
-        );
+        await CollectQualityAsync(db, floods, quality, cancellationToken);
         var participation =
             from r in floods
             join h in ResolvedHopManager.Active(db, policy) on r.Id equals h.ReceptionId
@@ -148,6 +265,11 @@ public class TrafficCompactionManager(
         await db.TrafficHours.Where(h => h.Start == start).ExecuteDeleteAsync(cancellationToken);
         foreach (var (id, observer) in observers)
         {
+            var detail = quality[id];
+            foreach (var (width, counts) in detail.Totals())
+            {
+                observer.IncludeQuality(width, counts);
+            }
             network.IncludeQuality(observer);
             db.ObserverTrafficHours.Add(
                 new()
@@ -155,6 +277,7 @@ public class TrafficCompactionManager(
                     Start = start,
                     ObserverId = id,
                     Totals = observer.Serialize(),
+                    QualityDetail = detail.Serialize(policy.MinimumBytes),
                 }
             );
         }

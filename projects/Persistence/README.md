@@ -61,8 +61,12 @@ not authenticated nodes or radio-hearing timestamps.
 
 ## Hourly traffic history
 
-Migrate `HourlyTraffic` and `PacketRetention` before starting the updated Worker
-and Gateway together. Configure `Retention:Detail`
+Run DatabaseSetup through `HourlyQualityDetail` before starting the updated
+Worker and Gateway. The Worker fills in missing Path Quality detail after
+processing newly closed hours. It skips pruned hours, hours outside the detail
+window and hours recorded under a different prefix policy. This backfill leaves
+published totals and relay credit unchanged. Until it finishes, the Gateway can
+read retained receptions. Configure `Retention:Detail`
 (default `30.00:00:00`) and `Retention:Total` (default `730.00:00:00`) on the
 AppHost or identically on Worker and Gateway. Use positive invariant `[days.]hh:mm:ss` durations. Total age
 includes the detail period, not two more years after it. The Worker checks for
@@ -74,9 +78,23 @@ width, with no identity, region, scope, prefix or packet keys. Identifiable
 observer and relay results live separately and cascade on identity removal.
 Relay shares use distinct credited non-advert flood payloads divided by all
 distinct non-advert flood payloads in the hour, including unattributed traffic.
-Do not sum distinct counts or average shares across hours. Current views use
-retained evidence for exact selected-window counts. Missing hours do not prove
-silence; even completed hours cannot establish coverage outside Pulsas.
+Do not sum distinct counts or average shares across hours. Missing hours do not
+prove silence. Even completed hours cannot establish coverage outside Pulsas.
+
+Path Quality can add hop counts across complete UTC hours. The Worker records
+counts by region and prefix width for each observer. It also records ambiguous
+prefixes and the distinct candidate IDs that the assessments reported. The
+Gateway merges these results with retained receptions for partial or unfinished
+hours. It still reads the current repeater catalogue for possible collisions.
+The region and observer lists describe the whole window, even when a filter
+limits the counts.
+
+This shortcut does not extend the detail retention window. The Gateway ignores
+hourly path detail after pruning starts, when the configured minimum prefix
+width differs, or when the hour lacks the required data. In those cases it
+reads the retained receptions. The first pruning transaction clears the hourly
+path detail for all observers in that hour. The anonymous totals remain subject
+to `Retention:Total`.
 
 `TrafficCoverage.Complete` checks both the saved hour and the absence of
 uncompacted arrivals. A late reception starts unmarked. Linked receptions need

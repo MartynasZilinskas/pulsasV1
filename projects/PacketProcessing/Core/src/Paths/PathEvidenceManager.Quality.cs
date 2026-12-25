@@ -1,8 +1,10 @@
 using System.Data;
 using Microsoft.EntityFrameworkCore;
+using NodaTime;
 using Pulsas.MeshCore.Packets;
 using Pulsas.PacketProcessing.Contracts.Paths;
 using Pulsas.Persistence;
+using Pulsas.Persistence.Analytics;
 using Pulsas.Persistence.Paths;
 using Pulsas.Persistence.Receptions;
 using static Pulsas.PacketProcessing.Contracts.Paths.IMeshTrafficReadManager;
@@ -12,6 +14,10 @@ namespace Pulsas.PacketProcessing.Core.Paths;
 
 public partial class PathEvidenceManager
 {
+    // A sparse window has one uncovered range per gap. Past this many ranges the
+    // saved hours are subtracted inside a single query instead of per gap.
+    private const int MaximumRangeQueries = 3;
+
     public async Task<Quality> ReadQualityAsync(
         TrafficWindow window,
         CancellationToken cancellationToken
@@ -22,56 +28,69 @@ public partial class PathEvidenceManager
             IsolationLevel.RepeatableRead,
             cancellationToken
         );
-        var floods = ReceptionPredicates.FloodHistory(
-            ReceptionPredicates.Apply(db.EligibleReceptions, [], [], [], window.From, window.To)
-        );
-        var options = await floods
-            .Select(r => new { r.RegionCode, r.ObserverId })
-            .Distinct()
-            .ToArrayAsync(cancellationToken);
-        var selected = ReceptionPredicates.Apply(
-            floods,
-            window.ObserverIds,
-            window.RegionCodes,
-            window.PacketTypes,
-            null,
-            null
-        );
         var minimum = policy.MinimumBytes;
+        var from = ReceptionPredicates.StoredBoundary(window.From);
+        var to = ReceptionPredicates.StoredBoundary(window.To);
         var catalogue = await CatalogueAsync(db, cancellationToken);
         var collisions = catalogue
             .Where(g => g.Count() > 1)
             .ToDictionary(g => g.Key, _ => new Ambiguity());
         var widths = new SortedDictionary<int, Counts>();
-        await CountQualityAsync(
+        var regions = new SortedSet<string>(StringComparer.Ordinal);
+        var observers = new SortedSet<Guid>();
+        var covered = await ReadCoveredAsync(
             db,
-            selected,
+            window,
+            from,
+            to,
             minimum,
-            (_, width) =>
-            {
-                if (!widths.TryGetValue(width, out var counts))
-                {
-                    widths[width] = counts = new();
-                }
-                return counts;
-            },
-            hop =>
-            {
-                var prefix = hop.Prefix.ToLowerInvariant();
-                if (!collisions.TryGetValue(prefix, out var affected))
-                {
-                    collisions[prefix] = affected = new();
-                }
-                affected.Count++;
-                affected.Candidates.UnionWith(hop.Candidates.Select(c => c.NodeId));
-            },
+            widths,
+            regions,
+            observers,
+            collisions,
             cancellationToken
         );
+        var uncovered = Uncovered(from, to, covered).ToArray();
+        if (uncovered.Length > MaximumRangeQueries)
+        {
+            await ReadRawAsync(
+                db,
+                window,
+                from,
+                to,
+                covered,
+                minimum,
+                widths,
+                regions,
+                observers,
+                collisions,
+                cancellationToken
+            );
+        }
+        else
+        {
+            foreach (var (lower, upper) in uncovered)
+            {
+                await ReadRawAsync(
+                    db,
+                    window,
+                    lower,
+                    upper,
+                    null,
+                    minimum,
+                    widths,
+                    regions,
+                    observers,
+                    collisions,
+                    cancellationToken
+                );
+            }
+        }
         await snapshot.CommitAsync(cancellationToken);
         return new(
             [.. widths.Select(p => p.Value.Build(p.Key))],
-            [.. options.Select(r => r.RegionCode).Distinct().Order(StringComparer.Ordinal)],
-            [.. options.Select(r => r.ObserverId).Distinct().Order()],
+            [.. regions],
+            [.. observers],
             [
                 .. collisions
                     .OrderBy(p => p.Key.Length)
@@ -88,12 +107,213 @@ public partial class PathEvidenceManager
         );
     }
 
+    private static async Task<List<Instant>> ReadCoveredAsync(
+        TrackingDbContext db,
+        TrafficWindow window,
+        Instant from,
+        Instant to,
+        int minimum,
+        SortedDictionary<int, Counts> widths,
+        SortedSet<string> regions,
+        SortedSet<Guid> observers,
+        Dictionary<string, Ambiguity> collisions,
+        CancellationToken cancellationToken
+    )
+    {
+        var covered = new List<Instant>();
+        if (!window.PacketTypes.IsEmpty || from >= to)
+        {
+            return covered;
+        }
+        var width = Duration.FromHours(1);
+        var hours = TrafficCoverage
+            .Complete(db)
+            .Where(h =>
+                h.Start >= from
+                && h.Start + width <= to
+                && h.MinimumHopPrefixBytes == minimum
+                && !db.TrafficPruningHours.Any(p => p.Start == h.Start)
+                && !db.ObserverTrafficHours.Any(o => o.Start == h.Start && o.QualityDetail == null)
+            );
+        if (db.HistoryStart is { } cutoff)
+        {
+            hours = hours.Where(h => h.Start >= cutoff);
+        }
+        var starts = await hours
+            .Select(h => h.Start)
+            .OrderBy(start => start)
+            .ToArrayAsync(cancellationToken);
+        if (starts.Length == 0)
+        {
+            return covered;
+        }
+        var details = await db
+            .ObserverTrafficHours.Where(row => starts.Contains(row.Start))
+            .OrderBy(row => row.Start)
+            .Select(row => new
+            {
+                row.Start,
+                row.ObserverId,
+                row.QualityDetail,
+            })
+            .ToArrayAsync(cancellationToken);
+        var byStart = details.ToLookup(row => row.Start);
+        foreach (var start in starts)
+        {
+            var parsed = new List<(Guid ObserverId, PathQualityDetail.Detail Detail)>();
+            var valid = true;
+            foreach (var row in byStart[start])
+            {
+                if (!PathQualityDetail.TryRead(row.QualityDetail, minimum, out var detail))
+                {
+                    valid = false;
+                    break;
+                }
+                parsed.Add((row.ObserverId, detail));
+            }
+            if (!valid)
+            {
+                continue;
+            }
+            covered.Add(start);
+            foreach (var (observerId, detail) in parsed)
+            {
+                if (!detail.Regions.IsEmpty)
+                {
+                    observers.Add(observerId);
+                }
+                foreach (var region in detail.Regions)
+                {
+                    regions.Add(region.Code);
+                    var selectedObserver =
+                        window.ObserverIds.IsEmpty || window.ObserverIds.Contains(observerId);
+                    var selectedRegion =
+                        window.RegionCodes.IsEmpty || window.RegionCodes.Contains(region.Code);
+                    if (!selectedObserver || !selectedRegion)
+                    {
+                        continue;
+                    }
+                    foreach (var row in region.Widths)
+                    {
+                        CountsFor(widths, row.Width).Merge(row);
+                    }
+                    foreach (var item in region.Ambiguous)
+                    {
+                        MergeCollision(collisions, item.Prefix, item.Count, item.CandidateIds);
+                    }
+                }
+            }
+        }
+        return covered;
+    }
+
+    private static async Task ReadRawAsync(
+        TrackingDbContext db,
+        TrafficWindow window,
+        Instant lower,
+        Instant upper,
+        List<Instant>? covered,
+        int minimum,
+        SortedDictionary<int, Counts> widths,
+        SortedSet<string> regions,
+        SortedSet<Guid> observers,
+        Dictionary<string, Ambiguity> collisions,
+        CancellationToken cancellationToken
+    )
+    {
+        var floods = ReceptionPredicates.FloodHistory(
+            ReceptionPredicates.Apply(db.EligibleReceptions, [], [], [], lower, upper)
+        );
+        if (covered is not null)
+        {
+            var width = Duration.FromHours(1);
+            var starts = covered.ToArray();
+            floods = floods.Where(r =>
+                !starts.Contains(ArrivalBuckets.Bin(width, r.ArrivedAt, NodaConstants.UnixEpoch))
+            );
+        }
+        var options = await floods
+            .Select(r => new { r.RegionCode, r.ObserverId })
+            .Distinct()
+            .ToArrayAsync(cancellationToken);
+        regions.UnionWith(options.Select(row => row.RegionCode));
+        observers.UnionWith(options.Select(row => row.ObserverId));
+        var selected = ReceptionPredicates.Apply(
+            floods,
+            window.ObserverIds,
+            window.RegionCodes,
+            window.PacketTypes,
+            null,
+            null
+        );
+        await CountQualityAsync(
+            db,
+            selected,
+            minimum,
+            (_, _, width) => CountsFor(widths, width),
+            (_, _, hop) =>
+                MergeCollision(
+                    collisions,
+                    hop.Prefix.ToLowerInvariant(),
+                    1,
+                    hop.Candidates.Select(candidate => candidate.NodeId)
+                ),
+            cancellationToken
+        );
+    }
+
+    private static IEnumerable<(Instant Lower, Instant Upper)> Uncovered(
+        Instant from,
+        Instant to,
+        List<Instant> covered
+    )
+    {
+        var width = Duration.FromHours(1);
+        var cursor = from;
+        foreach (var start in covered)
+        {
+            if (start > cursor)
+            {
+                yield return (cursor, start);
+            }
+            cursor = start + width;
+        }
+        if (cursor < to)
+        {
+            yield return (cursor, to);
+        }
+    }
+
+    private static Counts CountsFor(SortedDictionary<int, Counts> widths, int width)
+    {
+        if (!widths.TryGetValue(width, out var counts))
+        {
+            widths[width] = counts = new();
+        }
+        return counts;
+    }
+
+    private static void MergeCollision(
+        Dictionary<string, Ambiguity> collisions,
+        string prefix,
+        long count,
+        IEnumerable<Guid> candidates
+    )
+    {
+        if (!collisions.TryGetValue(prefix, out var affected))
+        {
+            collisions[prefix] = affected = new();
+        }
+        affected.Count += count;
+        affected.Candidates.UnionWith(candidates);
+    }
+
     internal static async Task CountQualityAsync(
         TrackingDbContext db,
         IQueryable<MeshPacketReception> selected,
         int minimum,
-        Func<Guid, int, Counts> group,
-        Action<IReceptionReadManager.HopSummary>? ambiguous,
+        Func<Guid, string, int, Counts> group,
+        Action<Guid, string, IReceptionReadManager.HopSummary>? ambiguous,
         CancellationToken cancellationToken
     )
     {
@@ -112,6 +332,7 @@ public partial class PathEvidenceManager
             select new
             {
                 r.ObserverId,
+                r.RegionCode,
                 Width = (int)p.PathPrefixWidth,
                 Count = header & 63,
                 Rejected = p.Content.AdvertRejection != null,
@@ -127,7 +348,7 @@ public partial class PathEvidenceManager
             };
         await foreach (var row in rows.AsAsyncEnumerable().WithCancellation(cancellationToken))
         {
-            var counts = group(row.ObserverId, row.Width);
+            var counts = group(row.ObserverId, row.RegionCode, row.Width);
 
             if (row.Rejected)
             {
@@ -171,7 +392,7 @@ public partial class PathEvidenceManager
                     {
                         continue;
                     }
-                    ambiguous?.Invoke(hop);
+                    ambiguous?.Invoke(row.ObserverId, row.RegionCode, hop);
                 }
             }
         }
@@ -193,6 +414,18 @@ public partial class PathEvidenceManager
         public long Rejected { get; set; }
 
         public void Record(PathHopOutcome outcome) => outcomes[outcome]++;
+
+        public void Merge(WidthQuality detail)
+        {
+            outcomes[PathHopOutcome.Resolved] += detail.Resolved;
+            outcomes[PathHopOutcome.Ambiguous] += detail.Ambiguous;
+            outcomes[PathHopOutcome.Unresolved] += detail.Unresolved;
+            outcomes[PathHopOutcome.Unknown] += detail.Unknown;
+            Pending += detail.Pending;
+            Excluded += detail.Excluded;
+            Unsupported += detail.Unsupported;
+            Rejected += detail.Rejected;
+        }
 
         public void Merge(Counts other)
         {

@@ -24,6 +24,11 @@ public class TrackingDbContext(
 ) : DbContext(options)
 {
     private readonly Instant? historyStart = history?.Cutoff;
+
+    // Captured when the context is created so every read in a transaction uses
+    // the same retained-detail boundary.
+    public Instant? HistoryStart => historyStart;
+
     public DbSet<IdentityPolicy> IdentityPolicies => Set<IdentityPolicy>();
     public IQueryable<MeshNode> RestrictedNodes =>
         MeshNodes.Where(n => IdentityPolicies.Any(p => p.PublicKey == n.PublicKey));
@@ -439,6 +444,7 @@ public class TrackingDbContext(
         observerHour.ToTable("observer_traffic_hours");
         observerHour.HasKey(x => new { x.Start, x.ObserverId });
         observerHour.Property(x => x.Totals).HasColumnType("jsonb");
+        observerHour.Property(x => x.QualityDetail).HasColumnType("jsonb");
         observerHour
             .HasOne<TrafficHour>()
             .WithMany()

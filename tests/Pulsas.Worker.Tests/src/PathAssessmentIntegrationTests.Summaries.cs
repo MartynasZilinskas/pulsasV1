@@ -9,6 +9,7 @@ using Pulsas.PacketProcessing.Contracts.Analytics;
 using Pulsas.PacketProcessing.Contracts.Paths;
 using Pulsas.PacketProcessing.Core.Analytics;
 using Pulsas.PacketProcessing.Core.Paths;
+using Pulsas.Persistence.Analytics;
 using Xunit;
 using static Pulsas.PacketProcessing.Contracts.Analytics.ITrafficCompactionManager;
 using static Pulsas.PacketProcessing.Contracts.Paths.IMeshTrafficReadManager;
@@ -97,6 +98,15 @@ public partial class PathAssessmentIntegrationTests
                 token
             );
             Assert.Equal(0, retained.ReceptionsRemoved);
+            // The manual marker above models retention only. Undo it so conversion
+            // is read from evidence instead of a stale compacted hour.
+            await using (var db = database.CreateDbContext())
+            {
+                await TrafficCoverage.InvalidateAsync(
+                    db.MeshPacketReceptions.Where(r => r.Id == id),
+                    token
+                );
+            }
 
             await using (var db = database.CreateDbContext())
             {
@@ -462,7 +472,8 @@ public partial class PathAssessmentIntegrationTests
     )
     {
         await using var db = database.CreateDbContext();
-        return await db
+        await using var transaction = await db.Database.BeginTransactionAsync(token);
+        var changed = await db
             .ReceptionPathAssessments.Where(a => a.ReceptionId == id)
             .ExecuteUpdateAsync(
                 update =>
@@ -471,6 +482,13 @@ public partial class PathAssessmentIntegrationTests
                         .SetProperty(a => a.SummaryStored, stored),
                 token
             );
+        // Real writers invalidate the compacted marker alongside the stored summary.
+        await TrafficCoverage.InvalidateAsync(
+            db.MeshPacketReceptions.Where(r => r.Id == id),
+            token
+        );
+        await transaction.CommitAsync(token);
+        return changed;
     }
 
     private static string LegacyPlain(JsonElement summary, int count, string candidateKey)

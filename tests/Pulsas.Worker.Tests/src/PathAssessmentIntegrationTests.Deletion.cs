@@ -6,6 +6,7 @@ using Pulsas.MeshCore.Cryptography;
 using Pulsas.MeshCore.Nodes;
 using Pulsas.MeshCore.Packets;
 using Pulsas.MeshCore.Payloads.Adverts;
+using Pulsas.PacketProcessing.Contracts.Analytics;
 using Pulsas.PacketProcessing.Core.Analytics;
 using Pulsas.PacketProcessing.Core.Nodes;
 using Pulsas.Persistence;
@@ -141,6 +142,17 @@ public partial class PathAssessmentIntegrationTests
         var row = db.ReceptionPathAssessments.Where(a => a.ReceptionId == id).Select(a => a.Result);
         using var storedFormat = System.Text.Json.JsonDocument.Parse(await row.SingleAsync(token));
         Assert.Equal(2, storedFormat.RootElement.GetProperty("Format").GetInt32());
+        var start = HistoryRetention.Hour(Instant.FromDateTimeOffset(at.AddMinutes(2)));
+        var traffic = new TrafficCompactionManager(database, new(), database.Policy);
+        Assert.Equal(
+            ITrafficCompactionManager.Outcome.Completed,
+            await traffic.CompactAsync(new(start, SystemClock.Instance.GetCurrentInstant()), token)
+        );
+        var candidate = (await ReadNodeIdAsync(database, target, token)).ToString();
+        var details = db
+            .ObserverTrafficHours.Where(h => h.Start == start)
+            .Select(h => h.QualityDetail);
+        Assert.Contains(await details.ToListAsync(token), json => json!.Contains(candidate));
         var preview = (await AdminAsync(database, 0, ["delete", key], token)).Split("Preview = ")[
             1
         ][..64];
@@ -150,6 +162,7 @@ public partial class PathAssessmentIntegrationTests
         var hop = assessment.RootElement.GetProperty("Hops")[0];
         Assert.Equal("Ambiguous", hop.GetProperty("Outcome").GetString());
         Assert.Equal(2, hop.GetProperty("Candidates").GetArrayLength());
+        Assert.DoesNotContain(candidate, Assert.Single(await details.ToListAsync(token))!);
         Assert.False(await db.ResolvedHops.AnyAsync(h => h.ReceptionId == id, token));
     }
 

@@ -113,6 +113,8 @@ namespace Pulsas.Persistence.Migrations
 
                 b.Property<Guid>("ObserverId").HasColumnType("uuid");
 
+                b.Property<string>("QualityDetail").HasColumnType("jsonb");
+
                 b.Property<string>("Totals").IsRequired().HasColumnType("jsonb");
 
                 b.HasKey("Start", "ObserverId");

@@ -66,6 +66,16 @@ public partial class PathAssessmentIntegrationTests
         var input = new Hour(start, now);
         Assert.Equal(Outcome.Completed, await traffic.CompactAsync(input, token));
         var totals = await db.TrafficHours.Select(h => h.Totals).SingleAsync(token);
+        var detail = db.ObserverTrafficHours.Select(h => h.QualityDetail);
+        Assert.NotNull(await detail.SingleAsync(token));
+        var failFirst = new DuringHourSave(_ => throw new IOException("first page"));
+        var failed = new PacketRetentionManager(
+            new ChannelReadTestFactory(() => database.CreateDbContext(failFirst)),
+            retention
+        );
+        await Assert.ThrowsAsync<IOException>(() => failed.CleanAsync(new(now), token));
+        Assert.False(await db.TrafficPruningHours.AnyAsync(token));
+        Assert.NotNull(await detail.SingleAsync(token));
         var page = 0;
         var interrupted = new DuringHourSave(_ =>
             ++page == 2 ? throw new IOException("second page") : Task.CompletedTask
@@ -76,6 +86,7 @@ public partial class PathAssessmentIntegrationTests
         );
         await Assert.ThrowsAsync<IOException>(() => cleanup.CleanAsync(new(now), token));
         Assert.Equal(5, await db.MeshPacketReceptions.CountAsync(token));
+        Assert.Null(await detail.SingleAsync(token));
         Assert.Equal(Outcome.AlreadyPruned, await traffic.CompactAsync(input, token));
         var retry = new PacketRetentionManager(database, retention);
         Assert.Equal(
@@ -599,6 +610,14 @@ public partial class PathAssessmentIntegrationTests
         var hidden = await ReadPacketIdAsync(database, sibling, token);
         var boundary = await Send(2, 0);
         var recent = await Send(2, 10);
+        var traffic = new TrafficCompactionManager(database, new(), database.Policy);
+        foreach (var start in new[] { cutoff - Duration.FromHours(1), cutoff })
+        {
+            Assert.Equal(
+                Outcome.Completed,
+                await traffic.CompactAsync(new(start, clock.Now), token)
+            );
+        }
         await using var gateway = BuildLiveGateway(database, clock: clock, detail: detail);
         gateway.Urls.Add("http://127.0.0.1:0");
         await gateway.StartAsync(token);
@@ -629,6 +648,12 @@ public partial class PathAssessmentIntegrationTests
                 1,
                 1
             );
+            var paths = gateway.Services.GetRequiredService<IPathEvidenceManager>();
+            var quality = await paths.ReadQualityAsync(
+                new(cutoff - Duration.FromHours(1), cutoff + Duration.FromHours(1), [], [], []),
+                token
+            );
+            Assert.Equal(expected, Assert.Single(quality.Widths).Unknown);
             var reads = gateway.Services.GetRequiredService<IReceptionReadManager>();
             Guid[] ids = [old, boundary, recent];
             var available = await reads.ReadReceptionsByIdAsync(ids, token);

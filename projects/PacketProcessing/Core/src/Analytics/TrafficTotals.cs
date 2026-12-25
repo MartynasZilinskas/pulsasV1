@@ -60,6 +60,9 @@ internal class TrafficTotals
         return counts;
     }
 
+    public void IncludeQuality(int width, PathEvidenceManager.Counts counts) =>
+        Quality(width).Merge(counts);
+
     public void IncludeQuality(TrafficTotals observer)
     {
         foreach (var (width, counts) in observer.widths)

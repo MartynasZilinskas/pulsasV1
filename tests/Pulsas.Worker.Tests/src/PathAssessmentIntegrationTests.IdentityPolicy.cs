@@ -211,7 +211,9 @@ public partial class PathAssessmentIntegrationTests
         using var observer = AdvertSigningKey.Generate();
         using var relay = AdvertSigningKey.Generate();
         var key = Convert.ToHexStringLower(relay.PublicKey.AsSpan());
-        var at = DateTimeOffset.UtcNow.AddHours(-2);
+        var from =
+            HistoryRetention.Hour(SystemClock.Instance.GetCurrentInstant()) - Duration.FromHours(2);
+        var at = from.ToDateTimeOffset().AddMinutes(1);
         await ReceiveAndProcessAsync(database, observer, SignedAdvert(relay, at), at, token);
         var raw = PacketCodec.Encode(
             PacketCodec.Create(
@@ -236,7 +238,6 @@ public partial class PathAssessmentIntegrationTests
             .ReceptionPathAssessments.Where(a => a.ReceptionId == second)
             .Select(a => a.Result)
             .SingleAsync(token);
-        var from = Instant.FromDateTimeOffset(at.AddSeconds(-1));
         var to = from + Duration.FromHours(1);
         var graph = new PathEvidenceManager(database, database.Policy);
         var reader = new RepeaterTrafficManager(database, database.Policy);
@@ -247,12 +248,16 @@ public partial class PathAssessmentIntegrationTests
         Assert.Equal(2, await Count());
         await AdminAsync(database, 0, ["exclude", key, "--confirm", key], token);
         Assert.Equal(0, await Count());
+        var excluded = await graph.ReadQualityAsync(new(from, to, [], [], []), token);
+        Assert.Equal(2, Assert.Single(excluded.Widths).Excluded);
         Assert.Empty(await graph.ReadNeighboursAsync(new(id, from, to), token));
         var third = await ReceiveAndProcessAsync(database, observer, raw, at.AddSeconds(3), token);
         var quality = await graph.ReadQualityAsync(new(from, to, [], [], []), token);
         Assert.Equal(1, Assert.Single(quality.Collisions).Ambiguous);
         Assert.False(await db.ResolvedHops.AnyAsync(h => h.ReceptionId == third, token));
         await AdminAsync(database, 0, ["include", key, "--confirm", key], token);
+        var restored = await graph.ReadQualityAsync(new(from, to, [], [], []), token);
+        Assert.Equal(2, Assert.Single(restored.Widths).Resolved);
         Assert.Single(await graph.ReadNeighboursAsync(new(id, from, to), token));
         var otherKey = Convert.ToHexStringLower(other.PublicKey);
         await AdminAsync(
@@ -268,6 +273,8 @@ public partial class PathAssessmentIntegrationTests
             token
         );
         Assert.Equal(1, await Count());
+        var revised = await graph.ReadQualityAsync(new(from, to, [], [], []), token);
+        Assert.Equal(1, Assert.Single(revised.Widths).Resolved);
         await ResolvedHopProjection.BackfillAsync(db, true, token);
         Assert.Equal(second, await db.ResolvedHops.Select(h => h.ReceptionId).SingleAsync(token));
         Assert.Equal(
