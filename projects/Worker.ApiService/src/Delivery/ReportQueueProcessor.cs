@@ -582,10 +582,6 @@ public class ReportQueueProcessor(
         exception is DbUpdateException update
         && PostgresWriteErrors.PublicUniqueViolation(update)
             is
-                ("path_steps", "IX_path_steps_ContentId_ParentStepId_Width_Prefix")
-                or
-                ("path_segments", "IX_path_segments_PacketId_Position")
-                or
                 ("reception_path_assessments", "PK_reception_path_assessments")
                 or
                 ("neighbour_observations", "IX_neighbour_observations_SourcePacketId_ObserverId");

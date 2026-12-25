@@ -58,10 +58,11 @@ public class RepeaterTrafficManager(
         ForwardingFilter filter
     )
     {
-        var hops = ResolvedHopManager.Active(db, policy).Where(h => h.NodeId == filter.NodeId);
+        var hops = ResolvedHopManager.Unrestricted(db).Where(h => h.NodeId == filter.NodeId);
         var selected = Floods(db, rows)
             .Where(s =>
-                hops.Any(h => h.ReceptionId == s.Reception.Id)
+                s.Packet.PathPrefixWidth >= policy.MinimumBytes
+                && hops.Any(h => h.ReceptionId == s.Reception.Id)
                 && db.EligibleReceptions.Any(r => r.Id == s.Reception.Id)
             );
         selected = filter.Kind switch
@@ -121,8 +122,12 @@ public class RepeaterTrafficManager(
             from s in Floods(db, arrivals)
             let r = s.Reception
             let p = s.Packet
-            join h in ResolvedHopManager.Active(db, policy)
-                on r.Id equals h.ReceptionId
+            join h in ResolvedHopManager.Unrestricted(db)
+                on new { Id = r.Id, Enabled = p.PathPrefixWidth >= policy.MinimumBytes } equals new
+                {
+                    Id = h.ReceptionId,
+                    Enabled = true,
+                }
                 into history
             from h in history.DefaultIfEmpty()
             select new Appearance

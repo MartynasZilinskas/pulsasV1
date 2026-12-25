@@ -230,8 +230,7 @@ public partial class PathAssessmentIntegrationTests
 
     private static (int Hops, int Candidates) SummaryHops(System.Text.Json.JsonElement root)
     {
-        var summary = root.TryGetProperty("Summary", out var compact) ? compact : root;
-        if (!summary.TryGetProperty("Hops", out var hops))
+        if (!root.TryGetProperty("Hops", out var hops))
         {
             return (0, 0);
         }
@@ -464,12 +463,8 @@ public partial class PathAssessmentIntegrationTests
                 stamp
             );
             var text = await ReadSnapshotTextAsync(database, id, token);
-            using var document = System.Text.Json.JsonDocument.Parse(text);
-            var hops = document
-                .RootElement.GetProperty("Summary")
-                .GetProperty("Hops")
-                .EnumerateArray()
-                .ToArray();
+            using var document = await ReadAssessmentAsync(database, id, token);
+            var hops = document.RootElement.GetProperty("Hops").EnumerateArray().ToArray();
             var supports = hops.Sum(hop =>
                 hop.GetProperty("Candidates")
                     .EnumerateArray()

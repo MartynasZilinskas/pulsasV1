@@ -1,17 +1,12 @@
-using System.Buffers.Binary;
+using System.Text;
 using System.Text.Json;
-using System.Text.Json.Nodes;
 using Microsoft.EntityFrameworkCore;
 using NodaTime;
 using Pulsas.MeshCore.Cryptography;
 using Pulsas.MeshCore.Packets;
-using Pulsas.PacketProcessing.Contracts.Analytics;
-using Pulsas.PacketProcessing.Contracts.Paths;
-using Pulsas.PacketProcessing.Core.Analytics;
 using Pulsas.PacketProcessing.Core.Paths;
 using Pulsas.Persistence.Analytics;
 using Xunit;
-using static Pulsas.PacketProcessing.Contracts.Analytics.ITrafficCompactionManager;
 using static Pulsas.PacketProcessing.Contracts.Paths.IMeshTrafficReadManager;
 
 namespace Pulsas.Worker.Tests;
@@ -19,7 +14,7 @@ namespace Pulsas.Worker.Tests;
 public partial class PathAssessmentIntegrationTests
 {
     [PgmqFact]
-    public async Task Oversized_legacy_summaries_convert_once_and_unblock_quality()
+    public async Task Oversized_stored_snapshot_is_counted_by_quality_without_conversion()
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(120));
         var token = timeout.Token;
@@ -46,18 +41,26 @@ public partial class PathAssessmentIntegrationTests
             stamp.AddSeconds(1),
             token
         );
-        var stored = await ReadSnapshotTextAsync(database, id, token);
-        using var document = JsonDocument.Parse(stored);
-        var summary = document.RootElement.GetProperty("Summary");
-        var key = summary
-            .GetProperty("Hops")[0]
-            .GetProperty("Candidates")[0]
-            .GetProperty("PublicKey")
-            .GetString()!;
-        var legacy = LegacyPlain(summary, 30_000, key);
-        Assert.True(legacy.Length > 4 * 1024 * 1024);
-        var compact = LegacyCompact(summary, 60_000, key);
-        Assert.True(compact.Length > 4 * 1024 * 1024);
+        var snapshot = await ReadSnapshotTextAsync(database, id, token);
+        using (var document = JsonDocument.Parse(snapshot))
+        {
+            Assert.Equal(3, document.RootElement.GetProperty("Format").GetInt32());
+            Assert.Equal("FloodHistory", document.RootElement.GetProperty("Kind").GetString());
+            Assert.Equal("Resolved", document.RootElement.GetProperty("Status").GetString());
+            Assert.DoesNotContain("\"Evidence\"", snapshot);
+            Assert.DoesNotContain("\"ObservationId\"", snapshot);
+        }
+
+        // The compact format no longer grows with history, but a stored row can still
+        // exceed the bounded Gateway read. Quality must count it rather than skip it.
+        const int maximumBytes = 4 * 1024 * 1024;
+        var prefix = snapshot[..^1] + ", \"padding\": \"";
+        const string suffix = "\"}";
+        var paddingBytes = maximumBytes - Encoding.UTF8.GetByteCount(prefix + suffix) + 1;
+        var padding = new string('é', paddingBytes / 2) + new string('a', paddingBytes % 2);
+        var oversized = prefix + padding + suffix;
+        Assert.True(Encoding.UTF8.GetByteCount(oversized) > maximumBytes);
+        await ReplaceResultAsync(database, id, oversized, token);
 
         var window = new TrafficWindow(
             at - Duration.FromHours(1),
@@ -66,178 +69,271 @@ public partial class PathAssessmentIntegrationTests
             [],
             []
         );
-        var hour = HistoryRetention.Hour(at);
-        var compaction = new TrafficCompactionManager(database, new(), database.Policy);
-        foreach (var (json, expected) in new[] { (legacy, "plain"), (compact, "compact") })
+        var quality = await new PathEvidenceManager(database, database.Policy).ReadQualityAsync(
+            window,
+            token
+        );
+        var width = Assert.Single(quality.Widths);
+        Assert.Equal(0, width.Pending);
+        Assert.Equal(1, width.Resolved);
+        Assert.True(
+            Encoding.UTF8.GetByteCount(await ReadSnapshotTextAsync(database, id, token))
+                > maximumBytes
+        );
+    }
+
+    [PgmqFact]
+    public async Task Missing_assessment_stays_pending_and_rebuild_leaves_it_unprojected()
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        var token = timeout.Token;
+        await using var database = await TestDatabase.CreateAsync(token);
+        database.Policy = new(1);
+        await SeedRegionAsync(database, token);
+        using var observer = AdvertSigningKey.Generate();
+        using var node = AdvertSigningKey.Generate();
+        var at = DateTimeOffset.UtcNow.AddHours(-2);
+        await ReceiveAndProcessAsync(database, observer, SignedAdvert(node, at), at, token);
+
+        // Only ingestion is processed, so the reception exists without a saved assessment.
+        var receptionId = Guid.CreateVersion7();
+        await ReceiveAsync(
+            database,
+            observer,
+            PacketCodec.Encode(
+                PacketCodec.Create(
+                    RouteType.Flood,
+                    PacketType.RawCustom,
+                    [1, 2],
+                    [node.PublicKey[0]],
+                    1
+                )
+            ),
+            receptionId,
+            at.AddSeconds(1),
+            token
+        );
+        await using (var db = database.CreateDbContext())
         {
-            await ReplaceResultAsync(database, id, json, false, token);
-            var pendingQuality = await new PathEvidenceManager(
-                database,
-                database.Policy
-            ).ReadQualityAsync(window, token);
-            Assert.Equal(1, Assert.Single(pendingQuality.Widths).Pending);
-            Assert.Equal(
-                Outcome.AwaitingProcessing,
-                await compaction.CompactAsync(new(hour, hour + Duration.FromHours(2)), token)
-            );
-            await using (var db = database.CreateDbContext())
-            {
-                await db
-                    .MeshPacketReceptions.Where(r => r.Id == id)
-                    .ExecuteUpdateAsync(
-                        update =>
-                            update
-                                .SetProperty(r => r.TrafficCompacted, true)
-                                .SetProperty(r => r.AdvertRejectionProcessed, false),
-                        token
-                    );
-            }
-            var retention = new PacketRetentionManager(database, new("00:10:00"));
-            var retained = await retention.CleanAsync(
-                new IPacketRetentionManager.Run(SystemClock.Instance.GetCurrentInstant()),
-                token
-            );
-            Assert.Equal(0, retained.ReceptionsRemoved);
-            // The manual marker above models retention only. Undo it so conversion
-            // is read from evidence instead of a stale compacted hour.
-            await using (var db = database.CreateDbContext())
-            {
-                await TrafficCoverage.InvalidateAsync(
-                    db.MeshPacketReceptions.Where(r => r.Id == id),
-                    token
-                );
-            }
-
-            await using (var db = database.CreateDbContext())
-            {
-                await PathAssessmentSummaryBackfill.ConvertAsync(db, token);
-            }
-            var converted = await ReadSnapshotTextAsync(database, id, token);
             Assert.True(
-                converted.Length < 4000,
-                $"{expected} summary stayed at {converted.Length} bytes."
+                await CreateProcessor(database, db)
+                    .ProcessNextAsync(database.Options.IngestionQueue, token)
             );
-            Assert.DoesNotContain("\"Evidence\"", converted);
-            Assert.DoesNotContain("\"ObservationId\"", converted);
-            var quality = await new PathEvidenceManager(database, database.Policy).ReadQualityAsync(
-                window,
-                token
-            );
-            var width = Assert.Single(quality.Widths);
-            Assert.Equal(0, width.Pending);
-            var outcome = Enum.Parse<PathHopOutcome>(
-                summary.GetProperty("Hops")[0].GetProperty("Outcome").GetString()!
-            );
-            Assert.Equal(
-                1,
-                outcome switch
-                {
-                    PathHopOutcome.Resolved => width.Resolved,
-                    PathHopOutcome.Ambiguous => width.Ambiguous,
-                    PathHopOutcome.Unresolved => width.Unresolved,
-                    PathHopOutcome.PolicyExcluded => width.Excluded,
-                    _ => width.Unknown,
-                }
-            );
-            Assert.Equal(
-                Outcome.Completed,
-                await compaction.CompactAsync(new(hour, hour + Duration.FromHours(2)), token)
-            );
+        }
+        var center = Instant.FromDateTimeOffset(at.AddSeconds(1));
+        var window = new TrafficWindow(
+            center - Duration.FromMinutes(1),
+            center + Duration.FromMinutes(1),
+            [],
+            [],
+            []
+        );
+        var quality = await new PathEvidenceManager(database, database.Policy).ReadQualityAsync(
+            window,
+            token
+        );
+        var width = Assert.Single(quality.Widths);
+        Assert.Equal(1, width.Pending);
+        Assert.Equal(0, width.Resolved);
 
-            await ReplaceResultAsync(database, id, json, false, token);
-            await using (var db = database.CreateDbContext())
-            {
-                await PathAssessmentSummaryBackfill.ConvertAsync(db, token);
-                await PathAssessmentSummaryBackfill.ConvertAsync(db, token);
-            }
-            Assert.Equal(converted, await ReadSnapshotTextAsync(database, id, token));
+        await using (var db = database.CreateDbContext())
+        {
+            await ResolvedHopProjection.RebuildAsync(db, token);
+            Assert.False(
+                await db.ReceptionPathAssessments.AnyAsync(
+                    row => row.ReceptionId == receptionId,
+                    token
+                )
+            );
+            Assert.False(
+                await db.ResolvedHops.AnyAsync(row => row.ReceptionId == receptionId, token)
+            );
         }
     }
 
     [PgmqFact]
-    public async Task Interrupted_summary_conversion_resumes_without_reprocessing_pages()
+    public async Task Explicit_rebuild_projects_only_strong_selected_hops_from_packet_data()
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(90));
         var token = timeout.Token;
         await using var database = await TestDatabase.CreateAsync(token);
+        database.Policy = new(1);
         await SeedRegionAsync(database, token);
         using var observer = AdvertSigningKey.Generate();
-        var ids = new List<Guid>();
-        for (var i = 0; i < 21; i++)
+        using var isolated = AdvertSigningKey.Generate();
+        using var witness = GenerateExcludingPrefix(observer.PublicKey[0]);
+        using var other = GenerateExcludingPrefix(observer.PublicKey[0], witness.PublicKey[0]);
+        using var advertiser = GenerateExcludingPrefix(
+            observer.PublicKey[0],
+            witness.PublicKey[0],
+            other.PublicKey[0]
+        );
+        using var first = GenerateExcludingPrefix(
+            observer.PublicKey[0],
+            witness.PublicKey[0],
+            other.PublicKey[0],
+            advertiser.PublicKey[0]
+        );
+        using var second = GenerateExcludingPrefix(
+            observer.PublicKey[0],
+            witness.PublicKey[0],
+            other.PublicKey[0],
+            advertiser.PublicKey[0],
+            first.PublicKey[0]
+        );
+        var at = DateTimeOffset.UtcNow.AddHours(-2);
+        foreach (var key in new[] { advertiser, first, second })
         {
-            using var key = AdvertSigningKey.Generate();
-            var at = DateTimeOffset.UtcNow.AddMinutes(i);
-            ids.Add(
-                await ReceiveAndProcessAsync(database, observer, SignedAdvert(key, at), at, token)
-            );
+            await ReceiveAndProcessAsync(database, observer, SignedAdvert(key, at), at, token);
         }
-        var last = ids[^1];
-        await using (var db = database.CreateDbContext())
-        {
-            for (var i = 0; i < ids.Count; i++)
-            {
-                var result =
-                    i == ids.Count - 1
-                        ? """{"PathKind":"FloodHistory","Status":"Unresolved"}"""
-                        : """{"PathKind":"FloodHistory","Status":"Unresolved","Hops":[]}""";
-                await db
-                    .ReceptionPathAssessments.Where(a => a.ReceptionId == ids[i])
-                    .ExecuteUpdateAsync(
-                        update =>
-                            update
-                                .SetProperty(a => a.Result, result)
-                                .SetProperty(a => a.SummaryStored, false),
-                        token
-                    );
-            }
-        }
+        // The witness proves advertiser -> first and another reporter proves first -> second.
+        await ReceiveAndProcessAsync(
+            database,
+            witness,
+            SignedAdvertWithFirstHop(advertiser, at.AddSeconds(1), [first.PublicKey[0]]),
+            at.AddSeconds(1),
+            token
+        );
+        await ReceiveAndProcessAsync(
+            database,
+            other,
+            SignedAdvertWithFirstHop(first, at.AddSeconds(1), [second.PublicKey[0]]),
+            at.AddSeconds(1),
+            token
+        );
+        var resolvedId = await ReceiveAndProcessAsync(
+            database,
+            observer,
+            SignedAdvertWithFirstHop(
+                advertiser,
+                at.AddSeconds(2),
+                [first.PublicKey[0], second.PublicKey[0]]
+            ),
+            at.AddSeconds(2),
+            token
+        );
+        var weakId = await ReceiveAndProcessAsync(
+            database,
+            isolated,
+            PacketWithDistinctPayloadPath([first.PublicKey[0]]),
+            at.AddSeconds(3),
+            token
+        );
 
-        await using (var db = database.CreateDbContext())
+        // The policy's one-byte width makes each recorded hop prefix the first key byte.
+        var firstPrefix = Convert.ToHexStringLower(first.PublicKey.AsSpan(..1));
+        var secondPrefix = Convert.ToHexStringLower(second.PublicKey.AsSpan(..1));
+        using (var before = await ReadAssessmentAsync(database, resolvedId, token))
         {
-            var error = await Assert.ThrowsAsync<JsonException>(() =>
-                PathAssessmentSummaryBackfill.ConvertAsync(db, token)
+            var hops = before.RootElement.GetProperty("Hops").EnumerateArray().ToArray();
+            Assert.Equal(2, hops.Length);
+            Assert.Equal(firstPrefix, hops[0].GetProperty("Prefix").GetString());
+            Assert.Equal(secondPrefix, hops[1].GetProperty("Prefix").GetString());
+            Assert.All(hops, hop => Assert.Equal(1, hop.GetProperty("Width").GetInt32()));
+            Assert.All(hops, hop =>
+                Assert.Equal("Resolved", hop.GetProperty("Outcome").GetString())
             );
-            Assert.Contains(last.ToString(), error.Message);
-        }
-        await using (var check = database.CreateDbContext())
-        {
-            Assert.Equal(
-                20,
-                await check.ReceptionPathAssessments.CountAsync(a => a.SummaryStored, token)
+            using var weak = await ReadAssessmentAsync(database, weakId, token);
+            var candidate = Assert.Single(
+                Assert
+                    .Single(weak.RootElement.GetProperty("Hops").EnumerateArray())
+                    .GetProperty("Candidates")
+                    .EnumerateArray()
             );
-            Assert.False(
-                await check
-                    .ReceptionPathAssessments.Where(a => a.ReceptionId == last)
-                    .Select(a => a.SummaryStored)
-                    .SingleAsync(token)
-            );
+            Assert.False(candidate.GetProperty("Selected").GetBoolean());
+            Assert.Equal("Weak", candidate.GetProperty("Confidence").GetString());
         }
-        var first = await ReadSnapshotTextAsync(database, ids[0], token);
-        await using (var fix = database.CreateDbContext())
-        {
-            await fix
-                .ReceptionPathAssessments.Where(a => a.ReceptionId == last)
-                .ExecuteUpdateAsync(
-                    update =>
-                        update.SetProperty(
-                            a => a.Result,
-                            """{"PathKind":"FloodHistory","Status":"Unresolved","Hops":[]}"""
-                        ),
-                    token
-                );
-        }
-        await using (var retry = database.CreateDbContext())
-        {
-            await PathAssessmentSummaryBackfill.ConvertAsync(retry, token);
-        }
-        await using (var verify = database.CreateDbContext())
-        {
-            Assert.Equal(
-                21,
-                await verify.ReceptionPathAssessments.CountAsync(a => a.SummaryStored, token)
-            );
-        }
-        Assert.Equal(first, await ReadSnapshotTextAsync(database, ids[0], token));
+        var immutable = await ReadSnapshotTextAsync(database, resolvedId, token);
+
+        await using var db = database.CreateDbContext();
+        var packets = await db
+            .MeshPacketReceptions.Where(row => row.Id == resolvedId || row.Id == weakId)
+            .OrderBy(row => row.Id)
+            .Select(row => new
+            {
+                row.Id,
+                row.Packet!.PathPrefixWidth,
+                row.Packet.PathPrefixes,
+            })
+            .ToDictionaryAsync(row => row.Id, token);
+        Assert.Equal((short)1, packets[resolvedId].PathPrefixWidth);
+        Assert.Equal(new[] { firstPrefix, secondPrefix }, packets[resolvedId].PathPrefixes);
+        Assert.Equal((short)1, packets[weakId].PathPrefixWidth);
+        Assert.Equal(new[] { firstPrefix }, packets[weakId].PathPrefixes);
+
+        await db.ResolvedHops.ExecuteDeleteAsync(token);
+        await ResolvedHopProjection.RebuildAsync(db, token);
+        var firstNode = await db
+            .MeshNodes.Where(node => node.PublicKey == first.PublicKey.ToArray())
+            .Select(node => node.Id)
+            .SingleAsync(token);
+        var secondNode = await db
+            .MeshNodes.Where(node => node.PublicKey == second.PublicKey.ToArray())
+            .Select(node => node.Id)
+            .SingleAsync(token);
+        var projected = await db
+            .ResolvedHops.Where(row => row.ReceptionId == resolvedId || row.ReceptionId == weakId)
+            .OrderBy(row => row.ReceptionId)
+            .ThenBy(row => row.Position)
+            .Select(row => new
+            {
+                row.ReceptionId,
+                row.Position,
+                row.NodeId,
+            })
+            .ToArrayAsync(token);
+        Assert.Equal(
+            new[]
+            {
+                new
+                {
+                    ReceptionId = resolvedId,
+                    Position = (short)0,
+                    NodeId = firstNode,
+                },
+                new
+                {
+                    ReceptionId = resolvedId,
+                    Position = (short)1,
+                    NodeId = secondNode,
+                },
+            },
+            projected
+        );
+
+        // A second explicit repair is idempotent and leaves the stored snapshot unchanged.
+        await ResolvedHopProjection.RebuildAsync(db, token);
+        Assert.Equal(
+            new[]
+            {
+                new
+                {
+                    ReceptionId = resolvedId,
+                    Position = (short)0,
+                    NodeId = firstNode,
+                },
+                new
+                {
+                    ReceptionId = resolvedId,
+                    Position = (short)1,
+                    NodeId = secondNode,
+                },
+            },
+            await db
+                .ResolvedHops.Where(row =>
+                    row.ReceptionId == resolvedId || row.ReceptionId == weakId
+                )
+                .OrderBy(row => row.ReceptionId)
+                .ThenBy(row => row.Position)
+                .Select(row => new
+                {
+                    row.ReceptionId,
+                    row.Position,
+                    row.NodeId,
+                })
+                .ToArrayAsync(token)
+        );
+        Assert.Equal(immutable, await ReadSnapshotTextAsync(database, resolvedId, token));
     }
 
     [PgmqFact]
@@ -343,7 +439,7 @@ public partial class PathAssessmentIntegrationTests
     }
 
     [PgmqFact]
-    public async Task Deleting_a_witness_redacts_an_unconverted_compact_snapshot()
+    public async Task Deleting_the_only_witness_downgrades_the_candidate_without_conversion()
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(90));
         var token = timeout.Token;
@@ -351,6 +447,7 @@ public partial class PathAssessmentIntegrationTests
         database.Policy = new(1);
         await SeedRegionAsync(database, token);
         using var observer = AdvertSigningKey.Generate();
+        using var catalogue = AdvertSigningKey.Generate();
         using var witness = GenerateExcludingPrefix(observer.PublicKey[0]);
         using var advertiser = GenerateExcludingPrefix(observer.PublicKey[0], witness.PublicKey[0]);
         using var first = GenerateExcludingPrefix(
@@ -361,7 +458,7 @@ public partial class PathAssessmentIntegrationTests
         var at = DateTimeOffset.UtcNow.AddHours(-2);
         foreach (var key in new[] { advertiser, first })
         {
-            await ReceiveAndProcessAsync(database, observer, SignedAdvert(key, at), at, token);
+            await ReceiveAndProcessAsync(database, catalogue, SignedAdvert(key, at), at, token);
         }
         await ReceiveAndProcessAsync(
             database,
@@ -377,97 +474,56 @@ public partial class PathAssessmentIntegrationTests
             at.AddSeconds(2),
             token
         );
-        var advertiserKey = Convert.ToHexStringLower(advertiser.PublicKey.AsSpan());
-        var firstKey = Convert.ToHexStringLower(first.PublicKey.AsSpan());
-        using (
-            var document = JsonDocument.Parse(await ReadSnapshotTextAsync(database, target, token))
-        )
+        using (var before = await ReadAssessmentAsync(database, target, token))
         {
-            await ReplaceResultAsync(
-                database,
-                target,
-                LegacyCompactWithEdge(
-                    document.RootElement.GetProperty("Summary"),
-                    advertiserKey,
-                    firstKey,
-                    nameof(PathNeighbourSupportBasis.AdvertToUniqueFirstForwarder),
-                    nameof(PathNeighbourSupportSide.Incoming),
-                    1
-                ),
-                false,
-                token
+            Assert.Equal(
+                "Resolved",
+                Assert
+                    .Single(before.RootElement.GetProperty("Hops").EnumerateArray())
+                    .GetProperty("Outcome")
+                    .GetString()
             );
         }
-
         var witnessKey = Convert.ToHexStringLower(witness.PublicKey.AsSpan());
         var preview = (await AdminAsync(database, 0, ["delete", witnessKey], token)).Split(
             "Preview = "
         )[1][..64];
         await AdminAsync(database, 0, ["delete", witnessKey, "--confirm", preview], token);
 
+        // The stored snapshot is rewritten in the current compact format; no surviving
+        // alternative gains the removed selection.
         var rewritten = await ReadSnapshotTextAsync(database, target, token);
-        Assert.DoesNotContain("\"Evidence\"", rewritten);
-        using var stored = JsonDocument.Parse(rewritten);
-        Assert.Equal(2, stored.RootElement.GetProperty("Format").GetInt32());
+        using (var stored = JsonDocument.Parse(rewritten))
+        {
+            Assert.Equal(3, stored.RootElement.GetProperty("Format").GetInt32());
+            Assert.DoesNotContain("\"Evidence\"", rewritten);
+            Assert.Equal("Unresolved", stored.RootElement.GetProperty("Status").GetString());
+            var storedHop = Assert.Single(stored.RootElement.GetProperty("Hops").EnumerateArray());
+            Assert.Equal(JsonValueKind.Null, storedHop.GetProperty("Selected").ValueKind);
+            // No surviving alternative gains the removed selection or its directed credit.
+            var candidate = Assert.Single(storedHop.GetProperty("Candidates").EnumerateArray());
+            Assert.Empty(candidate.GetProperty("Incoming").EnumerateArray());
+            Assert.Empty(candidate.GetProperty("Outgoing").EnumerateArray());
+        }
+        await using var db = database.CreateDbContext();
+        Assert.False(await db.ResolvedHops.AnyAsync(row => row.ReceptionId == target, token));
         using var assessment = await ReadAssessmentAsync(database, target, token);
-        var candidate = Assert.Single(
+        var evaluated = Assert.Single(
             Assert
                 .Single(assessment.RootElement.GetProperty("Hops").EnumerateArray())
                 .GetProperty("Candidates")
                 .EnumerateArray()
         );
-        Assert.Equal("Weak", candidate.GetProperty("Confidence").GetString());
-        Assert.Equal(0, candidate.GetProperty("SupportCount").GetInt32());
-        Assert.Empty(candidate.GetProperty("Supports").EnumerateArray());
-        Assert.False(candidate.GetProperty("Selected").GetBoolean());
-    }
-
-    private static string LegacyCompactWithEdge(
-        JsonElement summary,
-        string fromKey,
-        string toKey,
-        string basis,
-        string side,
-        int count
-    )
-    {
-        var root = JsonNode.Parse(summary.GetRawText())!.AsObject();
-        root["Hops"]![0]!["Candidates"]![0]!["SupportCount"] = count;
-        root["Hops"]![0]!["Candidates"]![0]!.AsObject().Remove("Supports");
-        var evidence = new byte[count * 68];
-        for (var i = 0; i < count; i++)
-        {
-            BinaryPrimitives.WriteInt32LittleEndian(evidence.AsSpan(i * 68 + 64), 0);
-        }
-        return new JsonObject
-        {
-            ["Format"] = 1,
-            ["Summary"] = JsonNode.Parse(
-                new JsonObject
-                {
-                    ["PathKind"] = root["PathKind"]!.DeepClone(),
-                    ["Status"] = root["Status"]!.DeepClone(),
-                    ["Hops"] = root["Hops"]!.DeepClone(),
-                }.ToJsonString()
-            ),
-            ["Edges"] = new JsonArray(
-                new JsonObject
-                {
-                    ["FromKey"] = fromKey,
-                    ["ToKey"] = toKey,
-                    ["Basis"] = basis,
-                    ["Side"] = side,
-                }
-            ),
-            ["Evidence"] = Convert.ToBase64String(evidence),
-        }.ToJsonString();
+        Assert.Equal("Weak", evaluated.GetProperty("Confidence").GetString());
+        Assert.Equal(0, evaluated.GetProperty("SupportCount").GetInt32());
+        Assert.Empty(evaluated.GetProperty("Supports").EnumerateArray());
+        Assert.False(evaluated.GetProperty("Selected").GetBoolean());
     }
 
     private static async Task<int> ReplaceResultAsync(
         TestDatabase database,
         Guid id,
         string json,
-        bool stored,
         CancellationToken token
     )
     {
@@ -475,13 +531,7 @@ public partial class PathAssessmentIntegrationTests
         await using var transaction = await db.Database.BeginTransactionAsync(token);
         var changed = await db
             .ReceptionPathAssessments.Where(a => a.ReceptionId == id)
-            .ExecuteUpdateAsync(
-                update =>
-                    update
-                        .SetProperty(a => a.Result, json)
-                        .SetProperty(a => a.SummaryStored, stored),
-                token
-            );
+            .ExecuteUpdateAsync(update => update.SetProperty(a => a.Result, json), token);
         // Real writers invalidate the compacted marker alongside the stored summary.
         await TrafficCoverage.InvalidateAsync(
             db.MeshPacketReceptions.Where(r => r.Id == id),
@@ -490,38 +540,4 @@ public partial class PathAssessmentIntegrationTests
         await transaction.CommitAsync(token);
         return changed;
     }
-
-    private static string LegacyPlain(JsonElement summary, int count, string candidateKey)
-    {
-        var root = JsonNode.Parse(summary.GetRawText())!.AsObject();
-        var supports = new JsonArray();
-        for (var i = 0; i < count; i++)
-        {
-            supports.Add(
-                new JsonObject
-                {
-                    ["ObservationId"] = Guid.NewGuid(),
-                    ["SourcePacketId"] = Guid.NewGuid(),
-                    ["SourceReceptionId"] = Guid.NewGuid(),
-                    ["SourceContentId"] = Guid.NewGuid(),
-                    ["FromKey"] = new string('e', 64),
-                    ["ToKey"] = candidateKey,
-                    ["Basis"] = "AdvertToObserver",
-                    ["Side"] = "Incoming",
-                }
-            );
-        }
-        root["Hops"]![0]!["Candidates"]![0]!["Supports"] = supports;
-        return root.ToJsonString();
-    }
-
-    private static string LegacyCompact(JsonElement summary, int count, string candidateKey) =>
-        LegacyCompactWithEdge(
-            summary,
-            new string('e', 64),
-            candidateKey,
-            nameof(PathNeighbourSupportBasis.AdvertToObserver),
-            nameof(PathNeighbourSupportSide.Incoming),
-            count
-        );
 }

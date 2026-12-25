@@ -6,6 +6,7 @@ using NodaTime;
 using Pulsas.MeshCore.Nodes;
 using Pulsas.PacketProcessing.Contracts.Paths;
 using Pulsas.Persistence;
+using Pulsas.Persistence.Paths;
 using Pulsas.Persistence.Receptions;
 using static Pulsas.PacketProcessing.Contracts.Paths.IPathEvidenceManager;
 
@@ -61,6 +62,7 @@ public partial class PathEvidenceManager(
             selection.From,
             selection.To
         );
+        var hopArrivals = arrivals.Where(r => r.Packet!.PathPrefixWidth >= policy.MinimumBytes);
         var node = selection.NodeId;
         var (restricted, unique) = await PrefixesAsync(db, cancellationToken);
         var incoming = unique
@@ -89,7 +91,7 @@ public partial class PathEvidenceManager(
                 Add(new(advert.From, first, null, Evidence.AdvertFirstHop), advert.Row);
             }
         }
-        var adjacent = Adjacent(db, arrivals).Where(a => a.From == node || a.To == node);
+        var adjacent = AdjacentTo(db, hopArrivals, restricted, node);
         await foreach (var edge in adjacent.AsAsyncEnumerable().WithCancellation(cancellationToken))
         {
             Add(new(edge.From, edge.To, null, Evidence.ConsecutiveHops), edge.Row);
@@ -182,12 +184,18 @@ public partial class PathEvidenceManager(
             };
     }
 
+    // Restricted nodes come from this repeatable-read snapshot, so the filter is an
+    // array parameter instead of an anti-join that estimates the hop table as one row.
+    private IQueryable<ResolvedHop> Hops(TrackingDbContext db, HashSet<Guid> restricted) =>
+        db.ResolvedHops.Where(h => !restricted.Contains(h.NodeId));
+
     private IQueryable<HopEdge> Adjacent(
         TrackingDbContext db,
-        IQueryable<MeshPacketReception> arrivals
+        IQueryable<MeshPacketReception> arrivals,
+        HashSet<Guid> restricted
     )
     {
-        var hops = ResolvedHopManager.Active(db, policy);
+        var hops = Hops(db, restricted);
         return from a in hops
             join b in hops on a.ReceptionId equals b.ReceptionId
             join r in arrivals on a.ReceptionId equals r.Id
@@ -198,6 +206,63 @@ public partial class PathEvidenceManager(
                 To = b.NodeId,
                 Row = new Hearing(r.Id, r.Packet!.ContentId, r.ObserverId, r.ArrivedAt, null, null),
             };
+    }
+
+    // Anchor on the selected node so each branch reads only that node's positions and
+    // keeps the pair in position order: outbound is node then next, inbound is previous
+    // then node. The client projection stays after the union.
+    private IQueryable<HopEdge> AdjacentTo(
+        TrackingDbContext db,
+        IQueryable<MeshPacketReception> arrivals,
+        HashSet<Guid> restricted,
+        Guid node
+    )
+    {
+        var hops = Hops(db, restricted);
+        var pairs = (
+            from a in hops
+            where a.NodeId == node
+            join b in hops on a.ReceptionId equals b.ReceptionId
+            join r in arrivals on a.ReceptionId equals r.Id
+            where b.Position == a.Position + 1 && a.NodeId != b.NodeId
+            select new
+            {
+                From = a.NodeId,
+                To = b.NodeId,
+                ReceptionId = r.Id,
+                r.Packet!.ContentId,
+                r.ObserverId,
+                r.ArrivedAt,
+            }
+        ).Concat(
+            from b in hops
+            where b.NodeId == node
+            join a in hops on b.ReceptionId equals a.ReceptionId
+            join r in arrivals on b.ReceptionId equals r.Id
+            where a.Position == b.Position - 1 && a.NodeId != b.NodeId
+            select new
+            {
+                From = a.NodeId,
+                To = b.NodeId,
+                ReceptionId = r.Id,
+                r.Packet!.ContentId,
+                r.ObserverId,
+                r.ArrivedAt,
+            }
+        );
+        return pairs.Select(pair => new HopEdge
+        {
+            From = pair.From,
+            To = pair.To,
+            Row = new Hearing(
+                pair.ReceptionId,
+                pair.ContentId,
+                pair.ObserverId,
+                pair.ArrivedAt,
+                null,
+                null
+            ),
+        });
     }
 
     private static ImmutableArray<Link> BuildLinks(Dictionary<Direction, Support> links)

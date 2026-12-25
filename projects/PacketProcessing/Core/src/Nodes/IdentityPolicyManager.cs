@@ -222,15 +222,24 @@ public class IdentityPolicyManager(
             var assessment = db.ReceptionPathAssessments.Where(a =>
                 a.ReceptionId == evidence && credit.Any()
             );
-            var json = await assessment
-                .Select(a => a.Result)
+            var saved = await assessment
+                .Select(a => new
+                {
+                    a.Result,
+                    a.Reception.Packet!.PathPrefixWidth,
+                    a.Reception.Packet.PathPrefixes,
+                })
                 .SingleOrDefaultAsync(cancellationToken);
-            if (json == null)
+            if (saved == null)
             {
                 return Either<Rejected, Report>.Left(new("No retained matching selected hop."));
             }
 
-            var original = PathAssessmentSnapshot.Restore(json);
+            var original = PathAssessmentSnapshot.Restore(
+                saved.Result,
+                saved.PathPrefixWidth,
+                saved.PathPrefixes
+            );
             var hop = original.Hops.Single(h => h.Position == position);
             var selected = hop.Candidates.Single(c => c.Selected);
             if (selected.NodeId != node || selected.PublicKey != key)
@@ -265,9 +274,7 @@ public class IdentityPolicyManager(
                 );
                 if (
                     await assessment.ExecuteUpdateAsync(
-                        set =>
-                            set.SetProperty(a => a.Result, result)
-                                .SetProperty(a => a.SummaryStored, true),
+                        set => set.SetProperty(a => a.Result, result),
                         cancellationToken
                     ) != 1
                     || await credit.ExecuteDeleteAsync(cancellationToken) != 1

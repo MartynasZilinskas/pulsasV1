@@ -468,18 +468,13 @@ public partial class WorkerPipelineIntegrationTests
                         h.ReceptionId,
                         h.Position,
                         h.NodeId,
-                        h.Width,
                     })
                     .ToArrayAsync(token);
                 await database.ResolvedHops.ExecuteDeleteAsync(token);
-                await database.ReceptionPathAssessments.ExecuteUpdateAsync(
-                    update => update.SetProperty(a => a.HopsProjected, false),
-                    token
-                );
+                // Setup no longer fills the index automatically; only the explicit
+                // administrative repair does.
                 await RunSetupAsync();
-                Assert.False(
-                    await database.ReceptionPathAssessments.AnyAsync(a => !a.HopsProjected, token)
-                );
+                Assert.Empty(await database.ResolvedHops.ToArrayAsync(token));
                 await RunSetupAsync(rebuild: true);
                 Assert.Equal(
                     savedHops,
@@ -491,7 +486,6 @@ public partial class WorkerPipelineIntegrationTests
                             h.ReceptionId,
                             h.Position,
                             h.NodeId,
-                            h.Width,
                         })
                         .ToArrayAsync(token)
                 );
@@ -512,11 +506,17 @@ public partial class WorkerPipelineIntegrationTests
                 foreach (var row in pair)
                 {
                     Assert.True(PacketCodec.TryDecode(row.RawPacket!, out var frame));
+                    var direct = row.Observer.PublicKey.SequenceEqual(relay.PublicKey);
                     Assert.Equal(
-                        row.Observer.PublicKey.SequenceEqual(relay.PublicKey)
-                            ? Array.Empty<byte>()
-                            : relay.PublicKey[..2],
+                        direct ? Array.Empty<byte>() : relay.PublicKey[..2],
                         frame.Path.ToArray()
+                    );
+                    Assert.Equal((short)2, row.Packet!.PathPrefixWidth);
+                    Assert.Equal(
+                        direct
+                            ? Array.Empty<string>()
+                            : new[] { Convert.ToHexStringLower(relay.PublicKey[..2]) },
+                        row.Packet.PathPrefixes ?? []
                     );
                 }
                 Assert.Equal(2, pair.Select(r => r.ObserverId).Distinct().Count());

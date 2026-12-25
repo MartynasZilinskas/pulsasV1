@@ -38,10 +38,11 @@ public partial class PathEvidenceManager
         );
         var revision = await RevisionAsync(db, cancellationToken);
         var arrivals = ReceptionPredicates.Apply(db.EligibleReceptions, [], [], [], from, to);
+        var hopArrivals = arrivals.Where(r => r.Packet!.PathPrefixWidth >= policy.MinimumBytes);
         var (restricted, unique) = await PrefixesAsync(db, cancellationToken);
         var forwarding = await (
-            from h in ResolvedHopManager.Active(db, policy)
-            join r in arrivals on h.ReceptionId equals r.Id
+            from h in Hops(db, restricted)
+            join r in hopArrivals on h.ReceptionId equals r.Id
             select h.NodeId
         )
             .Distinct()
@@ -92,7 +93,9 @@ public partial class PathEvidenceManager
                 Add(advert.From, first);
             }
         }
-        var adjacent = Adjacent(db, arrivals).Select(a => new { a.From, a.To }).Distinct();
+        var adjacent = Adjacent(db, hopArrivals, restricted)
+            .Select(a => new { a.From, a.To })
+            .Distinct();
         await foreach (var edge in adjacent.AsAsyncEnumerable().WithCancellation(cancellationToken))
         {
             Add(edge.From, edge.To);

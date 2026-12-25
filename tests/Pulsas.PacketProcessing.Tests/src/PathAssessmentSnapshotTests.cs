@@ -1,4 +1,3 @@
-using System.Buffers.Binary;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Pulsas.PacketProcessing.Contracts.Paths;
@@ -9,314 +8,87 @@ namespace Pulsas.PacketProcessing.Tests;
 
 public class PathAssessmentSnapshotTests
 {
-    [Theory]
-    [InlineData(0)]
-    [InlineData(1)]
-    [InlineData(5000)]
-    public void New_snapshots_keep_exact_counts_without_storing_history(int count)
+    private const int Width = 2;
+
+    [Fact]
+    public void Roundtrip_preserves_hops_candidates_and_credits()
     {
-        var result = Assessment(count);
+        var result = Assessment();
         var json = PathAssessmentSnapshot.Write(result);
         Assert.DoesNotContain("\"Evidence\"", json);
         Assert.DoesNotContain("\"Edges\"", json);
-        Assert.True(json.Length < 2000);
 
-        var summary = PathAssessmentSnapshot.Read(json);
-        var hop = Assert.Single(summary.Hops);
-        Assert.Equal([count, 0, count], hop.Candidates.Select(c => c.SupportCount));
-        Assert.True(hop.Candidates[0].Selected);
-        var credit = Assert.Single(ResolvedHopProjection.Select(Guid.NewGuid(), summary));
-        Assert.Equal(hop.Candidates[0].NodeId, credit.NodeId);
+        var summary = PathAssessmentSnapshot.Read(json, Width, ["aa", "bb", "cc"]);
+        Assert.Equal(PathAssessmentKind.FloodHistory, summary.PathKind);
+        Assert.Equal(PathAssessmentStatus.Partial, summary.Status);
+        Assert.Equal([0, 1, 2], summary.Hops.Select(hop => hop.Position));
+        Assert.All(summary.Hops, hop => Assert.Equal(Width, hop.Width));
+        Assert.Equal(["aa", "bb", "cc"], summary.Hops.Select(hop => hop.Prefix));
         Assert.Equal(
-            result.Hops[0].Candidates[0].Supports.ToArray(),
-            summary.Hops[0].Candidates[0].Supports.ToArray()
-        );
-    }
-
-    [Fact]
-    public void Legacy_compact_snapshots_are_converted_without_the_archive()
-    {
-        var (legacy, expected) = LegacyCompact(5000);
-        Assert.Throws<JsonException>(() => PathAssessmentSnapshot.Read(legacy));
-
-        var converted = PathAssessmentSnapshot.ConvertToSummary(legacy);
-        Assert.DoesNotContain("\"Evidence\"", converted);
-        var reread = PathAssessmentSnapshot.Read(converted);
-        Assert.Equal(
-            expected.Hops[0].Candidates[0].Supports.Sum(s => s.Count),
-            reread.Hops[0].Candidates[0].SupportCount
+            [PathHopOutcome.Resolved, PathHopOutcome.Ambiguous, PathHopOutcome.Unresolved],
+            summary.Hops.Select(hop => hop.Outcome)
         );
         Assert.Equal(
-            expected.Hops[0].Candidates[0].Supports.ToArray(),
-            reread.Hops[0].Candidates[0].Supports.ToArray()
+            [9, 2, 4, 0],
+            summary.Hops.SelectMany(hop => hop.Candidates).Select(c => c.SupportCount)
         );
-    }
-
-    [Fact]
-    public void Plain_legacy_snapshots_aggregate_inline_supports()
-    {
-        var legacy = PlainLegacy(5000);
-        Assert.Throws<JsonException>(() => PathAssessmentSnapshot.Read(legacy));
-
-        var converted = PathAssessmentSnapshot.ConvertToSummary(legacy);
-        Assert.True(converted.Length < legacy.Length / 100);
-        var summary = PathAssessmentSnapshot.Read(converted);
-        var support = Assert.Single(summary.Hops[0].Candidates[0].Supports);
-        Assert.Equal(5000, support.Count);
-        Assert.Equal(5000, summary.Hops[0].Candidates[0].SupportCount);
-    }
-
-    [Fact]
-    public void Only_resolved_flood_positions_with_strong_selections_count()
-    {
-        var summary = PathAssessmentSnapshot.Summarize(Assessment(1));
-        var hop = Assert.Single(summary.Hops);
-        var candidate = hop.Candidates[0];
-        var id = Guid.NewGuid();
-        var partial = summary with
-        {
-            Status = PathAssessmentStatus.Partial,
-            Hops =
-            [
-                hop,
-                hop with
-                {
-                    Position = 1,
-                    Outcome = PathHopOutcome.Ambiguous,
-                },
-                hop with
-                {
-                    Position = 2,
-                    Candidates = [candidate with { Selected = false }],
-                },
-                hop with
-                {
-                    Position = 3,
-                    Candidates = [candidate with { Confidence = PathCandidateConfidence.Weak }],
-                },
-                hop with
-                {
-                    Position = 4,
-                },
-                hop with
-                {
-                    Position = 5,
-                    Width = 4,
-                },
-            ],
-        };
+        Assert.True(summary.Hops[0].Candidates[0].Selected);
+        Assert.All(summary.Hops[1].Candidates.Concat(summary.Hops[2].Candidates), candidate =>
+            Assert.False(candidate.Selected)
+        );
         Assert.Equal(
-            [0, 4],
-            ResolvedHopProjection.Select(id, partial).Select(h => (int)h.Position)
+            [PathCandidateReason.PrefixMatch],
+            summary.Hops[2].Candidates[0].Reasons.ToArray()
         );
-        Assert.Empty(
-            ResolvedHopProjection.Select(
-                id,
-                partial with
-                {
-                    PathKind = PathAssessmentKind.DirectRemainingRoute,
-                }
-            )
-        );
-        Assert.Empty(
-            ResolvedHopProjection.Select(
-                id,
-                partial with
-                {
-                    PathKind = PathAssessmentKind.TraceProgress,
-                }
-            )
-        );
-        Assert.Empty(
-            ResolvedHopProjection.Select(
-                id,
-                partial with
-                {
-                    Status = PathAssessmentStatus.PolicyExcluded,
-                }
-            )
-        );
+
+        AssertSame(result, PathAssessmentSnapshot.Restore(json, Width, ["aa", "bb", "cc"]));
     }
 
     [Fact]
-    public void Compact_snapshots_can_be_read_after_jsonb_reorders_the_fields()
+    public void Ambiguous_hop_keeps_every_strong_candidate_unselected()
     {
-        var result = Assessment(100);
-        var json = PathAssessmentSnapshot.Write(result);
-        using var document = JsonDocument.Parse(json);
-        var reordered = JsonSerializer.Serialize(
-            document.RootElement.EnumerateObject().Reverse().ToDictionary(p => p.Name, p => p.Value)
-        );
-        Assert.Equal(PathAssessmentStatus.Resolved, PathAssessmentSnapshot.Read(reordered).Status);
-        Assert.Equal(
-            result.Hops[0].Candidates[0].Supports.ToArray(),
-            PathAssessmentSnapshot.Restore(reordered).Hops[0].Candidates[0].Supports.ToArray()
-        );
-    }
-
-    [Fact]
-    public void Bad_format_counts_or_supports_fail_the_snapshot()
-    {
-        var json = PathAssessmentSnapshot.Write(Assessment(100));
-        var root = JsonNode.Parse(json)!;
-        root["Format"] = 999;
-        Assert.Throws<JsonException>(() => PathAssessmentSnapshot.Read(root.ToJsonString()));
-        root = JsonNode.Parse(json)!;
-        root["Summary"]!["Hops"]![0]!["Candidates"]![0]!["SupportCount"] = 101;
-        Assert.Throws<JsonException>(() => PathAssessmentSnapshot.Read(root.ToJsonString()));
-        root = JsonNode.Parse(json)!;
-        root["Summary"]!["Hops"]![0]!["Candidates"]![0]!["Supports"]![0]!["Count"] = 0;
-        Assert.Throws<JsonException>(() => PathAssessmentSnapshot.Read(root.ToJsonString()));
-        root = JsonNode.Parse(json)!;
-        root["Summary"]!["Hops"]![0]!["Candidates"]![0]!.AsObject().Remove("Supports");
-        Assert.Throws<JsonException>(() => PathAssessmentSnapshot.Read(root.ToJsonString()));
-        root = JsonNode.Parse(json)!;
-        root["Summary"]!["Hops"]![0]!["Candidates"]![0]!["Supports"]![0]!["ToKey"] = new string(
-            'b',
-            64
-        );
-        Assert.Throws<JsonException>(() => PathAssessmentSnapshot.Read(root.ToJsonString()));
-    }
-
-    [Fact]
-    public void Malformed_legacy_compact_evidence_fails_closed()
-    {
-        var (legacy, _) = LegacyCompact(10);
-        var root = JsonNode.Parse(legacy)!;
-        var evidence = Convert.FromBase64String(root["Evidence"]!.GetValue<string>());
-        evidence[^1] = 255;
-        root["Evidence"] = Convert.ToBase64String(evidence);
-        Assert.Throws<JsonException>(() =>
-            PathAssessmentSnapshot.ConvertToSummary(root.ToJsonString())
-        );
-    }
-
-    private static PathAssessmentResult Assessment(int count)
-    {
-        var key = new string('a', 64);
-        var other = new string('b', 64);
-        var candidate = new PathCandidateAssessment(
-            Guid.NewGuid(),
-            key,
-            PathCandidateConfidence.Strong,
-            true,
-            [PathCandidateReason.NeighbourSupport],
-            count == 0
-                ? []
-                :
-                [
-                    new(
-                        other,
-                        key,
-                        PathNeighbourSupportBasis.AdvertToObserver,
-                        PathNeighbourSupportSide.Incoming,
-                        count
-                    ),
-                ]
-        );
-        return new(
-            PathAssessmentKind.FloodHistory,
-            PathAssessmentStatus.Resolved,
-            [
-                new(
-                    0,
-                    1,
-                    "aa",
-                    PathHopOutcome.Resolved,
-                    [
-                        candidate,
-                        candidate with
-                        {
-                            PublicKey = other,
-                            Supports = [],
-                            Selected = false,
-                        },
-                        candidate with
-                        {
-                            Selected = false,
-                        },
-                    ]
-                ),
-            ]
-        );
-    }
-
-    private static (string Json, PathAssessmentResult Result) LegacyCompact(int count)
-    {
-        var key = new string('a', 64);
-        var other = new string('b', 64);
-        var edges = new object[]
-        {
-            new
-            {
-                FromKey = other,
-                ToKey = key,
-                Basis = nameof(PathNeighbourSupportBasis.AdvertToObserver),
-                Side = nameof(PathNeighbourSupportSide.Incoming),
-            },
-        };
-        var evidence = new byte[count * 68];
-        for (var i = 0; i < count; i++)
-        {
-            BinaryPrimitives.WriteInt32LittleEndian(evidence.AsSpan(i * 68 + 64), 0);
-        }
-        var candidate = new
-        {
-            NodeId = Guid.NewGuid(),
-            PublicKey = key,
-            Confidence = nameof(PathCandidateConfidence.Strong),
-            Selected = true,
-            Reasons = new[] { nameof(PathCandidateReason.NeighbourSupport) },
-            SupportCount = count,
-        };
-        var summary = new
-        {
-            PathKind = nameof(PathAssessmentKind.FloodHistory),
-            Status = nameof(PathAssessmentStatus.Resolved),
-            Hops = new[]
-            {
-                new
-                {
-                    Position = 0,
-                    Width = 1,
-                    Prefix = "aa",
-                    Outcome = nameof(PathHopOutcome.Resolved),
-                    Candidates = new[] { candidate },
-                },
-            },
-        };
-        var json = JsonSerializer.Serialize(
-            new
-            {
-                Format = 1,
-                Summary = summary,
-                Edges = edges,
-                Evidence = Convert.ToBase64String(evidence),
-            }
-        );
+        var keyA = new string('a', 64);
+        var keyB = new string('b', 64);
+        var keyC = "bb" + new string('c', 62);
         var result = new PathAssessmentResult(
             PathAssessmentKind.FloodHistory,
-            PathAssessmentStatus.Resolved,
+            PathAssessmentStatus.Unresolved,
             [
                 new(
                     0,
-                    1,
-                    "aa",
-                    PathHopOutcome.Resolved,
+                    Width,
+                    "bb",
+                    PathHopOutcome.Ambiguous,
                     [
                         new(
-                            candidate.NodeId,
-                            key,
+                            Guid.NewGuid(),
+                            keyB,
                             PathCandidateConfidence.Strong,
-                            true,
-                            [PathCandidateReason.NeighbourSupport],
+                            false,
+                            [PathCandidateReason.PrefixMatch, PathCandidateReason.NeighbourSupport],
                             [
                                 new(
-                                    other,
-                                    key,
+                                    keyA,
+                                    keyB,
                                     PathNeighbourSupportBasis.AdvertToObserver,
                                     PathNeighbourSupportSide.Incoming,
-                                    count
+                                    3
+                                ),
+                            ]
+                        ),
+                        new(
+                            Guid.NewGuid(),
+                            keyC,
+                            PathCandidateConfidence.Strong,
+                            false,
+                            [PathCandidateReason.PrefixMatch, PathCandidateReason.NeighbourSupport],
+                            [
+                                new(
+                                    keyA,
+                                    keyC,
+                                    PathNeighbourSupportBasis.AdvertToObserver,
+                                    PathNeighbourSupportSide.Incoming,
+                                    4
                                 ),
                             ]
                         ),
@@ -324,22 +96,486 @@ public class PathAssessmentSnapshotTests
                 ),
             ]
         );
-        return (json, result);
+
+        var hop = Assert.Single(
+            PathAssessmentSnapshot.Read(PathAssessmentSnapshot.Write(result), Width, ["bb"]).Hops
+        );
+        Assert.Equal(PathHopOutcome.Ambiguous, hop.Outcome);
+        Assert.Equal([3, 4], hop.Candidates.Select(candidate => candidate.SupportCount));
+        Assert.All(hop.Candidates, candidate => Assert.False(candidate.Selected));
+        Assert.All(hop.Candidates, candidate =>
+            Assert.Equal(PathCandidateConfidence.Strong, candidate.Confidence)
+        );
+        Assert.All(hop.Candidates, candidate =>
+            Assert.DoesNotContain(PathCandidateReason.UniqueKnownPrefixMatch, candidate.Reasons)
+        );
     }
 
-    private static string PlainLegacy(int count)
+    [Fact]
+    public void Repeated_hops_store_identities_keys_and_credits_once()
+    {
+        var keyA = new string('a', 64);
+        var keyB = new string('b', 64);
+        var endpoint = new string('e', 64);
+        var nodeA = Guid.NewGuid();
+        var credit = new PathNeighbourSupport(
+            endpoint,
+            keyA,
+            PathNeighbourSupportBasis.AdvertToObserver,
+            PathNeighbourSupportSide.Incoming,
+            5
+        );
+        var candidate = new PathCandidateAssessment(
+            nodeA,
+            keyA,
+            PathCandidateConfidence.Strong,
+            false,
+            [
+                PathCandidateReason.PrefixMatch,
+                PathCandidateReason.UniqueKnownPrefixMatch,
+                PathCandidateReason.NeighbourSupport,
+            ],
+            [credit]
+        );
+        var result = new PathAssessmentResult(
+            PathAssessmentKind.FloodHistory,
+            PathAssessmentStatus.Unresolved,
+            [
+                new(0, Width, "aa", PathHopOutcome.Unresolved, [candidate]),
+                new(
+                    1,
+                    Width,
+                    "bb",
+                    PathHopOutcome.Unresolved,
+                    [candidate with { NodeId = Guid.NewGuid(), PublicKey = keyB, Supports = [] }]
+                ),
+                new(2, Width, "aa", PathHopOutcome.Unresolved, [candidate]),
+            ]
+        );
+
+        var json = PathAssessmentSnapshot.Write(result);
+        Assert.Equal(1, CountOccurrences(json, keyA));
+        Assert.Equal(1, CountOccurrences(json, endpoint));
+        Assert.Equal(1, CountOccurrences(json, nodeA.ToString()));
+        Assert.Equal(1, CountOccurrences(json, "\"Count\":5"));
+
+        var restored = PathAssessmentSnapshot.Restore(json, Width, ["aa", "bb", "aa"]);
+        Assert.Equal(nodeA, restored.Hops[0].Candidates[0].NodeId);
+        Assert.Equal(nodeA, restored.Hops[2].Candidates[0].NodeId);
+        Assert.Equal(
+            restored.Hops[0].Candidates[0].Supports.ToArray(),
+            restored.Hops[2].Candidates[0].Supports.ToArray()
+        );
+        Assert.Equal(
+            [5, 0, 5],
+            restored.Hops.Select(hop => hop.Candidates[0].Supports.Sum(support => support.Count))
+        );
+    }
+
+    [Fact]
+    public void Malformed_snapshots_are_rejected()
+    {
+        var json = PathAssessmentSnapshot.Write(SingleHop());
+        void Invalid(Action<JsonNode> mutate)
+        {
+            var root = JsonNode.Parse(json)!;
+            mutate(root);
+            Assert.Throws<JsonException>(() =>
+                PathAssessmentSnapshot.Read(root.ToJsonString(), Width, ["aa"])
+            );
+        }
+
+        Invalid(root => root["Format"] = 2);
+        Invalid(root => root["Kind"] = 9);
+        Invalid(root => root["Status"] = 9);
+        Invalid(root => root["Hops"]![0]!["Outcome"] = 9);
+        Invalid(root => root["Supports"]![0]!["Basis"] = 9);
+        Invalid(root => root["Supports"]![0]!["Count"] = 0);
+        Invalid(root => root["Supports"]![0]!["To"] = 99);
+        Invalid(root => root["Supports"]![0]!["To"] = 1);
+        Invalid(root => root["Hops"]![0]!["Candidates"]![0]!["Identity"] = 9);
+        Invalid(root => root["Hops"]![0]!["Candidates"]![0]!["Incoming"] = new JsonArray(9));
+        Invalid(root => root["Hops"]![0]!["Candidates"]![0]!["Incoming"] = new JsonArray(0, 0));
+        Invalid(root => root["Hops"]![0]!["Selected"] = 1);
+        Invalid(root =>
+        {
+            root["Hops"]![0]!["Candidates"]![0]!["Incoming"] = new JsonArray();
+            root["Hops"]![0]!["Selected"] = 0;
+        });
+        Invalid(root => root["Hops"]![0]!["Candidates"]![0]!.AsObject().Remove("Incoming"));
+
+        Assert.Throws<JsonException>(() => PathAssessmentSnapshot.Read(json, Width, null));
+        Assert.Throws<JsonException>(() => PathAssessmentSnapshot.Read(json, Width, ["aa", "bb"]));
+    }
+
+    [Fact]
+    public void Restore_exposes_historical_endpoints_and_deletion_does_not_promote()
+    {
+        var keyA = new string('a', 64);
+        var keyC = "cc" + new string('c', 62);
+        var observer = new string('e', 64);
+        var endpoint = new string('f', 64);
+        var nodeA = Guid.NewGuid();
+        var nodeC = Guid.NewGuid();
+        var result = new PathAssessmentResult(
+            PathAssessmentKind.FloodHistory,
+            PathAssessmentStatus.Unresolved,
+            [
+                new(
+                    0,
+                    Width,
+                    "aa",
+                    PathHopOutcome.Ambiguous,
+                    [
+                        new(
+                            nodeA,
+                            keyA,
+                            PathCandidateConfidence.Strong,
+                            false,
+                            [PathCandidateReason.PrefixMatch, PathCandidateReason.NeighbourSupport],
+                            [
+                                new(
+                                    observer,
+                                    keyA,
+                                    PathNeighbourSupportBasis.AdvertToObserver,
+                                    PathNeighbourSupportSide.Incoming,
+                                    4
+                                ),
+                            ]
+                        ),
+                        new(
+                            nodeC,
+                            keyC,
+                            PathCandidateConfidence.Strong,
+                            false,
+                            [PathCandidateReason.PrefixMatch, PathCandidateReason.NeighbourSupport],
+                            [
+                                new(
+                                    keyC,
+                                    endpoint,
+                                    PathNeighbourSupportBasis.AdvertToUniqueFirstForwarder,
+                                    PathNeighbourSupportSide.Outgoing,
+                                    3
+                                ),
+                            ]
+                        ),
+                    ]
+                ),
+            ]
+        );
+
+        var json = PathAssessmentSnapshot.Write(result);
+        // Endpoints without a catalogue node are still stored once for deletion.
+        Assert.Equal(1, CountOccurrences(json, observer));
+        Assert.Equal(1, CountOccurrences(json, endpoint));
+
+        var restored = PathAssessmentSnapshot.Restore(json, Width, ["aa"]);
+        Assert.Equal(nodeA, restored.Hops[0].Candidates[0].NodeId);
+        Assert.Equal(keyA, restored.Hops[0].Candidates[0].PublicKey);
+        Assert.Equal(observer, restored.Hops[0].Candidates[0].Supports[0].FromKey);
+        Assert.Equal(endpoint, restored.Hops[0].Candidates[1].Supports[0].ToKey);
+
+        // Identity deletion drops one ambiguous candidate, its key and its credits. The
+        // surviving candidate keeps its evidence but is never promoted to selected.
+        var deleted = restored with
+        {
+            Hops =
+            [
+                restored.Hops[0] with
+                {
+                    Outcome = PathHopOutcome.Unresolved,
+                    Candidates = [restored.Hops[0].Candidates[1]],
+                },
+            ],
+        };
+        var rewritten = PathAssessmentSnapshot.Write(deleted);
+        Assert.Equal(0, CountOccurrences(rewritten, keyA));
+        Assert.Equal(0, CountOccurrences(rewritten, observer));
+        Assert.Equal(1, CountOccurrences(rewritten, keyC));
+        Assert.Equal(1, CountOccurrences(rewritten, endpoint));
+
+        var reread = PathAssessmentSnapshot.Restore(rewritten, Width, ["aa"]);
+        var survivor = Assert.Single(reread.Hops[0].Candidates);
+        Assert.Equal(nodeC, survivor.NodeId);
+        Assert.Equal(PathHopOutcome.Unresolved, reread.Hops[0].Outcome);
+        Assert.False(survivor.Selected);
+        Assert.DoesNotContain(PathCandidateReason.UniqueKnownPrefixMatch, survivor.Reasons);
+        Assert.Equal(PathCandidateConfidence.Strong, survivor.Confidence);
+        Assert.Equal(endpoint, Assert.Single(survivor.Supports).ToKey);
+    }
+
+    [Fact]
+    public void Realistic_snapshot_stays_small_and_does_not_grow_with_counts()
+    {
+        var prefixes = Enumerable.Range(0, 8).Select(i => new string((char)('a' + i), 2)).ToArray();
+        var keys = prefixes.Select(prefix => prefix + new string('0', 62)).ToArray();
+        var observers = prefixes.Select(prefix => prefix + new string('1', 62)).ToArray();
+        var nodes = keys.Select(_ => Guid.NewGuid()).ToArray();
+
+        var json = PathAssessmentSnapshot.Write(Realistic(5000, prefixes, keys, observers, nodes));
+        Assert.True(json.Length < 16 * 1024, $"Snapshot is {json.Length} bytes.");
+        Assert.DoesNotContain("\"Evidence\"", json);
+        foreach (var key in keys.Concat(observers))
+        {
+            Assert.Equal(1, CountOccurrences(json, key));
+        }
+
+        var restored = PathAssessmentSnapshot.Restore(json, Width, prefixes);
+        Assert.Equal(8, restored.Hops.Length);
+        Assert.All(restored.Hops, hop =>
+        {
+            Assert.Equal(8, hop.Candidates.Length);
+            Assert.All(hop.Candidates, candidate =>
+            {
+                Assert.Equal(5000, candidate.Supports.Sum(support => support.Count));
+                Assert.Equal(PathCandidateConfidence.Strong, candidate.Confidence);
+                Assert.False(candidate.Selected);
+            });
+        });
+
+        var smaller = PathAssessmentSnapshot.Write(Realistic(1, prefixes, keys, observers, nodes));
+        Assert.True(Math.Abs(json.Length - smaller.Length) < 64);
+    }
+
+    [Fact]
+    public void Assessment_without_hops_requires_no_packet_prefixes()
+    {
+        var result = new PathAssessmentResult(
+            PathAssessmentKind.TraceProgress,
+            PathAssessmentStatus.UnsupportedTraceAssessment,
+            []
+        );
+        var json = PathAssessmentSnapshot.Write(result);
+
+        var summary = PathAssessmentSnapshot.Read(json, 1, null);
+        Assert.Equal(PathAssessmentKind.TraceProgress, summary.PathKind);
+        Assert.Equal(PathAssessmentStatus.UnsupportedTraceAssessment, summary.Status);
+        Assert.Empty(summary.Hops);
+        Assert.Empty(PathAssessmentSnapshot.Restore(json, 1, null).Hops);
+    }
+
+    private static PathAssessmentResult Assessment()
+    {
+        var keyA = new string('a', 64);
+        var keyB = new string('b', 64);
+        var keyC = "bb" + new string('c', 62);
+        var keyD = "cc" + new string('d', 62);
+        var observer = new string('e', 64);
+        return new(
+            PathAssessmentKind.FloodHistory,
+            PathAssessmentStatus.Partial,
+            [
+                new(
+                    0,
+                    Width,
+                    "aa",
+                    PathHopOutcome.Resolved,
+                    [
+                        new(
+                            Guid.NewGuid(),
+                            keyA,
+                            PathCandidateConfidence.Strong,
+                            true,
+                            [
+                                PathCandidateReason.PrefixMatch,
+                                PathCandidateReason.UniqueKnownPrefixMatch,
+                                PathCandidateReason.NeighbourSupport,
+                            ],
+                            [
+                                new(
+                                    observer,
+                                    keyA,
+                                    PathNeighbourSupportBasis.AdvertToObserver,
+                                    PathNeighbourSupportSide.Incoming,
+                                    7
+                                ),
+                                new(
+                                    keyA,
+                                    keyB,
+                                    PathNeighbourSupportBasis.AdvertToUniqueFirstForwarder,
+                                    PathNeighbourSupportSide.Outgoing,
+                                    2
+                                ),
+                            ]
+                        ),
+                    ]
+                ),
+                new(
+                    1,
+                    Width,
+                    "bb",
+                    PathHopOutcome.Ambiguous,
+                    [
+                        new(
+                            Guid.NewGuid(),
+                            keyB,
+                            PathCandidateConfidence.Strong,
+                            false,
+                            [PathCandidateReason.PrefixMatch, PathCandidateReason.NeighbourSupport],
+                            [
+                                new(
+                                    keyA,
+                                    keyB,
+                                    PathNeighbourSupportBasis.AdvertToUniqueFirstForwarder,
+                                    PathNeighbourSupportSide.Incoming,
+                                    2
+                                ),
+                            ]
+                        ),
+                        new(
+                            Guid.NewGuid(),
+                            keyC,
+                            PathCandidateConfidence.Strong,
+                            false,
+                            [PathCandidateReason.PrefixMatch, PathCandidateReason.NeighbourSupport],
+                            [
+                                new(
+                                    keyA,
+                                    keyC,
+                                    PathNeighbourSupportBasis.AdvertToObserver,
+                                    PathNeighbourSupportSide.Incoming,
+                                    4
+                                ),
+                            ]
+                        ),
+                    ]
+                ),
+                new(
+                    2,
+                    Width,
+                    "cc",
+                    PathHopOutcome.Unresolved,
+                    [
+                        new(
+                            Guid.NewGuid(),
+                            keyD,
+                            PathCandidateConfidence.Weak,
+                            false,
+                            [PathCandidateReason.PrefixMatch],
+                            []
+                        ),
+                    ]
+                ),
+            ]
+        );
+    }
+
+    private static PathAssessmentResult SingleHop()
     {
         var key = new string('a', 64);
-        var other = new string('b', 64);
-        var supports = string.Join(
-            ",",
-            Enumerable.Repeat(
-                $$"""{"ObservationId":"{{Guid.NewGuid()}}","SourcePacketId":"{{Guid.NewGuid()}}","SourceReceptionId":"{{Guid.NewGuid()}}","SourceContentId":"{{Guid.NewGuid()}}","FromKey":"{{other}}","ToKey":"{{key}}","Basis":"AdvertToObserver","Side":"Incoming"}""",
-                count
-            )
+        var endpoint = new string('e', 64);
+        return new(
+            PathAssessmentKind.FloodHistory,
+            PathAssessmentStatus.Resolved,
+            [
+                new(
+                    0,
+                    Width,
+                    "aa",
+                    PathHopOutcome.Resolved,
+                    [
+                        new(
+                            Guid.NewGuid(),
+                            key,
+                            PathCandidateConfidence.Strong,
+                            true,
+                            [PathCandidateReason.PrefixMatch, PathCandidateReason.NeighbourSupport],
+                            [
+                                new(
+                                    endpoint,
+                                    key,
+                                    PathNeighbourSupportBasis.AdvertToObserver,
+                                    PathNeighbourSupportSide.Incoming,
+                                    100
+                                ),
+                            ]
+                        ),
+                    ]
+                ),
+            ]
         );
-        return $$"""
-            {"PathKind":"FloodHistory","Status":"Resolved","Hops":[{"Position":0,"Width":1,"Prefix":"aa","Outcome":"Resolved","Candidates":[{"NodeId":"{{Guid.NewGuid()}}","PublicKey":"{{key}}","Confidence":"Strong","Selected":true,"Reasons":["NeighbourSupport"],"Supports":[{{supports}}]}]}]}
-            """;
     }
+
+    private static PathAssessmentResult Realistic(
+        int count,
+        string[] prefixes,
+        string[] keys,
+        string[] observers,
+        Guid[] nodes
+    )
+    {
+        var candidates = keys.Select(
+                (key, index) =>
+                    new PathCandidateAssessment(
+                        nodes[index],
+                        key,
+                        PathCandidateConfidence.Strong,
+                        false,
+                        [PathCandidateReason.PrefixMatch, PathCandidateReason.NeighbourSupport],
+                        [
+                            new(
+                                observers[index],
+                                key,
+                                PathNeighbourSupportBasis.AdvertToObserver,
+                                PathNeighbourSupportSide.Incoming,
+                                count
+                            ),
+                        ]
+                    )
+            )
+            .ToArray();
+        return new(
+            PathAssessmentKind.FloodHistory,
+            PathAssessmentStatus.Unresolved,
+            [
+                .. prefixes.Select(
+                    (prefix, position) =>
+                        new PathHopAssessment(
+                            position,
+                            Width,
+                            prefix,
+                            PathHopOutcome.Ambiguous,
+                            [.. candidates]
+                        )
+                ),
+            ]
+        );
+    }
+
+    private static void AssertSame(PathAssessmentResult expected, PathAssessmentResult actual)
+    {
+        Assert.Equal(expected.PathKind, actual.PathKind);
+        Assert.Equal(expected.Status, actual.Status);
+        Assert.Equal(expected.Hops.Length, actual.Hops.Length);
+        for (var hop = 0; hop < expected.Hops.Length; hop++)
+        {
+            var expectedHop = expected.Hops[hop];
+            var actualHop = actual.Hops[hop];
+            Assert.Equal(expectedHop.Position, actualHop.Position);
+            Assert.Equal(expectedHop.Width, actualHop.Width);
+            Assert.Equal(expectedHop.Prefix, actualHop.Prefix);
+            Assert.Equal(expectedHop.Outcome, actualHop.Outcome);
+            Assert.Equal(expectedHop.Candidates.Length, actualHop.Candidates.Length);
+            for (var candidate = 0; candidate < expectedHop.Candidates.Length; candidate++)
+            {
+                var expectedCandidate = expectedHop.Candidates[candidate];
+                var actualCandidate = actualHop.Candidates[candidate];
+                Assert.Equal(expectedCandidate.NodeId, actualCandidate.NodeId);
+                Assert.Equal(expectedCandidate.PublicKey, actualCandidate.PublicKey);
+                Assert.Equal(expectedCandidate.Confidence, actualCandidate.Confidence);
+                Assert.Equal(expectedCandidate.Selected, actualCandidate.Selected);
+                Assert.Equal(
+                    expectedCandidate.Reasons.ToArray(),
+                    actualCandidate.Reasons.ToArray()
+                );
+                Assert.Equal(
+                    expectedCandidate.Supports.ToArray(),
+                    actualCandidate.Supports.ToArray()
+                );
+            }
+        }
+    }
+
+    private static int CountOccurrences(string text, string value) =>
+        text.Split(value, StringSplitOptions.None).Length - 1;
 }

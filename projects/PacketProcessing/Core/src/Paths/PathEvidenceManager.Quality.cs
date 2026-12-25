@@ -334,15 +334,13 @@ public partial class PathEvidenceManager
                 r.ObserverId,
                 r.RegionCode,
                 Width = (int)p.PathPrefixWidth,
+                p.PathPrefixes,
                 Count = header & 63,
                 Rejected = p.Content.AdvertRejection != null,
                 Unsupported = p.PathPrefixWidth > 3
                     || p.Content.PayloadVersion != MeshCorePacket.SupportedPayloadVersion,
-                Pending = a == null || !a.SummaryStored,
-                Result = p.PathPrefixWidth >= minimum
-                && p.PathPrefixWidth <= 3
-                && a != null
-                && a.SummaryStored
+                Pending = a == null,
+                Result = p.PathPrefixWidth >= minimum && p.PathPrefixWidth <= 3 && a != null
                     ? AssessmentSnapshotText.FromJsonb(a.Result)
                     : null,
             };
@@ -372,7 +370,9 @@ public partial class PathEvidenceManager
                     row.Result
                         ?? throw new InvalidOperationException(
                             "Assessment exceeds the Gateway read limit."
-                        )
+                        ),
+                    row.Width,
+                    row.PathPrefixes
                 );
                 if (result.Hops.Length != row.Count)
                 {

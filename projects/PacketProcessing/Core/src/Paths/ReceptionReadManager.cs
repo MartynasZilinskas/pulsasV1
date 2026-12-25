@@ -618,7 +618,6 @@ public class ReceptionReadManager(
         return await db
             .ReceptionPathAssessments.Where(row =>
                 keys.Contains(row.ReceptionId)
-                && row.SummaryStored
                 && db.RetainedReceptions.Any(r => r.Id == row.ReceptionId)
             )
             .Select(row => new
@@ -626,12 +625,16 @@ public class ReceptionReadManager(
                 row.ReceptionId,
                 row.AssessedAt,
                 row.PolicyVersion,
+                row.Reception.Packet!.PathPrefixWidth,
+                row.Reception.Packet.PathPrefixes,
                 Result = AssessmentSnapshotText.FromJsonb(row.Result),
             })
             .Select(row => new StoredAssessment(
                 row.ReceptionId,
                 row.AssessedAt,
                 row.PolicyVersion,
+                row.PathPrefixWidth,
+                row.PathPrefixes,
                 AssessmentSnapshotText.ByteLength(row.Result) <= MaximumAssessmentBytes
                     ? row.Result
                     : null
@@ -652,7 +655,7 @@ public class ReceptionReadManager(
 
         try
         {
-            var assessment = PathAssessmentSnapshot.Read(json);
+            var assessment = PathAssessmentSnapshot.Read(json, stored.Width, stored.Prefixes);
             return new(
                 new ReadPathAssessmentResult(stored.AssessedAt, stored.PolicyVersion, assessment)
             );
@@ -672,6 +675,8 @@ public class ReceptionReadManager(
         Guid ReceptionId,
         Instant AssessedAt,
         string PolicyVersion,
+        int Width,
+        string[]? Prefixes,
         string? Result
     );
 }

@@ -12,7 +12,6 @@ using Pulsas.PacketProcessing.Contracts.Chat;
 using Pulsas.Persistence;
 using Pulsas.Persistence.Nodes;
 using Pulsas.Persistence.Packets;
-using Pulsas.Persistence.Paths;
 using Pulsas.Persistence.Receptions;
 using Pulsas.Persistence.Scopes;
 
@@ -489,8 +488,6 @@ namespace Pulsas.Persistence.Migrations
                     .HasColumnType("character varying(52)")
                     .UseCollation("C");
 
-                b.Property<Guid?>("LastPathStepId").HasColumnType("uuid");
-
                 b.Property<byte[]>("PacketHash").IsRequired().HasColumnType("bytea");
 
                 b.Property<short>("PathPrefixWidth").HasColumnType("smallint");
@@ -536,8 +533,6 @@ namespace Pulsas.Persistence.Migrations
                 b.HasIndex("ScopeId");
 
                 b.HasIndex("ShortHash").IsUnique().HasDatabaseName("ux_packets_short_hash");
-
-                b.HasIndex("LastPathStepId", "ContentId");
 
                 b.HasIndex("RetentionDeferred", "Id");
 
@@ -689,116 +684,6 @@ namespace Pulsas.Persistence.Migrations
                 });
             });
 
-            modelBuilder.Entity("Pulsas.Persistence.Paths.PacketPathHop", b =>
-            {
-                b.Property<Guid>("Id").HasColumnType("uuid");
-
-                b.Property<Guid>("PacketId").HasColumnType("uuid");
-
-                b.Property<Guid>("PathStepId").HasColumnType("uuid");
-
-                b.Property<short>("Position").HasColumnType("smallint");
-
-                b.HasKey("Id");
-
-                b.HasIndex("PathStepId");
-
-                b.HasIndex("PacketId", "Position").IsUnique();
-
-                b.ToTable("path_segments", null, t =>
-                {
-                    t.HasCheckConstraint("ck_path_segment_position", "\"Position\" >= 0");
-                });
-            });
-
-            modelBuilder.Entity("Pulsas.Persistence.Paths.PathHopCandidate", b =>
-            {
-                b.Property<Guid>("Id").HasColumnType("uuid");
-
-                b.Property<PacketCandidateConfidence>("Confidence")
-                    .HasColumnType("candidate_confidence");
-
-                b.Property<Guid>("MeshNodeId").HasColumnType("uuid").HasColumnName("NodeInfoId");
-
-                b.Property<Guid>("PathHopId").HasColumnType("uuid").HasColumnName("PathSegmentId");
-
-                b.Property<Guid>("PathStepId").HasColumnType("uuid");
-
-                b.PrimitiveCollection<PacketCandidateReason[]>("Reasons")
-                    .IsRequired()
-                    .HasColumnType("candidate_reason[]");
-
-                b.HasKey("Id");
-
-                b.HasIndex("MeshNodeId");
-
-                b.HasIndex("PathHopId", "MeshNodeId")
-                    .IsUnique()
-                    .HasDatabaseName("ux_candidate_segment_node");
-
-                b.HasIndex("PathHopId", "PathStepId");
-
-                b.HasIndex("PathStepId", "MeshNodeId");
-
-                b.ToTable("path_segment_candidates", (string)null);
-            });
-
-            modelBuilder.Entity("Pulsas.Persistence.Paths.PathStep", b =>
-            {
-                b.Property<Guid>("Id").HasColumnType("uuid");
-
-                b.Property<bool>("CandidatesInitialized").HasColumnType("boolean");
-
-                b.Property<Guid>("ContentId").HasColumnType("uuid");
-
-                b.Property<Guid?>("ParentStepId").HasColumnType("uuid");
-
-                b.Property<short>("Position").HasColumnType("smallint");
-
-                b.Property<byte[]>("Prefix").IsRequired().HasColumnType("bytea");
-
-                b.Property<short>("Width").HasColumnType("smallint");
-
-                b.HasKey("Id");
-
-                b.HasIndex("Prefix");
-
-                b.HasIndex("ParentStepId", "ContentId");
-
-                b.HasIndex("ContentId", "ParentStepId", "Width", "Prefix").IsUnique();
-
-                NpgsqlIndexBuilderExtensions.AreNullsDistinct(
-                    b.HasIndex("ContentId", "ParentStepId", "Width", "Prefix"),
-                    false
-                );
-
-                b.ToTable("path_steps", null, t =>
-                {
-                    t.HasCheckConstraint(
-                        "ck_step_position",
-                        "(\"ParentStepId\" IS NULL AND \"Position\" = 0) OR (\"ParentStepId\" IS NOT NULL AND \"Position\" > 0)"
-                    );
-
-                    t.HasCheckConstraint(
-                        "ck_step_prefix",
-                        "\"Width\" BETWEEN 1 AND 3 AND octet_length(\"Prefix\") = \"Width\""
-                    );
-                });
-            });
-
-            modelBuilder.Entity("Pulsas.Persistence.Paths.PathStepCandidate", b =>
-            {
-                b.Property<Guid>("PathStepId").HasColumnType("uuid");
-
-                b.Property<Guid>("MeshNodeId").HasColumnType("uuid");
-
-                b.HasKey("PathStepId", "MeshNodeId");
-
-                b.HasIndex("MeshNodeId");
-
-                b.ToTable("path_step_candidates", (string)null);
-            });
-
             modelBuilder.Entity("Pulsas.Persistence.Paths.ReceptionPathAssessment", b =>
             {
                 b.Property<Guid>("ReceptionId").HasColumnType("uuid");
@@ -807,25 +692,11 @@ namespace Pulsas.Persistence.Migrations
 
                 b.Property<Instant>("AssessedAt").HasColumnType("timestamp with time zone");
 
-                b.Property<bool>("HopsProjected")
-                    .ValueGeneratedOnAdd()
-                    .HasColumnType("boolean")
-                    .HasDefaultValue(false);
-
                 b.Property<string>("PolicyVersion").IsRequired().HasColumnType("text");
 
                 b.Property<string>("Result").IsRequired().HasColumnType("jsonb");
 
-                b.Property<bool>("SummaryStored")
-                    .ValueGeneratedOnAdd()
-                    .HasColumnType("boolean")
-                    .HasDefaultValue(false);
-
                 b.HasKey("ReceptionId");
-
-                b.HasIndex("HopsProjected", "ReceptionId");
-
-                b.HasIndex("SummaryStored", "ReceptionId");
 
                 b.ToTable("reception_path_assessments", (string)null);
             });
@@ -838,38 +709,11 @@ namespace Pulsas.Persistence.Migrations
 
                 b.Property<Guid>("NodeId").HasColumnType("uuid");
 
-                b.Property<short>("Width").HasColumnType("smallint");
-
                 b.HasKey("ReceptionId", "Position");
 
                 b.HasIndex("NodeId", "ReceptionId", "Position");
 
                 b.ToTable("resolved_hops", (string)null);
-            });
-
-            modelBuilder.Entity("Pulsas.Persistence.Paths.StoredCandidateNeighbourSupport", b =>
-            {
-                b.Property<Guid>("Id").HasColumnType("uuid");
-
-                b.Property<Guid?>("AnchorSegmentId").HasColumnType("uuid");
-
-                b.Property<Guid>("CandidateId").HasColumnType("uuid");
-
-                b.Property<Guid>("NeighbourObservationId").HasColumnType("uuid");
-
-                b.Property<Guid?>("TargetReceptionId").HasColumnType("uuid");
-
-                b.HasKey("Id");
-
-                b.HasIndex("AnchorSegmentId");
-
-                b.HasIndex("CandidateId");
-
-                b.HasIndex("NeighbourObservationId");
-
-                b.HasIndex("TargetReceptionId");
-
-                b.ToTable("candidate_neighbour_supports", (string)null);
             });
 
             modelBuilder.Entity("Pulsas.Persistence.Paths.StoredNeighbourObservation", b =>
@@ -1320,12 +1164,6 @@ namespace Pulsas.Persistence.Migrations
                     .HasForeignKey("ScopeId")
                     .OnDelete(DeleteBehavior.Restrict);
 
-                b.HasOne("Pulsas.Persistence.Paths.PathStep", null)
-                    .WithMany()
-                    .HasForeignKey("LastPathStepId", "ContentId")
-                    .HasPrincipalKey("Id", "ContentId")
-                    .OnDelete(DeleteBehavior.Restrict);
-
                 b.Navigation("Content");
 
                 b.Navigation("Scope");
@@ -1353,86 +1191,15 @@ namespace Pulsas.Persistence.Migrations
                 b.Navigation("ChatMessage");
             });
 
-            modelBuilder.Entity("Pulsas.Persistence.Paths.PacketPathHop", b =>
-            {
-                b.HasOne("Pulsas.Persistence.Packets.MeshPacket", null)
-                    .WithMany()
-                    .HasForeignKey("PacketId")
-                    .OnDelete(DeleteBehavior.Restrict)
-                    .IsRequired();
-
-                b.HasOne("Pulsas.Persistence.Paths.PathStep", "Step")
-                    .WithMany()
-                    .HasForeignKey("PathStepId")
-                    .OnDelete(DeleteBehavior.Restrict)
-                    .IsRequired();
-
-                b.Navigation("Step");
-            });
-
-            modelBuilder.Entity("Pulsas.Persistence.Paths.PathHopCandidate", b =>
-            {
-                b.HasOne("Pulsas.Persistence.Nodes.MeshNode", "MeshNode")
-                    .WithMany()
-                    .HasForeignKey("MeshNodeId")
-                    .OnDelete(DeleteBehavior.Restrict)
-                    .IsRequired()
-                    .HasConstraintName("FK_path_segment_candidates_node_information_NodeInfoId");
-
-                b.HasOne("Pulsas.Persistence.Paths.PacketPathHop", null)
-                    .WithMany()
-                    .HasForeignKey("PathHopId", "PathStepId")
-                    .HasPrincipalKey("Id", "PathStepId")
-                    .OnDelete(DeleteBehavior.Restrict)
-                    .IsRequired()
-                    .HasConstraintName("FK_path_segment_candidates_path_segments_PathSegmentId");
-
-                b.HasOne("Pulsas.Persistence.Paths.PathStepCandidate", null)
-                    .WithMany()
-                    .HasForeignKey("PathStepId", "MeshNodeId")
-                    .OnDelete(DeleteBehavior.Restrict)
-                    .IsRequired();
-
-                b.Navigation("MeshNode");
-            });
-
-            modelBuilder.Entity("Pulsas.Persistence.Paths.PathStep", b =>
-            {
-                b.HasOne("Pulsas.Persistence.Packets.StoredPacketContent", null)
-                    .WithMany()
-                    .HasForeignKey("ContentId")
-                    .OnDelete(DeleteBehavior.Restrict)
-                    .IsRequired();
-
-                b.HasOne("Pulsas.Persistence.Paths.PathStep", null)
-                    .WithMany()
-                    .HasForeignKey("ParentStepId", "ContentId")
-                    .HasPrincipalKey("Id", "ContentId")
-                    .OnDelete(DeleteBehavior.Restrict);
-            });
-
-            modelBuilder.Entity("Pulsas.Persistence.Paths.PathStepCandidate", b =>
-            {
-                b.HasOne("Pulsas.Persistence.Nodes.MeshNode", null)
-                    .WithMany()
-                    .HasForeignKey("MeshNodeId")
-                    .OnDelete(DeleteBehavior.Restrict)
-                    .IsRequired();
-
-                b.HasOne("Pulsas.Persistence.Paths.PathStep", null)
-                    .WithMany()
-                    .HasForeignKey("PathStepId")
-                    .OnDelete(DeleteBehavior.Restrict)
-                    .IsRequired();
-            });
-
             modelBuilder.Entity("Pulsas.Persistence.Paths.ReceptionPathAssessment", b =>
             {
-                b.HasOne("Pulsas.Persistence.Receptions.MeshPacketReception", null)
+                b.HasOne("Pulsas.Persistence.Receptions.MeshPacketReception", "Reception")
                     .WithMany()
                     .HasForeignKey("ReceptionId")
                     .OnDelete(DeleteBehavior.Restrict)
                     .IsRequired();
+
+                b.Navigation("Reception");
             });
 
             modelBuilder.Entity("Pulsas.Persistence.Paths.ResolvedHop", b =>
@@ -1448,31 +1215,6 @@ namespace Pulsas.Persistence.Migrations
                     .HasForeignKey("ReceptionId")
                     .OnDelete(DeleteBehavior.Cascade)
                     .IsRequired();
-            });
-
-            modelBuilder.Entity("Pulsas.Persistence.Paths.StoredCandidateNeighbourSupport", b =>
-            {
-                b.HasOne("Pulsas.Persistence.Paths.PacketPathHop", null)
-                    .WithMany()
-                    .HasForeignKey("AnchorSegmentId")
-                    .OnDelete(DeleteBehavior.Restrict);
-
-                b.HasOne("Pulsas.Persistence.Paths.PathHopCandidate", null)
-                    .WithMany()
-                    .HasForeignKey("CandidateId")
-                    .OnDelete(DeleteBehavior.Cascade)
-                    .IsRequired();
-
-                b.HasOne("Pulsas.Persistence.Paths.StoredNeighbourObservation", null)
-                    .WithMany()
-                    .HasForeignKey("NeighbourObservationId")
-                    .OnDelete(DeleteBehavior.Restrict)
-                    .IsRequired();
-
-                b.HasOne("Pulsas.Persistence.Receptions.MeshPacketReception", null)
-                    .WithMany()
-                    .HasForeignKey("TargetReceptionId")
-                    .OnDelete(DeleteBehavior.Restrict);
             });
 
             modelBuilder.Entity("Pulsas.Persistence.Paths.StoredNeighbourObservation", b =>

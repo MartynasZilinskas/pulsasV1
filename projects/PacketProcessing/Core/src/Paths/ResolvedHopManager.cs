@@ -13,20 +13,19 @@ public class ResolvedHopManager(
     HopPrefixPolicy policy
 ) : IResolvedHopManager
 {
-    internal static IQueryable<ResolvedHop> Active(TrackingDbContext db, HopPrefixPolicy policy) =>
-        db.ResolvedHops.Where(h =>
-            h.Width >= policy.MinimumBytes && !db.RestrictedNodes.Any(n => n.Id == h.NodeId)
-        );
+    internal static IQueryable<ResolvedHop> Unrestricted(TrackingDbContext db) =>
+        db.ResolvedHops.Where(h => !db.RestrictedNodes.Any(n => n.Id == h.NodeId));
 
-    private static IQueryable<Hop> Details(TrackingDbContext db, IQueryable<ResolvedHop> hops) =>
+    private IQueryable<Hop> Details(TrackingDbContext db, IQueryable<ResolvedHop> hops) =>
         from h in hops
         join r in db.EligibleReceptions on h.ReceptionId equals r.Id
+        where r.Packet!.PathPrefixWidth >= policy.MinimumBytes
         orderby h.ReceptionId, h.Position
         select new Hop(
             h.NodeId,
             h.ReceptionId,
             h.Position,
-            h.Width,
+            r.Packet!.PathPrefixWidth,
             r.PacketId!.Value,
             r.Packet!.ContentId
         );
@@ -39,10 +38,7 @@ public class ResolvedHopManager(
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(input.Limit);
         ArgumentOutOfRangeException.ThrowIfGreaterThan(input.Limit, 500);
         await using var db = await factory.CreateDbContextAsync(cancellationToken);
-        var matches = Active(db, policy)
-            .Where(h =>
-                h.NodeId == input.NodeId && db.EligibleReceptions.Any(r => r.Id == h.ReceptionId)
-            );
+        var matches = Unrestricted(db).Where(h => h.NodeId == input.NodeId);
         var page = input.After.Match(
             none: () => matches,
             some: after =>
@@ -51,14 +47,7 @@ public class ResolvedHopManager(
                     || (h.ReceptionId == after.ReceptionId && h.Position > after.Position)
                 )
         );
-        return
-        [
-            .. await Details(
-                    db,
-                    page.OrderBy(h => h.ReceptionId).ThenBy(h => h.Position).Take(input.Limit)
-                )
-                .ToArrayAsync(cancellationToken),
-        ];
+        return [.. await Details(db, page).Take(input.Limit).ToArrayAsync(cancellationToken)];
     }
 
     public async Task<Option<ReceptionHops>> ReadReceptionAsync(
@@ -67,7 +56,7 @@ public class ResolvedHopManager(
     )
     {
         await using var db = await factory.CreateDbContextAsync(cancellationToken);
-        var matches = Active(db, policy);
+        var matches = Unrestricted(db);
         var row = await db
             .ReceptionPathAssessments.Where(a =>
                 a.ReceptionId == input.ReceptionId
@@ -75,25 +64,23 @@ public class ResolvedHopManager(
             )
             .Select(a => new
             {
-                a.HopsProjected,
                 Hops = (
                     from h in matches
                     where h.ReceptionId == a.ReceptionId
                     join r in db.EligibleReceptions on h.ReceptionId equals r.Id
+                    where r.Packet!.PathPrefixWidth >= policy.MinimumBytes
                     orderby h.Position
                     select new Hop(
                         h.NodeId,
                         h.ReceptionId,
                         h.Position,
-                        h.Width,
+                        r.Packet!.PathPrefixWidth,
                         r.PacketId!.Value,
-                        r.Packet!.ContentId
+                        r.Packet.ContentId
                     )
                 ).ToArray(),
             })
             .SingleOrDefaultAsync(cancellationToken);
-        return Option
-            .FromNullable(row)
-            .Select(r => new ReceptionHops(r.HopsProjected, [.. r.Hops]));
+        return Option.FromNullable(row).Select(r => new ReceptionHops(true, [.. r.Hops]));
     }
 }

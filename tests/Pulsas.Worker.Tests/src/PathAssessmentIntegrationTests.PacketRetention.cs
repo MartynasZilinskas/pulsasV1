@@ -12,7 +12,6 @@ using Pulsas.PacketProcessing.Core.Analytics;
 using Pulsas.PacketProcessing.Core.Chat;
 using Pulsas.Persistence.Analytics;
 using Pulsas.Persistence.Chat;
-using Pulsas.Persistence.Paths;
 using Pulsas.Persistence.Receptions;
 using Pulsas.Worker.ApiService.Configuration;
 using Xunit;
@@ -95,114 +94,6 @@ public partial class PathAssessmentIntegrationTests
         );
         Assert.Equal(totals, await db.TrafficHours.Select(h => h.Totals).SingleAsync(token));
         Assert.False(await db.MeshPacketReceptions.AnyAsync(token));
-    }
-
-    [PathPgmqTheory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task Packet_retention_does_not_sever_a_retained_legacy_candidates_support(
-        bool sameHour
-    )
-    {
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
-        var token = timeout.Token;
-        await using var database = await TestDatabase.CreateAsync(token);
-        await SeedRegionAsync(database, token);
-        using var observer = AdvertSigningKey.Generate();
-        using var relay = AdvertSigningKey.Generate();
-        var start = Instant.FromUtc(2026, 11, 12, 10, 0);
-        var now = start + Duration.FromHours(2);
-        var at = start.ToDateTimeOffset();
-        var retention = new HistoryRetention("01:00:00");
-        var cleanup = new PacketRetentionManager(database, retention);
-        var traffic = new TrafficCompactionManager(database, retention, database.Policy);
-        await ReceiveAndProcessAsync(database, observer, SignedAdvert(relay, at), at, token);
-        await ReceiveAndProcessAsync(
-            database,
-            observer,
-            PacketCodec.Encode(
-                PacketCodec.Create(
-                    RouteType.Flood,
-                    PacketType.RawCustom,
-                    [1],
-                    relay.PublicKey.AsSpan(..2),
-                    2
-                )
-            ),
-            sameHour ? at.AddMinutes(45) : at.AddHours(1),
-            token
-        );
-        await using var db = database.CreateDbContext();
-        var observation = await db.NeighbourObservations.SingleAsync(token);
-        var blocked = sameHour ? 100 : 1;
-        if (sameHour)
-        {
-            var seed = await db.MeshPacketReceptions.SingleAsync(
-                r => r.Id == observation.SourceReceptionId,
-                token
-            );
-            db.MeshPacketReceptions.AddRange(
-                Enumerable
-                    .Range(1, 99)
-                    .Select(i => new MeshPacketReception
-                    {
-                        Id = Guid.CreateVersion7(),
-                        ObserverId = seed.ObserverId,
-                        BrokerId = seed.BrokerId,
-                        RegionCode = seed.RegionCode,
-                        ArrivedAt = start + Duration.FromSeconds(i),
-                        DecodeError = "absent",
-                    })
-            );
-        }
-        var hop = await db.PathHops.SingleAsync(token);
-        var candidate = Guid.CreateVersion7();
-        db.PathStepCandidates.Add(
-            new() { PathStepId = hop.PathStepId, MeshNodeId = observation.AdvertiserNodeId }
-        );
-        db.PathHopCandidates.Add(
-            new()
-            {
-                Id = candidate,
-                PathHopId = hop.Id,
-                PathStepId = hop.PathStepId,
-                MeshNodeId = observation.AdvertiserNodeId,
-                Reasons = [PacketCandidateReason.NeighbourSupport],
-            }
-        );
-        db.CandidateNeighbourSupports.Add(
-            new()
-            {
-                Id = Guid.CreateVersion7(),
-                CandidateId = candidate,
-                NeighbourObservationId = observation.Id,
-            }
-        );
-        await db.SaveChangesAsync(token);
-        Assert.Equal(Outcome.Completed, await traffic.CompactAsync(new(start, now), token));
-        if (!sameHour)
-        {
-            Assert.Equal(
-                Outcome.Completed,
-                await traffic.CompactAsync(new(start + Duration.FromHours(1), now), token)
-            );
-        }
-        Assert.Equal(
-            new IPacketRetentionManager.Result(0, blocked),
-            await cleanup.CleanAsync(new(now - Duration.FromMinutes(30)), token)
-        );
-        Assert.Equal(1, await db.CandidateNeighbourSupports.CountAsync(token));
-        var later = new IPacketRetentionManager.Run(now + Duration.FromHours(1));
-        Assert.Equal(
-            new IPacketRetentionManager.Result(1, blocked),
-            await cleanup.CleanAsync(later, token)
-        );
-        Assert.Equal(
-            new IPacketRetentionManager.Result(blocked, 0),
-            await cleanup.CleanAsync(later, token)
-        );
-        Assert.False(await db.CandidateNeighbourSupports.AnyAsync(token));
-        Assert.False(await db.PathSteps.AnyAsync(token));
     }
 
     [PgmqFact]
@@ -307,7 +198,6 @@ public partial class PathAssessmentIntegrationTests
             await db.NeighbourObservations.Select(o => o.SourceReceptionId).SingleAsync(token)
         );
         Assert.Equal(1, await db.MeshPackets.CountAsync(token));
-        Assert.Equal(0, await db.PathSteps.CountAsync(token));
         Assert.Equal(
             2,
             await db.DeviceMeasurements.CountAsync(m => m.ContentId == measurementContent, token)
@@ -401,8 +291,6 @@ public partial class PathAssessmentIntegrationTests
             await db.NeighbourObservations.Select(o => o.SourceReceptionId).SingleAsync(token)
         );
         Assert.Equal(recent, await db.MeshPacketReceptions.Select(r => r.Id).SingleAsync(token));
-        Assert.Equal(1, await db.PathHops.CountAsync(token));
-        Assert.Equal(1, await db.PathSteps.CountAsync(token));
     }
 
     [PathPgmqTheory]
@@ -533,8 +421,6 @@ public partial class PathAssessmentIntegrationTests
             await db.ReceptionPathAssessments.Select(r => r.ReceptionId).SingleAsync(token)
         );
         Assert.Equal(boundary, await db.ResolvedHops.Select(h => h.ReceptionId).SingleAsync(token));
-        Assert.Equal(1, await db.PathHops.CountAsync(token));
-        Assert.Equal(1, await db.PathSteps.CountAsync(token));
         Assert.False(await db.MeshPackets.AnyAsync(p => p.Id == oldPacket, token));
         Assert.True(await db.PacketContents.AnyAsync(c => c.Id == content, token));
         var key = relay.PublicKey.ToArray();

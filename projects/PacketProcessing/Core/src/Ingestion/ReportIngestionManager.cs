@@ -242,7 +242,6 @@ public class ReportIngestionManager(
                         ? (short)corePacket.PathCount
                         : null,
                     RawPacket = raw!,
-                    LastPathStepId = null,
                 };
                 if (scopes is not null)
                 {

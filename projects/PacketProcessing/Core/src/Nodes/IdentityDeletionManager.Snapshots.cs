@@ -74,10 +74,21 @@ public partial class IdentityDeletionManager
         }
         var snapshots = db
             .ReceptionPathAssessments.AsNoTracking()
-            .Where(a => !plan.Receptions.Contains(a.ReceptionId));
+            .Where(a => !plan.Receptions.Contains(a.ReceptionId))
+            .Select(a => new
+            {
+                a.ReceptionId,
+                a.Result,
+                a.Reception.Packet!.PathPrefixWidth,
+                a.Reception.Packet.PathPrefixes,
+            });
         await foreach (var row in snapshots.AsAsyncEnumerable().WithCancellation(cancellationToken))
         {
-            var result = PathAssessmentSnapshot.Restore(row.Result);
+            var result = PathAssessmentSnapshot.Restore(
+                row.Result,
+                row.PathPrefixWidth,
+                row.PathPrefixes
+            );
             var revised = result.Hops.Select(hop => Redact(hop, plan, Affected)).ToImmutableArray();
             if (!result.Hops.SequenceEqual(revised))
             {
@@ -140,17 +151,13 @@ public partial class IdentityDeletionManager
     {
         foreach (var (id, result) in plan.Revisions)
         {
-            var json = PathAssessmentSnapshot.Write(result);
+            var summary = PathAssessmentSnapshot.Summarize(result);
+            var json = PathAssessmentSnapshot.Write(summary);
             await db
                 .ReceptionPathAssessments.Where(a => a.ReceptionId == id)
-                .ExecuteUpdateAsync(
-                    set =>
-                        set.SetProperty(a => a.Result, json)
-                            .SetProperty(a => a.SummaryStored, true),
-                    cancellationToken
-                );
+                .ExecuteUpdateAsync(set => set.SetProperty(a => a.Result, json), cancellationToken);
             var surviving = ResolvedHopProjection
-                .Select(id, PathAssessmentSnapshot.Summarize(result))
+                .Select(id, summary)
                 .Select(h => h.Position)
                 .ToArray();
             await db

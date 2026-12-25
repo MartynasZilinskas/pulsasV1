@@ -16,13 +16,7 @@ public static class PostgresWriteErrors
             is
                 ("packets", "FK_packets_packet_contents_ContentId")
                 or
-                ("packet_receptions", "FK_packet_receptions_packets_PacketId")
-                or
-                ("path_steps", "FK_path_steps_path_steps_ParentStepId_ContentId")
-                or
-                ("path_segments", "FK_path_segments_path_steps_PathStepId")
-                or
-                ("packets", "FK_packets_path_steps_LastPathStepId_ContentId");
+                ("packet_receptions", "FK_packet_receptions_packets_PacketId");
 
     public static bool MeasurementConflict(DbUpdateException exception) =>
         PublicUniqueViolation(exception)

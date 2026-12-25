@@ -75,9 +75,7 @@ public class PacketRetentionManager(
                         r.PacketId != null
                         && !r.AdvertRejectionProcessed
                         && !r.Suppressed
-                        && !db.ReceptionPathAssessments.Any(a =>
-                            a.ReceptionId == r.Id && a.HopsProjected && a.SummaryStored
-                        )
+                        && !db.ReceptionPathAssessments.Any(a => a.ReceptionId == r.Id)
                     ),
                 cancellationToken
             )
@@ -136,25 +134,18 @@ public class PacketRetentionManager(
             .Select(p => p.Id)
             .ToArrayAsync(cancellationToken);
         var deleted = await RetireAsync(db, ids, retiring, cancellationToken);
-        if (deleted == null)
-        {
-            return (0, next);
-        }
         await transaction.CommitAsync(cancellationToken);
-        return (deleted.Value, next);
+        return (deleted, next);
     }
 
-    internal static async Task<int?> RetireAsync(
+    internal static async Task<int> RetireAsync(
         TrackingDbContext db,
         Guid[] ids,
         Guid[] retiring,
         CancellationToken cancellationToken
     )
     {
-        if (!await RetireObservationsAsync(db, ids, retiring, cancellationToken))
-        {
-            return null;
-        }
+        await RetireObservationsAsync(db, ids, cancellationToken);
         await db.SaveChangesAsync(cancellationToken);
         await db
             .ReceptionPathAssessments.Where(a => ids.Contains(a.ReceptionId))
@@ -175,17 +166,15 @@ public class PacketRetentionManager(
         return deleted;
     }
 
-    private static async Task<bool> RetireObservationsAsync(
+    private static async Task RetireObservationsAsync(
         TrackingDbContext db,
         Guid[] ids,
-        Guid[] retiring,
         CancellationToken cancellationToken
     )
     {
         var observations = await db
             .NeighbourObservations.Where(o => ids.Contains(o.SourceReceptionId))
             .ToArrayAsync(cancellationToken);
-        var retired = new List<Guid>();
         foreach (var observation in observations)
         {
             var next = await db
@@ -205,7 +194,6 @@ public class PacketRetentionManager(
                 .FirstOrDefaultAsync(cancellationToken);
             if (next is null)
             {
-                retired.Add(observation.Id);
                 db.NeighbourObservations.Remove(observation);
             }
             else
@@ -214,33 +202,9 @@ public class PacketRetentionManager(
                 observation.FirstHeardAt = observation.LastHeardAt = next.HeardAt;
             }
         }
-        // Legacy support can cross packet boundaries. Defer the page rather than
-        // severing a retained candidate's independent source or anchor.
-        var affected = db.CandidateNeighbourSupports.Where(s =>
-            retired.Contains(s.NeighbourObservationId)
-            || (s.TargetReceptionId.HasValue && ids.Contains(s.TargetReceptionId.Value))
-            || db.PathHops.Any(h => h.Id == s.AnchorSegmentId && retiring.Contains(h.PacketId))
-        );
-        if (
-            await affected.AnyAsync(
-                s =>
-                    db.PathHopCandidates.Any(c =>
-                        c.Id == s.CandidateId
-                        && db.PathHops.Any(h =>
-                            h.Id == c.PathHopId && !retiring.Contains(h.PacketId)
-                        )
-                    ),
-                cancellationToken
-            )
-        )
-        {
-            return false;
-        }
-        await affected.ExecuteDeleteAsync(cancellationToken);
-        return true;
     }
 
-    // Work only on previously authorized candidates, including a former latest advert
+    // Work only on previously authorized packets, including a former latest advert
     // released after the last hearing was removed, not arbitrary pre-existing orphans.
     private async Task<bool> ReleasePageAsync(CancellationToken cancellationToken)
     {
@@ -283,7 +247,6 @@ public class PacketRetentionManager(
             && c.ChatMessageId == null
             && !db.MeshPackets.Any(p => p.ContentId == c.Id)
             && !db.DeviceMeasurements.Any(m => m.ContentId == c.Id)
-            && !db.PathSteps.Any(s => s.ContentId == c.Id)
         );
 
     private static async Task RetirePacketsAsync(
@@ -301,37 +264,9 @@ public class PacketRetentionManager(
             .Select(p => p.ContentId)
             .Distinct()
             .ToArrayAsync(cancellationToken);
-        // Even a protected packet needs only its wire bytes and verified content, not
-        // the forwarding trie, candidates, observations or assessment history.
-        var hops = db.PathHops.Where(h => ids.Contains(h.PacketId));
-        var steps = await hops.Select(h => h.PathStepId).Distinct().ToArrayAsync(cancellationToken);
-        await db
-            .PathHopCandidates.Where(c => hops.Any(h => h.Id == c.PathHopId))
-            .ExecuteDeleteAsync(cancellationToken);
-        await hops.ExecuteDeleteAsync(cancellationToken);
-        await packets.ExecuteUpdateAsync(
-            set => set.SetProperty(p => p.LastPathStepId, (Guid?)null),
-            cancellationToken
-        );
         await ReleasablePackets(db)
             .Where(p => ids.Contains(p.Id))
             .ExecuteDeleteAsync(cancellationToken);
-        var leaves = db.PathSteps.Where(s =>
-            steps.Contains(s.Id)
-            && !db.PathHops.Any(h => h.PathStepId == s.Id)
-            && !db.MeshPackets.Any(p => p.LastPathStepId == s.Id)
-            && !db.PathSteps.Any(child => child.ParentStepId == s.Id)
-        );
-        while (steps.Length > 0)
-        {
-            await db
-                .PathStepCandidates.Where(c => leaves.Any(s => s.Id == c.PathStepId))
-                .ExecuteDeleteAsync(cancellationToken);
-            if (await leaves.ExecuteDeleteAsync(cancellationToken) == 0)
-            {
-                break;
-            }
-        }
         await db
             .PacketContents.Where(c =>
                 contents.Contains(c.Id)

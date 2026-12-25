@@ -531,8 +531,6 @@ public partial class PathAssessmentIntegrationTests
             Assert.Equal(message.Id, stored.ChatMessageId);
             Assert.Equal("race", message.Text);
         }
-        Assert.Single(await check.PathSteps.ToArrayAsync(token));
-        Assert.Single(await check.PathHops.ToArrayAsync(token));
         Assert.Equal(2, await check.ReceptionPathAssessments.CountAsync(token));
         Assert.Equal(0L, await CountAsync(source, $"pgmq.q_{queueName}", token));
         Assert.Equal(

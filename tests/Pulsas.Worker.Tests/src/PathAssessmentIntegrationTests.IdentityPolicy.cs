@@ -275,7 +275,7 @@ public partial class PathAssessmentIntegrationTests
         Assert.Equal(1, await Count());
         var revised = await graph.ReadQualityAsync(new(from, to, [], [], []), token);
         Assert.Equal(1, Assert.Single(revised.Widths).Resolved);
-        await ResolvedHopProjection.BackfillAsync(db, true, token);
+        await ResolvedHopProjection.RebuildAsync(db, token);
         Assert.Equal(second, await db.ResolvedHops.Select(h => h.ReceptionId).SingleAsync(token));
         Assert.Equal(
             original,

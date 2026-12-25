@@ -9,61 +9,46 @@ namespace Pulsas.PacketProcessing.Core.Paths;
 
 public static class ResolvedHopProjection
 {
-    // Setup uses a dedicated context. Claim and replace one page atomically, including
-    // completed assessments that have no matching hops. Never re-run catalogue matching.
-    public static async Task BackfillAsync(
-        TrackingDbContext db,
-        bool rebuild,
-        CancellationToken cancellationToken
-    )
+    // Explicit repair only. Replace one page atomically without rematching the catalogue.
+    public static async Task RebuildAsync(TrackingDbContext db, CancellationToken cancellationToken)
     {
         Guid? after = null;
         while (true)
         {
-            var pending = db.ReceptionPathAssessments.Where(a =>
-                a.SummaryStored && (rebuild || !a.HopsProjected)
+            await using var transaction = await db.Database.BeginTransactionAsync(
+                cancellationToken
             );
+            await IdentityGate.AcquireAsync(db, true, cancellationToken);
+            var pending = db.ReceptionPathAssessments.AsNoTracking();
             if (after is { } cursor)
             {
                 pending = pending.Where(a => a.ReceptionId.CompareTo(cursor) > 0);
             }
-            var ids = await pending
+            var page = await pending
                 .OrderBy(a => a.ReceptionId)
-                .Select(a => a.ReceptionId)
+                .Select(a => new
+                {
+                    a.ReceptionId,
+                    a.Result,
+                    a.Reception.Packet!.PathPrefixWidth,
+                    a.Reception.Packet.PathPrefixes,
+                })
                 .Take(100)
                 .ToArrayAsync(cancellationToken);
-            if (ids.Length == 0)
+            if (page.Length == 0)
             {
                 return;
             }
-            await using var transaction = await db.Database.BeginTransactionAsync(
-                cancellationToken
-            );
-            await IdentityGate.AcquireAsync(db, false, cancellationToken);
-            var page = pending.Where(a => ids.Contains(a.ReceptionId));
-            var claimed = await page.ExecuteUpdateAsync(
-                update => update.SetProperty(a => a.HopsProjected, true),
-                cancellationToken
-            );
-            if (claimed != ids.Length)
-            {
-                // Another setup or expiry changed the batch. Roll back and reselect.
-                continue;
-            }
-
+            var ids = page.Select(a => a.ReceptionId).ToArray();
             var projected = new List<ResolvedHop>();
-            await foreach (
-                var row in db
-                    .ReceptionPathAssessments.AsNoTracking()
-                    .Where(a => ids.Contains(a.ReceptionId))
-                    .Select(a => new { a.ReceptionId, a.Result })
-                    .AsAsyncEnumerable()
-                    .WithCancellation(cancellationToken)
-            )
+            foreach (var row in page)
             {
-                projected.AddRange(
-                    Select(row.ReceptionId, PathAssessmentSnapshot.Read(row.Result))
+                var summary = PathAssessmentSnapshot.Read(
+                    row.Result,
+                    row.PathPrefixWidth,
+                    row.PathPrefixes
                 );
+                projected.AddRange(Select(row.ReceptionId, summary));
             }
             var nodeIds = projected.Select(h => h.NodeId).Distinct().ToArray();
             var retained = await db
@@ -109,7 +94,6 @@ public static class ResolvedHopProjection
                     NodeId = selected.NodeId,
                     ReceptionId = receptionId,
                     Position = checked((short)hop.Position),
-                    Width = (short)hop.Width,
                 };
             }
         }

@@ -141,7 +141,7 @@ public partial class PathAssessmentIntegrationTests
         await using var db = database.CreateDbContext();
         var row = db.ReceptionPathAssessments.Where(a => a.ReceptionId == id).Select(a => a.Result);
         using var storedFormat = System.Text.Json.JsonDocument.Parse(await row.SingleAsync(token));
-        Assert.Equal(2, storedFormat.RootElement.GetProperty("Format").GetInt32());
+        Assert.Equal(3, storedFormat.RootElement.GetProperty("Format").GetInt32());
         var start = HistoryRetention.Hour(Instant.FromDateTimeOffset(at.AddMinutes(2)));
         var traffic = new TrafficCompactionManager(database, new(), database.Policy);
         Assert.Equal(

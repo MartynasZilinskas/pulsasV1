@@ -56,22 +56,16 @@ public class TrackingDbContext(
     public DbSet<MeshPacket> MeshPackets => Set<MeshPacket>();
     public DbSet<StoredPacketContent> PacketContents => Set<StoredPacketContent>();
     public DbSet<PacketContentTag> PacketContentTags => Set<PacketContentTag>();
-    public DbSet<PathStep> PathSteps => Set<PathStep>();
     public DbSet<ReceptionPathAssessment> ReceptionPathAssessments =>
         Set<ReceptionPathAssessment>();
     public DbSet<ResolvedHop> ResolvedHops => Set<ResolvedHop>();
-    public DbSet<PathStepCandidate> PathStepCandidates => Set<PathStepCandidate>();
     public DbSet<Chat.Channel> Channels => Set<Chat.Channel>();
     public DbSet<Chat.ChatMessage> ChatMessages => Set<Chat.ChatMessage>();
     public DbSet<MeshPacketReception> MeshPacketReceptions => Set<MeshPacketReception>();
     public DbSet<MeshNode> MeshNodes => Set<MeshNode>();
     public DbSet<MeshNodeRegionHearing> MeshNodeRegionHearings => Set<MeshNodeRegionHearing>();
-    public DbSet<PacketPathHop> PathHops => Set<PacketPathHop>();
-    public DbSet<PathHopCandidate> PathHopCandidates => Set<PathHopCandidate>();
     public DbSet<StoredNeighbourObservation> NeighbourObservations =>
         Set<StoredNeighbourObservation>();
-    public DbSet<StoredCandidateNeighbourSupport> CandidateNeighbourSupports =>
-        Set<StoredCandidateNeighbourSupport>();
     public DbSet<StoredObserver> Observers => Set<StoredObserver>();
     public DbSet<DeviceMeasurement> DeviceMeasurements => Set<DeviceMeasurement>();
     public DbSet<TelemetryHour> TelemetryHours => Set<TelemetryHour>();
@@ -118,12 +112,8 @@ public class TrackingDbContext(
         assessment.HasKey(row => row.ReceptionId);
         assessment.Property(row => row.ReceptionId).ValueGeneratedNever();
         assessment.Property(row => row.Result).HasColumnType("jsonb");
-        assessment.Property(row => row.HopsProjected).HasDefaultValue(false);
-        assessment.Property(row => row.SummaryStored).HasDefaultValue(false);
-        assessment.HasIndex(row => new { row.HopsProjected, row.ReceptionId });
-        assessment.HasIndex(row => new { row.SummaryStored, row.ReceptionId });
         assessment
-            .HasOne<MeshPacketReception>()
+            .HasOne(row => row.Reception)
             .WithMany()
             .HasForeignKey(row => row.ReceptionId)
             .OnDelete(DeleteBehavior.Restrict);
@@ -183,12 +173,6 @@ public class TrackingDbContext(
             .HasOne(x => x.Content)
             .WithMany()
             .HasForeignKey(x => x.ContentId)
-            .OnDelete(DeleteBehavior.Restrict);
-        packet
-            .HasOne<PathStep>()
-            .WithMany()
-            .HasForeignKey(x => new { x.LastPathStepId, x.ContentId })
-            .HasPrincipalKey(x => new { x.Id, x.ContentId })
             .OnDelete(DeleteBehavior.Restrict);
         packet.HasIndex(x => x.PacketHash).IsUnique().HasDatabaseName("ux_packets_hash");
         packet.Property(x => x.ShortHash).HasMaxLength(43).UseCollation("C");
@@ -288,53 +272,6 @@ public class TrackingDbContext(
         tag.HasKey(x => new { x.ContentId, x.Tag });
         tag.Property(x => x.Tag).HasMaxLength(64).UseCollation("C");
         tag.HasIndex(x => new { x.Tag, x.ContentId });
-
-        var step = model.Entity<PathStep>();
-        step.ToTable("path_steps", table =>
-        {
-            table.HasCheckConstraint(
-                "ck_step_prefix",
-                "\"Width\" BETWEEN 1 AND 3 AND octet_length(\"Prefix\") = \"Width\""
-            );
-            table.HasCheckConstraint(
-                "ck_step_position",
-                "(\"ParentStepId\" IS NULL AND \"Position\" = 0) OR (\"ParentStepId\" IS NOT NULL AND \"Position\" > 0)"
-            );
-        });
-        step.HasKey(x => x.Id);
-        step.Property(x => x.Id).ValueGeneratedNever();
-        step.HasOne<StoredPacketContent>()
-            .WithMany()
-            .HasForeignKey(x => x.ContentId)
-            .OnDelete(DeleteBehavior.Restrict);
-        step.HasOne<PathStep>()
-            .WithMany()
-            .HasForeignKey(x => new { x.ParentStepId, x.ContentId })
-            .HasPrincipalKey(x => new { x.Id, x.ContentId })
-            .OnDelete(DeleteBehavior.Restrict);
-        step.HasIndex(x => new
-            {
-                x.ContentId,
-                x.ParentStepId,
-                x.Width,
-                x.Prefix,
-            })
-            .IsUnique()
-            .AreNullsDistinct(false);
-        step.HasIndex(x => x.Prefix);
-        var membership = model.Entity<PathStepCandidate>();
-        membership.ToTable("path_step_candidates");
-        membership.HasKey(x => new { x.PathStepId, x.MeshNodeId });
-        membership
-            .HasOne<PathStep>()
-            .WithMany()
-            .HasForeignKey(x => x.PathStepId)
-            .OnDelete(DeleteBehavior.Restrict);
-        membership
-            .HasOne<MeshNode>()
-            .WithMany()
-            .HasForeignKey(x => x.MeshNodeId)
-            .OnDelete(DeleteBehavior.Restrict);
 
         var channel = model.Entity<Chat.Channel>();
         channel.ToTable("channels", table =>
@@ -524,54 +461,6 @@ public class TrackingDbContext(
             .OnDelete(DeleteBehavior.Restrict);
         hearing.Property(x => x.LastHeardAt).HasColumnType("timestamp with time zone");
 
-        var segment = model.Entity<PacketPathHop>();
-        segment.ToTable("path_segments", table =>
-            table.HasCheckConstraint("ck_path_segment_position", "\"Position\" >= 0")
-        );
-        segment.HasKey(x => x.Id);
-        segment.Property(x => x.Id).ValueGeneratedNever();
-        segment
-            .HasOne<MeshPacket>()
-            .WithMany()
-            .HasForeignKey(x => x.PacketId)
-            .OnDelete(DeleteBehavior.Restrict);
-        segment
-            .HasOne(x => x.Step)
-            .WithMany()
-            .HasForeignKey(x => x.PathStepId)
-            .OnDelete(DeleteBehavior.Restrict);
-        segment.HasIndex(x => new { x.PacketId, x.Position }).IsUnique();
-        var candidate = model.Entity<PathHopCandidate>();
-        candidate.ToTable("path_segment_candidates");
-        candidate.HasKey(x => x.Id);
-        candidate.Property(x => x.Id).ValueGeneratedNever();
-        candidate.Property(x => x.Confidence).HasColumnType("candidate_confidence");
-        candidate.Property(x => x.Reasons).HasColumnType("candidate_reason[]");
-        candidate.Property(x => x.PathHopId).HasColumnName("PathSegmentId");
-        candidate.Property(x => x.MeshNodeId).HasColumnName("NodeInfoId");
-        candidate
-            .HasOne<PacketPathHop>()
-            .WithMany()
-            .HasForeignKey(x => new { x.PathHopId, x.PathStepId })
-            .HasPrincipalKey(x => new { x.Id, x.PathStepId })
-            .OnDelete(DeleteBehavior.Restrict)
-            .HasConstraintName("FK_path_segment_candidates_path_segments_PathSegmentId");
-        candidate
-            .HasOne(x => x.MeshNode)
-            .WithMany()
-            .HasForeignKey(x => x.MeshNodeId)
-            .OnDelete(DeleteBehavior.Restrict)
-            .HasConstraintName("FK_path_segment_candidates_node_information_NodeInfoId");
-        candidate
-            .HasIndex(x => new { x.PathHopId, x.MeshNodeId })
-            .IsUnique()
-            .HasDatabaseName("ux_candidate_segment_node");
-        candidate
-            .HasOne<PathStepCandidate>()
-            .WithMany()
-            .HasForeignKey(x => new { x.PathStepId, x.MeshNodeId })
-            .OnDelete(DeleteBehavior.Restrict);
-
         var observation = model.Entity<StoredNeighbourObservation>();
         observation.ToTable("neighbour_observations", table =>
         {
@@ -608,32 +497,6 @@ public class TrackingDbContext(
             .OnDelete(DeleteBehavior.Restrict);
         observation.HasIndex(x => new { x.SourcePacketId, x.ObserverId }).IsUnique();
         observation.HasIndex(x => x.FirstHopPrefix);
-
-        var support = model.Entity<StoredCandidateNeighbourSupport>();
-        support.ToTable("candidate_neighbour_supports");
-        support.HasKey(x => x.Id);
-        support.Property(x => x.Id).ValueGeneratedNever();
-        support
-            .HasOne<PathHopCandidate>()
-            .WithMany()
-            .HasForeignKey(x => x.CandidateId)
-            .OnDelete(DeleteBehavior.Cascade);
-        support
-            .HasOne<StoredNeighbourObservation>()
-            .WithMany()
-            .HasForeignKey(x => x.NeighbourObservationId)
-            .OnDelete(DeleteBehavior.Restrict);
-        support
-            .HasOne<PacketPathHop>()
-            .WithMany()
-            .HasForeignKey(x => x.AnchorSegmentId)
-            .OnDelete(DeleteBehavior.Restrict);
-        support
-            .HasOne<MeshPacketReception>()
-            .WithMany()
-            .HasForeignKey(x => x.TargetReceptionId)
-            .OnDelete(DeleteBehavior.Restrict);
-        support.HasIndex(x => x.NeighbourObservationId);
 
         var observer = model.Entity<StoredObserver>();
         observer.ToTable("observers", table =>

@@ -533,14 +533,6 @@ public partial class PathAssessmentIntegrationTests
             var observations = db.NeighbourObservations.Where(row =>
                 ids.Contains(row.SourceReceptionId)
             );
-            await db
-                .CandidateNeighbourSupports.Where(row =>
-                    (row.TargetReceptionId.HasValue && ids.Contains(row.TargetReceptionId.Value))
-                    || observations
-                        .Select(observation => observation.Id)
-                        .Contains(row.NeighbourObservationId)
-                )
-                .ExecuteDeleteAsync(token);
             await observations.ExecuteDeleteAsync(token);
             await db
                 .ReceptionPathAssessments.Where(row => ids.Contains(row.ReceptionId))

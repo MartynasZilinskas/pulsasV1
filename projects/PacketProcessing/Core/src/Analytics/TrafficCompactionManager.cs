@@ -140,9 +140,7 @@ public class TrafficCompactionManager(
                 r.PacketId != null
                 && !r.AdvertRejectionProcessed
                 && !r.Suppressed
-                && !db.ReceptionPathAssessments.Any(a =>
-                    a.ReceptionId == r.Id && a.HopsProjected && a.SummaryStored
-                ),
+                && !db.ReceptionPathAssessments.Any(a => a.ReceptionId == r.Id),
             cancellationToken
         );
 
@@ -237,7 +235,8 @@ public class TrafficCompactionManager(
         await CollectQualityAsync(db, floods, quality, cancellationToken);
         var participation =
             from r in floods
-            join h in ResolvedHopManager.Active(db, policy) on r.Id equals h.ReceptionId
+            where r.Packet!.PathPrefixWidth >= policy.MinimumBytes
+            join h in ResolvedHopManager.Unrestricted(db) on r.Id equals h.ReceptionId
             group new
             {
                 r.Id,

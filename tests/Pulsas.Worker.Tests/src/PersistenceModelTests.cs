@@ -47,9 +47,11 @@ public class PersistenceModelTests
         var ownership = Assert.Single(assessment.GetForeignKeys());
         Assert.Equal(typeof(MeshPacketReception), ownership.PrincipalEntityType.ClrType);
         Assert.Equal(DeleteBehavior.Restrict, ownership.DeleteBehavior);
-        var path = db.Model.FindEntityType(typeof(PathStep))!;
-        Assert.Null(path.FindProperty("CandidateNodeIds"));
-        Assert.Null(path.FindProperty("CandidateCatalogueFingerprint"));
+        var index = db.Model.FindEntityType(typeof(ResolvedHop))!;
+        Assert.Equal(
+            ["NodeId", "Position", "ReceptionId"],
+            index.GetProperties().Select(p => p.Name).Order()
+        );
     }
 
     [Fact]
@@ -60,7 +62,7 @@ public class PersistenceModelTests
             .Model.GetEntityTypes()
             .Where(entity => entity.FindProperty("Id") is not null)
             .ToArray();
-        Assert.Equal(20, entities.Length);
+        Assert.Equal(16, entities.Length);
         Assert.Single(entities, entity => entity.ClrType == typeof(IdentityGate));
         var hour = Assert.Single(entities, entity => entity.ClrType == typeof(TelemetryHour));
         Assert.Equal(
@@ -386,7 +388,9 @@ public class PersistenceModelTests
         Assert.Contains("geometry(Point,4326)", sql);
         Assert.Contains("geometry(MultiPolygon,4326)", sql);
         Assert.Contains("timestamp with time zone", sql);
-        Assert.Contains("candidate_reason[]", sql);
+        Assert.DoesNotContain("candidate_reason[]", sql);
+        Assert.DoesNotContain("CREATE TABLE path_steps", sql);
+        Assert.DoesNotContain("CREATE TABLE path_segments", sql);
         Assert.Contains("CREATE TABLE packet_scope_candidates", sql);
         Assert.Contains("CREATE TABLE transport_scopes", sql);
         Assert.DoesNotContain("IdentityHash", sql);

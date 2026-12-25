@@ -409,12 +409,6 @@ public partial class IdentityDeletionManager(
                 set => set.SetProperty(n => n.LatestAdvertPacketId, (Guid?)null),
                 cancellationToken
             );
-        await db
-            .PathHopCandidates.Where(c => c.MeshNodeId == plan.Node)
-            .ExecuteDeleteAsync(cancellationToken);
-        await db
-            .PathStepCandidates.Where(c => c.MeshNodeId == plan.Node)
-            .ExecuteDeleteAsync(cancellationToken);
         if (
             await PacketRetentionManager.RetireAsync(
                 db,

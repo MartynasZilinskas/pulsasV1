@@ -235,7 +235,7 @@ public partial class PathAssessmentIntegrationTests
         Assert.Equal(3, totals.GetProperty("Receptions").GetInt32());
         Assert.Equal(2, totals.GetProperty("Payloads").GetInt32());
         Assert.Equal(2, await db.ObserverTrafficHours.CountAsync(token));
-        await ResolvedHopProjection.BackfillAsync(db, true, token);
+        await ResolvedHopProjection.RebuildAsync(db, token);
         Assert.False(await TrafficCoverage.Complete(db).AnyAsync(token));
         var late = new DuringHourSave(async cancellationToken =>
         {

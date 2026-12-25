@@ -74,6 +74,7 @@ public class PathAssessmentMigrationTests
             await migrator.MigrateAsync("20261201172127_MapOptimisticPacketWrites", token);
             Assert.Equal(before, await RowsAsync(db, token));
             await AssertChatPayloadCutoverAsync(db, token);
+            await db.Database.MigrateAsync(token);
             Assert.Empty(await db.ReceptionPathAssessments.ToArrayAsync(token));
             Assert.False(db.Database.HasPendingModelChanges());
         }
@@ -120,6 +121,17 @@ public class PathAssessmentMigrationTests
             token
         );
         var expected = JsonNode.Parse(await RowsAsync(db, token))!;
+        foreach (var reception in expected["receptions"]!.AsArray())
+        {
+            reception!["AdvertRejectionProcessed"] = false;
+            reception["TrafficCompacted"] = false;
+            reception["FirstHopInvalidated"] = false;
+            reception["Suppressed"] = false;
+        }
+        foreach (var row in expected["contents"]!.AsArray().Concat(expected["packets"]!.AsArray()))
+        {
+            row!["RetentionDeferred"] = false;
+        }
         foreach (var observer in expected["observers"]!.AsArray())
         {
             observer!["LastStatusAt"] = null;
@@ -128,7 +140,9 @@ public class PathAssessmentMigrationTests
             observer["ClientVersion"] = null;
             observer["DeviceUptimeSeconds"] = null;
         }
-        await db.Database.MigrateAsync(token);
+        // This historical comparison reads the path tables retired by CompactReceptionPaths.
+        const string beforeCompactPaths = "20261225000236_HourlyQualityDetail";
+        await db.Database.MigrateAsync(beforeCompactPaths, token);
         var migrated = await RowsAsync(db, token);
         Assert.True(JsonNode.DeepEquals(expected, JsonNode.Parse(migrated)));
         Assert.False(await db.PacketContents.AnyAsync(c => c.DisplayAlias != null, token));
@@ -157,7 +171,7 @@ public class PathAssessmentMigrationTests
             Assert.Equal("claimed", row.Message.ClaimedSenderName);
             Assert.Equal(Instant.FromUtc(2026, 11, 2, 0, 0), row.Message.SentAt);
         });
-        await db.Database.MigrateAsync(token);
+        await db.Database.MigrateAsync(beforeCompactPaths, token);
         Assert.Equal(migrated, await RowsAsync(db, token));
         Assert.Equal(7, await db.ChatMessages.CountAsync(token));
     }

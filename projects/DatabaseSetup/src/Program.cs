@@ -79,14 +79,21 @@ else
     var reload = builder.Configuration.GetValue<bool>("ReloadGeography");
     if (!reload)
     {
+        var applied = (
+            await database.Database.GetAppliedMigrationsAsync(cancellation.Token)
+        ).ToArray();
+        if (applied.Length > 0 && !applied.Contains("20261225021635_CompactReceptionPaths"))
+        {
+            throw new InvalidOperationException(
+                "Compact reception paths require a fresh database. Existing assessments cannot be migrated."
+            );
+        }
         await database.Database.MigrateAsync(cancellation.Token);
-        await PathAssessmentSummaryBackfill.ConvertAsync(database, cancellation.Token);
         await ObserverNodes.BackfillAsync(database, cancellation.Token);
-        await ResolvedHopProjection.BackfillAsync(
-            database,
-            builder.Configuration.GetValue<bool>("RebuildResolvedHops"),
-            cancellation.Token
-        );
+        if (builder.Configuration.GetValue<bool>("RebuildResolvedHops"))
+        {
+            await ResolvedHopProjection.RebuildAsync(database, cancellation.Token);
+        }
         Console.WriteLine("Pulsas database migrations applied.");
     }
     if (builder.Configuration["GeographyCatalogue"] is { } path)

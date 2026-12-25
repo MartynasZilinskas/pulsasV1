@@ -1,213 +1,48 @@
-using System.Buffers.Binary;
 using System.Collections.Immutable;
 using System.Text.Json;
-using System.Text.Json.Serialization;
 using Pulsas.PacketProcessing.Contracts.Paths;
 using static Pulsas.PacketProcessing.Contracts.Paths.IReceptionReadManager;
 
 namespace Pulsas.PacketProcessing.Core.Paths;
 
-// Storage format, independent of the assessment policy. New snapshots store only
-// the assessment summary: outcomes, candidates, selections and aggregated
-// directional support counts. Old compact snapshots (format 1) and plain results
-// remain readable and are converted once by DatabaseSetup. Individual supporting
-// observations are never retained, so a snapshot does not grow with history.
+// Compact storage for one assessment. The packet owns the path width and prefixes, so
+// only the result of each hop position is stored. Candidate identities, public keys and
+// aggregated directed credits are stored once per assessment and referenced by index;
+// repeated hops and shared endpoints never repeat their keys or counts, and individual
+// supporting observations are never retained.
 internal static class PathAssessmentSnapshot
 {
-    private const int LegacyCompactFormat = 1;
-    private const int SummaryFormat = 2;
-    private const int LegacyRecordBytes = 4 * 16 + 4;
+    private const int CurrentFormat = 3;
     private static readonly JsonSerializerOptions ReadOptions = new()
     {
         RespectRequiredConstructorParameters = true,
         RespectNullableAnnotations = true,
     };
 
-    private record Snapshot(int Format, AssessmentSummary Summary);
-
-    private record Probe(int? Format = null);
-
-    private record Edge(
-        string FromKey,
-        string ToKey,
-        PathNeighbourSupportBasis Basis,
-        PathNeighbourSupportSide Side
-    );
-
-    private record LegacyCompact(AssessmentSummary Summary, Edge[] Edges, byte[] Evidence);
-
-    private record LegacyAssessment(
-        PathAssessmentKind PathKind,
+    private record Snapshot(
+        int Format,
+        PathAssessmentKind Kind,
         PathAssessmentStatus Status,
-        LegacyHop[] Hops
+        string[] Keys,
+        Identity[] Identities,
+        Support[] Supports,
+        Hop[] Hops
     );
 
-    private record LegacyHop(
-        int Position,
-        int Width,
-        string Prefix,
-        PathHopOutcome Outcome,
-        LegacyCandidate[] Candidates
-    );
+    private record Identity(Guid Id, int Key);
 
-    private record LegacyCandidate(
-        Guid NodeId,
-        string PublicKey,
-        PathCandidateConfidence Confidence,
-        bool Selected,
-        PathCandidateReason[] Reasons,
-        [property: JsonConverter(typeof(LegacySupportConverter))]
-            ImmutableArray<PathNeighbourSupport> Supports
-    );
+    private record Support(int From, int To, PathNeighbourSupportBasis Basis, int Count);
 
-    internal static string Write(PathAssessmentResult result) =>
-        JsonSerializer.Serialize(new Snapshot(SummaryFormat, Summarize(result)));
+    private record Hop(PathHopOutcome Outcome, bool Unique, int? Selected, Candidate[] Candidates);
 
-    // Live reads use this. Only converted summaries reach a live read, so it
-    // deserializes once and never probes or decodes the old evidence archive.
-    internal static AssessmentSummary Read(string json)
-    {
-        var snapshot = JsonSerializer.Deserialize<Snapshot>(json, ReadOptions)
-            ?? throw new JsonException("Missing assessment.");
-        if (snapshot.Format != SummaryFormat)
-        {
-            throw new JsonException("Live path assessment is not a summary.");
-        }
-        Validate(snapshot.Summary);
-        return snapshot.Summary;
-    }
+    // Side is implied by the list: an incoming credit belongs to the candidate at To,
+    // an outgoing credit to the candidate at From.
+    private record Candidate(int Identity, int[] Incoming, int[] Outgoing);
 
-    // Administrative revision (identity deletion) needs the original directional
-    // anchors even from an unconverted snapshot. This may decode an old archive.
-    internal static PathAssessmentResult Restore(string json) => ToResult(ReadCore(json));
+    internal static string Write(PathAssessmentResult result) => Write(Summarize(result));
 
-    // DatabaseSetup conversion. Returns the summary-only snapshot text.
-    internal static string ConvertToSummary(string json) =>
-        JsonSerializer.Serialize(new Snapshot(SummaryFormat, ReadCore(json)));
-
-    private static AssessmentSummary ReadCore(string json)
-    {
-        var probe = JsonSerializer.Deserialize<Probe>(json, ReadOptions);
-        if (probe is null)
-        {
-            throw new JsonException("Missing path assessment.");
-        }
-        if (probe.Format is null)
-        {
-            var summary = Summarize(ReadLegacy(json));
-            Validate(summary);
-            return summary;
-        }
-        return probe.Format switch
-        {
-            SummaryFormat => Read(json),
-            LegacyCompactFormat => ReadLegacyCompact(json),
-            _ => throw new JsonException("Unknown path assessment format."),
-        };
-    }
-
-    private static AssessmentSummary ReadLegacyCompact(string json)
-    {
-        var legacy = JsonSerializer.Deserialize<LegacyCompact>(json, ReadOptions)
-            ?? throw new JsonException("Missing assessment.");
-        if (
-            legacy.Summary is null
-            || legacy.Summary.Hops.IsDefault
-            || legacy.Edges is null
-            || legacy.Evidence is null
-            || legacy.Edges.Any(edge =>
-                edge is null || !Enum.IsDefined(edge.Basis) || !Enum.IsDefined(edge.Side)
-            )
-        )
-        {
-            throw new JsonException("Invalid support edge.");
-        }
-        var evidence = legacy.Evidence;
-        var offset = 0;
-        var hops = ImmutableArray.CreateBuilder<HopSummary>();
-        foreach (var hop in legacy.Summary.Hops)
-        {
-            if (hop is null)
-            {
-                throw new JsonException("Missing hop.");
-            }
-            var candidates = ImmutableArray.CreateBuilder<CandidateSummary>();
-            foreach (var candidate in hop.Candidates)
-            {
-                if (
-                    candidate is null
-                    || candidate.SupportCount < 0
-                    || candidate.SupportCount > (evidence.Length - offset) / LegacyRecordBytes
-                )
-                {
-                    throw new JsonException("Invalid candidate.");
-                }
-                var supports = new Dictionary<SupportKey, int>();
-                for (var i = 0; i < candidate.SupportCount; i++, offset += LegacyRecordBytes)
-                {
-                    var index = BinaryPrimitives.ReadInt32LittleEndian(
-                        evidence.AsSpan(offset + 64)
-                    );
-                    if ((uint)index >= legacy.Edges.Length)
-                    {
-                        throw new JsonException("Unknown support edge.");
-                    }
-                    var edge = legacy.Edges[index];
-                    var key =
-                        edge.Side == PathNeighbourSupportSide.Incoming ? edge.ToKey : edge.FromKey;
-                    if (key != candidate.PublicKey)
-                    {
-                        throw new JsonException("Support does not belong to this candidate.");
-                    }
-                    var support = new SupportKey(edge.FromKey, edge.ToKey, edge.Basis, edge.Side);
-                    supports[support] = supports.GetValueOrDefault(support) + 1;
-                }
-                candidates.Add(candidate with { Supports = [.. Aggregate(supports)] });
-            }
-            hops.Add(hop with { Candidates = candidates.ToImmutable() });
-        }
-        if (offset != evidence.Length)
-        {
-            throw new JsonException("Invalid support evidence.");
-        }
-        var summary = legacy.Summary with { Hops = hops.ToImmutable() };
-        Validate(summary);
-        return summary;
-    }
-
-    private static PathAssessmentResult ReadLegacy(string json)
-    {
-        var legacy = JsonSerializer.Deserialize<LegacyAssessment>(json, ReadOptions)
-            ?? throw new JsonException("Missing assessment.");
-        if (legacy.Hops is null || legacy.Hops.Any(h => h is null || h.Candidates is null))
-        {
-            throw new JsonException("Missing hop or candidate.");
-        }
-        return new(
-            legacy.PathKind,
-            legacy.Status,
-            [
-                .. legacy.Hops.Select(hop => new PathHopAssessment(
-                    hop.Position,
-                    hop.Width,
-                    hop.Prefix,
-                    hop.Outcome,
-                    [
-                        .. hop.Candidates.Select(candidate => new PathCandidateAssessment(
-                            candidate.NodeId,
-                            candidate.PublicKey,
-                            candidate.Confidence,
-                            candidate.Selected,
-                            [.. candidate.Reasons ?? []],
-                            candidate.Supports.IsDefault
-                                ? ImmutableArray<PathNeighbourSupport>.Empty
-                                : candidate.Supports
-                        )),
-                    ]
-                )),
-            ]
-        );
-    }
+    internal static string Write(AssessmentSummary summary) =>
+        JsonSerializer.Serialize(Encode(summary));
 
     internal static AssessmentSummary Summarize(PathAssessmentResult result) =>
         new(
@@ -220,21 +55,208 @@ internal static class PathAssessmentSnapshot
                     hop.Prefix,
                     hop.Outcome,
                     [
-                        .. hop.Candidates.Select(c => new CandidateSummary(
-                            c.NodeId,
-                            c.PublicKey,
-                            c.Confidence,
-                            c.Selected,
-                            c.Reasons,
-                            c.Supports.IsDefault ? 0 : c.Supports.Sum(s => s.Count),
-                            c.Supports.IsDefault
+                        .. hop.Candidates.Select(candidate => new CandidateSummary(
+                            candidate.NodeId,
+                            candidate.PublicKey,
+                            candidate.Confidence,
+                            candidate.Selected,
+                            candidate.Reasons,
+                            candidate.Supports.IsDefaultOrEmpty
+                                ? 0
+                                : candidate.Supports.Sum(support => support.Count),
+                            candidate.Supports.IsDefault
                                 ? ImmutableArray<PathNeighbourSupport>.Empty
-                                : c.Supports
+                                : candidate.Supports
                         )),
                     ]
                 )),
             ]
         );
+
+    // The packet supplies the canonical width and prefix list; hop order is position.
+    // Prefixes may be omitted when the assessment has no hops (unsupported kinds and
+    // traces); otherwise they must match the stored hop count.
+    internal static AssessmentSummary Read(string json, int width, string[]? prefixes)
+    {
+        var snapshot = JsonSerializer.Deserialize<Snapshot>(json, ReadOptions)
+            ?? throw new JsonException("Missing path assessment.");
+        if (snapshot.Format != CurrentFormat)
+        {
+            throw new JsonException("Unknown path assessment format.");
+        }
+        if (
+            snapshot.Keys is null
+            || snapshot.Identities is null
+            || snapshot.Supports is null
+            || snapshot.Hops is null
+        )
+        {
+            throw new JsonException("Missing assessment data.");
+        }
+        if (!Enum.IsDefined(snapshot.Kind) || !Enum.IsDefined(snapshot.Status))
+        {
+            throw new JsonException("Invalid assessment.");
+        }
+        if (
+            snapshot.Hops.Length > 0
+            && (prefixes is null || prefixes.Length != snapshot.Hops.Length)
+        )
+        {
+            throw new JsonException("Assessment does not match the recorded path.");
+        }
+        if (prefixes is not null && prefixes.Any(prefix => prefix is null))
+        {
+            throw new JsonException("Missing hop prefix.");
+        }
+        foreach (var key in snapshot.Keys)
+        {
+            if (key is null)
+            {
+                throw new JsonException("Missing key.");
+            }
+        }
+        foreach (var support in snapshot.Supports)
+        {
+            if (
+                support is null
+                || (uint)support.From >= (uint)snapshot.Keys.Length
+                || (uint)support.To >= (uint)snapshot.Keys.Length
+                || !Enum.IsDefined(support.Basis)
+                || support.Count <= 0
+            )
+            {
+                throw new JsonException("Invalid support.");
+            }
+        }
+
+        var hops = ImmutableArray.CreateBuilder<HopSummary>(snapshot.Hops.Length);
+        for (var position = 0; position < snapshot.Hops.Length; position++)
+        {
+            var hop = snapshot.Hops[position] ?? throw new JsonException("Missing hop.");
+            if (hop.Candidates is null || !Enum.IsDefined(hop.Outcome))
+            {
+                throw new JsonException("Invalid hop.");
+            }
+            var candidates = ImmutableArray.CreateBuilder<CandidateSummary>(hop.Candidates.Length);
+            foreach (var occurrence in hop.Candidates)
+            {
+                if (
+                    occurrence is null
+                    || (uint)occurrence.Identity >= (uint)snapshot.Identities.Length
+                )
+                {
+                    throw new JsonException("Unknown candidate identity.");
+                }
+                var identity = snapshot.Identities[occurrence.Identity];
+                if (identity is null || (uint)identity.Key >= (uint)snapshot.Keys.Length)
+                {
+                    throw new JsonException("Invalid candidate identity.");
+                }
+                var credits = ImmutableArray.CreateBuilder<PathNeighbourSupport>();
+                AddCredits(
+                    occurrence.Incoming,
+                    identity.Key,
+                    PathNeighbourSupportSide.Incoming,
+                    snapshot,
+                    credits
+                );
+                AddCredits(
+                    occurrence.Outgoing,
+                    identity.Key,
+                    PathNeighbourSupportSide.Outgoing,
+                    snapshot,
+                    credits
+                );
+                var reasons = ImmutableArray.CreateBuilder<PathCandidateReason>();
+                reasons.Add(PathCandidateReason.PrefixMatch);
+                if (hop.Unique)
+                {
+                    reasons.Add(PathCandidateReason.UniqueKnownPrefixMatch);
+                }
+                if (credits.Count > 0)
+                {
+                    reasons.Add(PathCandidateReason.NeighbourSupport);
+                }
+                candidates.Add(
+                    new CandidateSummary(
+                        identity.Id,
+                        snapshot.Keys[identity.Key],
+                        credits.Count > 0
+                            ? PathCandidateConfidence.Strong
+                            : PathCandidateConfidence.Weak,
+                        false,
+                        reasons.ToImmutable(),
+                        credits.Sum(credit => credit.Count),
+                        credits.ToImmutable()
+                    )
+                );
+            }
+            if (hop.Selected is { } selected)
+            {
+                if (
+                    (uint)selected >= (uint)candidates.Count
+                    || candidates[selected].Confidence != PathCandidateConfidence.Strong
+                )
+                {
+                    throw new JsonException("Selected candidate is not strong.");
+                }
+                candidates[selected] = candidates[selected] with { Selected = true };
+            }
+            hops.Add(
+                new HopSummary(
+                    position,
+                    width,
+                    prefixes![position],
+                    hop.Outcome,
+                    candidates.ToImmutable()
+                )
+            );
+        }
+        return new(snapshot.Kind, snapshot.Status, hops.ToImmutable());
+    }
+
+    internal static PathAssessmentResult Restore(string json, int width, string[]? prefixes) =>
+        ToResult(Read(json, width, prefixes));
+
+    private static void AddCredits(
+        int[] references,
+        int identityKey,
+        PathNeighbourSupportSide side,
+        Snapshot snapshot,
+        ImmutableArray<PathNeighbourSupport>.Builder credits
+    )
+    {
+        if (references is null)
+        {
+            throw new JsonException("Missing support references.");
+        }
+        var seen = new HashSet<int>();
+        foreach (var reference in references)
+        {
+            if ((uint)reference >= (uint)snapshot.Supports.Length || !seen.Add(reference))
+            {
+                throw new JsonException("Malformed support reference.");
+            }
+            var support = snapshot.Supports[reference];
+            if (
+                side == PathNeighbourSupportSide.Incoming
+                    ? support.To != identityKey
+                    : support.From != identityKey
+            )
+            {
+                throw new JsonException("Support does not belong to this candidate.");
+            }
+            credits.Add(
+                new PathNeighbourSupport(
+                    snapshot.Keys[support.From],
+                    snapshot.Keys[support.To],
+                    support.Basis,
+                    side,
+                    support.Count
+                )
+            );
+        }
+    }
 
     private static PathAssessmentResult ToResult(AssessmentSummary summary) =>
         new(
@@ -262,187 +284,96 @@ internal static class PathAssessmentSnapshot
             ]
         );
 
-    private static void Validate(AssessmentSummary summary)
+    private static Snapshot Encode(AssessmentSummary summary)
     {
-        if (
-            summary.Hops.IsDefault
-            || !Enum.IsDefined(summary.PathKind)
-            || !Enum.IsDefined(summary.Status)
-        )
+        var keys = new List<string>();
+        var keyIndexes = new Dictionary<string, int>(StringComparer.Ordinal);
+        var identities = new List<Identity>();
+        var identityIndexes = new Dictionary<(Guid Id, string Key), int>();
+        var supports = new List<Support>();
+        var supportIndexes =
+            new Dictionary<(int From, int To, PathNeighbourSupportBasis Basis, int Count), int>();
+        var hops = new Hop[summary.Hops.Length];
+
+        int Key(string value)
         {
-            throw new JsonException("Invalid assessment.");
-        }
-        foreach (var hop in summary.Hops)
-        {
-            if (
-                hop is null
-                || hop.Candidates.IsDefault
-                || !Enum.IsDefined(hop.Outcome)
-                || hop.Width < 0
-                || hop.Prefix is null
-            )
+            if (!keyIndexes.TryGetValue(value, out var index))
             {
-                throw new JsonException("Invalid hop.");
+                index = keys.Count;
+                keys.Add(value);
+                keyIndexes[value] = index;
             }
-            foreach (var candidate in hop.Candidates)
+            return index;
+        }
+
+        for (var position = 0; position < hops.Length; position++)
+        {
+            var hop = summary.Hops[position];
+            if (hop.Position != position)
             {
-                if (
-                    candidate is null
-                    || candidate.PublicKey is null
-                    || !Enum.IsDefined(candidate.Confidence)
-                    || candidate.SupportCount < 0
-                    || candidate.Reasons.IsDefault
-                    || candidate.Reasons.Any(reason => !Enum.IsDefined(reason))
-                )
+                throw new InvalidOperationException("Hops must be stored in path order.");
+            }
+            var unique = hop.Candidates.Any(candidate =>
+                !candidate.Reasons.IsDefault
+                && candidate.Reasons.Contains(PathCandidateReason.UniqueKnownPrefixMatch)
+            );
+            int? selected = null;
+            var candidates = new Candidate[hop.Candidates.Length];
+            for (var index = 0; index < candidates.Length; index++)
+            {
+                var candidate = hop.Candidates[index];
+                if (candidate.Selected)
                 {
-                    throw new JsonException("Invalid candidate.");
-                }
-                if (candidate.Supports.IsDefault)
-                {
-                    if (candidate.SupportCount > 0)
+                    if (selected is not null)
                     {
-                        throw new JsonException(
-                            "Missing support details for a credited candidate."
+                        throw new InvalidOperationException(
+                            "A hop has more than one selected candidate."
                         );
                     }
-                    continue;
+                    selected = index;
                 }
-                var count = 0;
+                var identity = (candidate.NodeId, candidate.PublicKey);
+                if (!identityIndexes.TryGetValue(identity, out var identityIndex))
+                {
+                    identityIndex = identities.Count;
+                    identities.Add(new Identity(identity.NodeId, Key(identity.PublicKey)));
+                    identityIndexes[identity] = identityIndex;
+                }
+                var incoming = new List<int>();
+                var outgoing = new List<int>();
                 foreach (var support in candidate.Supports)
                 {
-                    if (
-                        support is null
-                        || support.FromKey is null
-                        || support.ToKey is null
-                        || !Enum.IsDefined(support.Basis)
-                        || !Enum.IsDefined(support.Side)
-                        || support.Count <= 0
-                    )
+                    var credit = (
+                        Key(support.FromKey),
+                        Key(support.ToKey),
+                        support.Basis,
+                        support.Count
+                    );
+                    if (!supportIndexes.TryGetValue(credit, out var creditIndex))
                     {
-                        throw new JsonException("Invalid support.");
+                        creditIndex = supports.Count;
+                        supports.Add(
+                            new Support(credit.Item1, credit.Item2, credit.Item3, credit.Item4)
+                        );
+                        supportIndexes[credit] = creditIndex;
                     }
-                    if (
-                        (
-                            support.Side == PathNeighbourSupportSide.Incoming
-                            && support.ToKey != candidate.PublicKey
-                        )
-                        || (
-                            support.Side == PathNeighbourSupportSide.Outgoing
-                            && support.FromKey != candidate.PublicKey
-                        )
-                    )
-                    {
-                        throw new JsonException("Support does not belong to this candidate.");
-                    }
-                    count += support.Count;
+                    var references =
+                        support.Side == PathNeighbourSupportSide.Incoming ? incoming : outgoing;
+                    references.Add(creditIndex);
                 }
-                if (count != candidate.SupportCount)
-                {
-                    throw new JsonException("Support counts do not match.");
-                }
+                candidates[index] = new Candidate(identityIndex, [.. incoming], [.. outgoing]);
             }
-        }
-    }
-
-    private readonly record struct SupportKey(
-        string FromKey,
-        string ToKey,
-        PathNeighbourSupportBasis Basis,
-        PathNeighbourSupportSide Side
-    );
-
-    private static IEnumerable<PathNeighbourSupport> Aggregate(
-        Dictionary<SupportKey, int> supports
-    ) =>
-        supports
-            .OrderBy(pair => pair.Key.FromKey, StringComparer.Ordinal)
-            .ThenBy(pair => pair.Key.ToKey, StringComparer.Ordinal)
-            .ThenBy(pair => pair.Key.Side)
-            .ThenBy(pair => pair.Key.Basis)
-            .Select(pair => new PathNeighbourSupport(
-                pair.Key.FromKey,
-                pair.Key.ToKey,
-                pair.Key.Basis,
-                pair.Key.Side,
-                pair.Value
-            ));
-
-    // Plain historical snapshots list every supporting observation inline. Count
-    // the directional anchors without constructing per-observation objects.
-    private sealed class LegacySupportConverter
-        : JsonConverter<ImmutableArray<PathNeighbourSupport>>
-    {
-        public override ImmutableArray<PathNeighbourSupport> Read(
-            ref Utf8JsonReader reader,
-            Type typeToConvert,
-            JsonSerializerOptions options
-        )
-        {
-            if (reader.TokenType != JsonTokenType.StartArray)
-            {
-                throw new JsonException("Expected support records.");
-            }
-            var supports = new Dictionary<SupportKey, int>();
-            while (reader.Read() && reader.TokenType != JsonTokenType.EndArray)
-            {
-                if (reader.TokenType != JsonTokenType.StartObject)
-                {
-                    throw new JsonException("Expected a support record.");
-                }
-                string? from = null;
-                string? to = null;
-                PathNeighbourSupportBasis? basis = null;
-                PathNeighbourSupportSide? side = null;
-                while (reader.Read() && reader.TokenType != JsonTokenType.EndObject)
-                {
-                    if (reader.TokenType != JsonTokenType.PropertyName)
-                    {
-                        throw new JsonException("Expected a support property.");
-                    }
-                    var name = reader.GetString();
-                    if (!reader.Read())
-                    {
-                        throw new JsonException("Missing support value.");
-                    }
-                    switch (name)
-                    {
-                        case "FromKey":
-                            from = reader.GetString();
-                            break;
-                        case "ToKey":
-                            to = reader.GetString();
-                            break;
-                        case "Basis":
-                            basis = Parse<PathNeighbourSupportBasis>(reader.GetString());
-                            break;
-                        case "Side":
-                            side = Parse<PathNeighbourSupportSide>(reader.GetString());
-                            break;
-                        default:
-                            reader.Skip();
-                            break;
-                    }
-                }
-                if (from is null || to is null || basis is null || side is null)
-                {
-                    throw new JsonException("Invalid support record.");
-                }
-                var key = new SupportKey(from, to, basis.Value, side.Value);
-                supports[key] = supports.GetValueOrDefault(key) + 1;
-            }
-            return [.. Aggregate(supports)];
+            hops[position] = new Hop(hop.Outcome, unique, selected, candidates);
         }
 
-        private static T Parse<T>(string? value)
-            where T : struct, Enum =>
-            Enum.TryParse<T>(value, out var parsed) && Enum.IsDefined(parsed)
-                ? parsed
-                : throw new JsonException("Invalid support value.");
-
-        public override void Write(
-            Utf8JsonWriter writer,
-            ImmutableArray<PathNeighbourSupport> value,
-            JsonSerializerOptions options
-        ) => throw new NotSupportedException("Legacy support records are read-only.");
+        return new(
+            CurrentFormat,
+            summary.PathKind,
+            summary.Status,
+            [.. keys],
+            [.. identities],
+            [.. supports],
+            hops
+        );
     }
 }

@@ -79,7 +79,6 @@ public class PathAssessmentManager(TrackingDbContext database, IClock clock, Hop
         Option
             .FromNullable(reception.Packet)
             .Select(storedPacket => new ReceptionPacket(
-                storedPacket.Id,
                 storedPacket.ContentId,
                 [.. storedPacket.RawPacket],
                 Convert.ToHexStringLower(reception.Observer.PublicKey),
@@ -146,6 +145,7 @@ public class PathAssessmentManager(TrackingDbContext database, IClock clock, Hop
         await advertiser
             .Select(key => StageObservationAsync(reception, frame, key, cancellationToken))
             .GetOrElse(() => Task.CompletedTask);
+        var summary = PathAssessmentSnapshot.Summarize(result);
         database.ReceptionPathAssessments.Add(
             new ReceptionPathAssessment
             {
@@ -153,17 +153,10 @@ public class PathAssessmentManager(TrackingDbContext database, IClock clock, Hop
                 AssessedAt = assessedAt,
                 PolicyVersion = policyVersion,
                 AdmitsNeighbourEvidence = advertiser != Option<string>.None,
-                Result = PathAssessmentSnapshot.Write(result),
-                HopsProjected = true,
-                SummaryStored = true,
+                Result = PathAssessmentSnapshot.Write(summary),
             }
         );
-        if (result.Status is PathAssessmentStatus.Resolved or PathAssessmentStatus.Partial)
-        {
-            database.ResolvedHops.AddRange(
-                ResolvedHopProjection.Select(reception.Id, PathAssessmentSnapshot.Summarize(result))
-            );
-        }
+        database.ResolvedHops.AddRange(ResolvedHopProjection.Select(reception.Id, summary));
 
         try
         {
@@ -222,7 +215,6 @@ public class PathAssessmentManager(TrackingDbContext database, IClock clock, Hop
                 Convert.ToHexStringLower(frame.Path.AsSpan(i * frame.PathWidth, frame.PathWidth))
             )
             .ToImmutableArray();
-        await AttachPathAsync(packet, frame, prefixes, cancellationToken);
         if (frame.PathWidth < policy.MinimumBytes)
         {
             return
@@ -444,63 +436,6 @@ public class PathAssessmentManager(TrackingDbContext database, IClock clock, Hop
         );
     }
 
-    private async Task AttachPathAsync(
-        ReceptionPacket packet,
-        MeshCorePacket frame,
-        ImmutableArray<string> prefixes,
-        CancellationToken cancellationToken
-    )
-    {
-        var steps = await database
-            .PathSteps.Where(s => s.ContentId == packet.ContentId)
-            .ToListAsync(cancellationToken);
-        var existing = await database
-            .PathHops.Where(h => h.PacketId == packet.PacketId)
-            .ToListAsync(cancellationToken);
-        Guid? parent = null;
-        for (short position = 0; position < prefixes.Length; position++)
-        {
-            var bytes = Convert.FromHexString(prefixes[position]);
-            var step = steps.SingleOrDefault(s =>
-                s.ParentStepId == parent
-                && s.Width == frame.PathWidth
-                && s.Prefix.AsSpan().SequenceEqual(bytes)
-            );
-            if (step is null)
-            {
-                step = new PathStep
-                {
-                    Id = GuidV7.Create(clock),
-                    ContentId = packet.ContentId,
-                    ParentStepId = parent,
-                    Position = position,
-                    Width = (short)frame.PathWidth,
-                    Prefix = bytes,
-                };
-                steps.Add(step);
-                database.PathSteps.Add(step);
-            }
-            if (!existing.Any(h => h.Position == position))
-            {
-                database.PathHops.Add(
-                    new PacketPathHop
-                    {
-                        Id = GuidV7.Create(clock),
-                        PacketId = packet.PacketId,
-                        Position = position,
-                        PathStepId = step.Id,
-                    }
-                );
-            }
-            parent = step.Id;
-        }
-        var stored = await database.MeshPackets.SingleAsync(
-            p => p.Id == packet.PacketId,
-            cancellationToken
-        );
-        stored.LastPathStepId = parent;
-    }
-
     private async Task StageObservationAsync(
         MeshPacketReception reception,
         MeshCorePacket frame,
@@ -720,7 +655,6 @@ public class PathAssessmentManager(TrackingDbContext database, IClock clock, Hop
             : Option<string>.None;
 
     private record ReceptionPacket(
-        Guid PacketId,
         Guid ContentId,
         ImmutableArray<byte> RawPacket,
         string ObserverKey,

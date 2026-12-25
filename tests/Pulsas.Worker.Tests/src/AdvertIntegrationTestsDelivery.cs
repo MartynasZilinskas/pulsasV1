@@ -1224,20 +1224,6 @@ public partial class AdvertIntegrationTestsDelivery(GeographyDatabase geographyD
             .NeighbourObservations.Where(row => receptions.Contains(row.SourceReceptionId))
             .ExecuteDeleteAsync();
         await database
-            .MeshPackets.Where(row => packetIds.Contains(row.Id))
-            .ExecuteUpdateAsync(setters =>
-                setters.SetProperty(row => row.LastPathStepId, (Guid?)null)
-            );
-        await database.PathHops.Where(row => packetIds.Contains(row.PacketId)).ExecuteDeleteAsync();
-        var steps = await database
-            .PathSteps.Where(row => contentIds.Contains(row.ContentId))
-            .OrderByDescending(row => row.Position)
-            .ToArrayAsync();
-        foreach (var step in steps)
-        {
-            await database.PathSteps.Where(row => row.Id == step.Id).ExecuteDeleteAsync();
-        }
-        await database
             .MeshPacketReceptions.Where(row => receptions.Contains(row.Id))
             .ExecuteDeleteAsync();
         foreach (var node in nodes)

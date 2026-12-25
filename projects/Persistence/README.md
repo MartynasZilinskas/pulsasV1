@@ -2,9 +2,14 @@
 
 ## Schema and cutovers
 
-Use the existing DatabaseSetup resource to migrate the retained development
-database. Keep its credentials and volume paired. Do not use `EnsureCreated` or
-reset the volume to update the schema. `TrackingDbContextFactory` is for design
+`CompactReceptionPaths` requires a fresh database. DatabaseSetup refuses an
+existing pre-cutover schema. Do not bypass it with `dotnet ef database update`:
+that drops the old path tables without converting historical assessments.
+Keep the old database separately if you need its history.
+
+For subsequent migrations, use DatabaseSetup. Keep credentials and volume
+paired. Do not use `EnsureCreated` or reset the volume to update the schema.
+`TrackingDbContextFactory` is for design
 time, not for connecting to that database. Inspect generated migrations first:
 
 ```sh
@@ -21,24 +26,15 @@ dotnet ef migrations has-pending-model-changes --project projects/Persistence --
   not backfilled. A snapshot represents processing-time knowledge, not historical
   replay. Don't infer a route from coordinates, unverified associations, or an
   absent assessment.
-- `ResolvedHops`: stop older Worker writers before running DatabaseSetup. It
-  indexes previously saved selections in transactions of up to 100 assessments.
-  Re-run setup after an interruption; completed pages are skipped. To explicitly
-  rebuild the lookup from retained assessments run DatabaseSetup with
-  `--RebuildResolvedHops=true`. This does not reassess packets, rematch deleted
-  nodes or change the original evidence. A missing assessment is not a zero-hop
-  result. Readers apply the active prefix minimum to the index.
-- `AssessmentSummaries` is a one-way data conversion. Back up first and stop
-  old Workers and Gateways. Run normal DatabaseSetup, not just EF migrations.
-  Setup replaces plain and compact assessment JSON in place, including values
-  above the inspector's 4 MiB limit. It keeps the original time, policy, outcomes
-  and selections, not per-observation source IDs. Allow disk space for the
-  rewrite and WAL; smaller live rows don't immediately shrink database files.
-  Rollback to older readers requires restoring the pre-upgrade backup.
-  If interrupted, rerun setup: committed pages are skipped. Investigate malformed
-  rows before retrying; don't delete them, set readiness flags or reassess them
-  against today's catalogue. Start matched Worker and Gateway versions only
-  after setup succeeds. No explicit resolved-hop rebuild is needed.
+- The packet stores prefix width and ordered prefixes. Each reception records
+  its own decisions, candidate identities, original uniqueness and directed
+  support counts. The Worker writes the assessment and `resolved_hops` index
+  together. Only explicitly selected strong candidates receive forwarding
+  credit. Readers apply the current minimum width using the packet.
+- To repair the index, run DatabaseSetup with `--RebuildResolvedHops=true`.
+  It reads retained assessments in batches of 100 without matching against
+  today's catalogue. Normal startup does not rebuild the index. A missing
+  assessment is not a zero-hop result.
 
   The Worker retries previously failed closed hours at startup and hourly.
   Verify that the affected hours have complete coverage, not just an old totals
@@ -98,7 +94,7 @@ to `Retention:Total`.
 
 `TrafficCoverage.Complete` checks both the saved hour and the absence of
 uncompacted arrivals. A late reception starts unmarked. Linked receptions need
-a projected assessment or a per-reception terminal advert rejection. Historical
+an assessment or a per-reception terminal advert rejection. Historical
 missing assessments and legacy rejections without terminal evidence keep their
 hours ineligible for cleanup. Investigate pending work rather than setting flags
 by hand. Correct retained reports and call `TrafficCoverage.InvalidateAsync` in
@@ -186,7 +182,7 @@ The first deletion permanently marks the UTC hour in `traffic_pruning_hours`.
 This timestamp alone cannot reconstruct traffic. After pruning, late arrivals
 or invalidation block further pruning of that hour and produce a warning:
 do not replace totals with the remaining subset or treat them as complete.
-Investigate this backlog and legacy supports referencing still-retained packets.
+Investigate this backlog before retrying cleanup.
 Extending the configured window cannot recover deleted data. Do not downgrade
 across `PacketRetention` after pruning: it would lose the pruning record.
 

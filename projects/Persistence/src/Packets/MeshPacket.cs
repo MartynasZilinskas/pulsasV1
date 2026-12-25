@@ -9,7 +9,6 @@ public class MeshPacket
     public Guid ContentId { get; set; }
     public bool RetentionDeferred { get; set; }
     public StoredPacketContent Content { get; set; } = null!;
-    public Guid? LastPathStepId { get; set; }
     public required byte[] PacketHash { get; set; }
     public required string ShortHash { get; set; }
     public string? DisplayAlias { get; set; }
