@@ -4,6 +4,7 @@ using NodaTime;
 using Pulsas.MeshCore.Nodes;
 using Pulsas.PacketProcessing.Contracts.Nodes;
 using Pulsas.Persistence;
+using Pulsas.Persistence.Receptions;
 
 namespace Pulsas.PacketProcessing.Core.Paths;
 
@@ -37,16 +38,75 @@ public partial class PathEvidenceManager
             cancellationToken
         );
         var revision = await RevisionAsync(db, cancellationToken);
-        var arrivals = ReceptionPredicates.Apply(db.EligibleReceptions, [], [], [], from, to);
-        var hopArrivals = arrivals.Where(r => r.Packet!.PathPrefixWidth >= policy.MinimumBytes);
-        var (restricted, unique) = await PrefixesAsync(db, cancellationToken);
-        var forwarding = await (
-            from h in Hops(db, restricted)
-            join r in hopArrivals on h.ReceptionId equals r.Id
-            select h.NodeId
-        )
-            .Distinct()
-            .ToHashSetAsync(cancellationToken);
+        var lower = ReceptionPredicates.StoredBoundary(from);
+        var upper = ReceptionPredicates.StoredBoundary(to);
+        var minimum = policy.MinimumBytes;
+        var (restricted, unique) = await PrefixesAsync(db, minimum, cancellationToken);
+        var covered = await CoveredLinkHoursAsync(db, lower, upper, minimum, cancellationToken);
+        var forwarding = new HashSet<Guid>();
+        var edges = new HashSet<(Guid From, Guid To)>();
+        if (covered.Count > 0)
+        {
+            var starts = covered.ToArray();
+            var listeners = await ListenersAsync(db, cancellationToken);
+            forwarding.UnionWith(
+                await db
+                    .RelayTrafficHours.Where(row =>
+                        starts.Contains(row.Start) && !restricted.Contains(row.NodeId)
+                    )
+                    .Select(row => row.NodeId)
+                    .Distinct()
+                    .ToArrayAsync(cancellationToken)
+            );
+            var directions = await db
+                .LinkTrafficHours.AsNoTracking()
+                .Where(row => starts.Contains(row.Start))
+                .Select(row => new
+                {
+                    row.FromNodeId,
+                    row.ToNodeId,
+                    row.ListenerId,
+                    row.Evidence,
+                    row.FirstHopPrefix,
+                })
+                .Distinct()
+                .ToArrayAsync(cancellationToken);
+            foreach (var row in directions)
+            {
+                var direction = Resolve(
+                    row.FromNodeId,
+                    row.ToNodeId,
+                    row.ListenerId,
+                    row.Evidence,
+                    row.FirstHopPrefix,
+                    restricted,
+                    unique,
+                    listeners
+                );
+                if (direction is { To: { } target } resolved && resolved.From != target)
+                {
+                    edges.Add((resolved.From, target));
+                }
+            }
+        }
+        await ReadRawRangesAsync(
+            db,
+            lower,
+            upper,
+            covered,
+            range =>
+                AddRawGraphAsync(
+                    db,
+                    range,
+                    restricted,
+                    unique,
+                    minimum,
+                    edges,
+                    forwarding,
+                    cancellationToken
+                ),
+            cancellationToken
+        );
         var catalogue = await db
             .MeshNodes.Where(n => !restricted.Contains(n.Id))
             .Select(n => new
@@ -68,7 +128,54 @@ public partial class PathEvidenceManager
                     )
             )
             .ToDictionary(n => n.Id, n => n.Role);
-        var edges = new HashSet<(Guid From, Guid To)>();
+        var supported = new HashSet<(Guid From, Guid To)>();
+        foreach (var (source, destination) in edges)
+        {
+            Add(source, destination);
+        }
+        await transaction.CommitAsync(cancellationToken);
+        return (
+            new(
+                [.. supported],
+                [.. active.Where(n => n.Value == NodeRole.Repeater).Select(n => n.Key)]
+            ),
+            revision
+        );
+
+        void Add(Guid source, Guid destination)
+        {
+            if (
+                source != destination
+                && active.ContainsKey(source)
+                && active.ContainsKey(destination)
+            )
+            {
+                supported.Add((source, destination));
+            }
+        }
+    }
+
+    private static async Task AddRawGraphAsync(
+        TrackingDbContext db,
+        IQueryable<MeshPacketReception> arrivals,
+        HashSet<Guid> restricted,
+        Dictionary<string, Guid> unique,
+        int minimum,
+        HashSet<(Guid From, Guid To)> edges,
+        HashSet<Guid> forwarding,
+        CancellationToken cancellationToken
+    )
+    {
+        var hopArrivals = arrivals.Where(r => r.Packet!.PathPrefixWidth >= minimum);
+        forwarding.UnionWith(
+            await (
+                from h in Hops(db, restricted)
+                join r in hopArrivals on h.ReceptionId equals r.Id
+                select h.NodeId
+            )
+                .Distinct()
+                .ToArrayAsync(cancellationToken)
+        );
         var adverts = Adverts(db, arrivals, restricted)
             .Select(a => new
             {
@@ -100,22 +207,10 @@ public partial class PathEvidenceManager
         {
             Add(edge.From, edge.To);
         }
-        await transaction.CommitAsync(cancellationToken);
-        return (
-            new(
-                [.. edges],
-                [.. active.Where(n => n.Value == NodeRole.Repeater).Select(n => n.Key)]
-            ),
-            revision
-        );
 
         void Add(Guid source, Guid destination)
         {
-            if (
-                source != destination
-                && active.ContainsKey(source)
-                && active.ContainsKey(destination)
-            )
+            if (source != destination)
             {
                 edges.Add((source, destination));
             }

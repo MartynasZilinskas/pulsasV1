@@ -3386,7 +3386,9 @@ public partial class PathAssessmentIntegrationTests
         byte[] raw,
         DateTimeOffset at,
         CancellationToken token,
-        bool observerOverride = false
+        bool observerOverride = false,
+        int? rssi = -75,
+        double? snr = 8.5
     )
     {
         var receptionId = Guid.CreateVersion7();
@@ -3402,7 +3404,9 @@ public partial class PathAssessmentIntegrationTests
                         .. ObserverReports.Packet(
                             new(hex, "synthetic"),
                             Convert.ToHexStringLower(raw),
-                            at
+                            at,
+                            rssi,
+                            snr
                         ),
                     ],
                     $"meshcore/TST/{hex}/packets",

@@ -87,6 +87,7 @@ public class TrackingDbContext(
     public DbSet<TrafficPruningHour> TrafficPruningHours => Set<TrafficPruningHour>();
     public DbSet<ObserverTrafficHour> ObserverTrafficHours => Set<ObserverTrafficHour>();
     public DbSet<RelayTrafficHour> RelayTrafficHours => Set<RelayTrafficHour>();
+    public DbSet<LinkTrafficHour> LinkTrafficHours => Set<LinkTrafficHour>();
     public DbSet<StoredBroker> Brokers => Set<StoredBroker>();
     public DbSet<StoredRegion> Regions => Set<StoredRegion>();
     public DbSet<StoredReceptionTypeCount> ReceptionTypeCounts => Set<StoredReceptionTypeCount>();
@@ -404,6 +405,40 @@ public class TrackingDbContext(
             .HasOne<MeshNode>()
             .WithMany()
             .HasForeignKey(x => x.NodeId)
+            .OnDelete(DeleteBehavior.Cascade);
+        var linkHour = model.Entity<LinkTrafficHour>();
+        linkHour.ToTable("link_traffic_hours", table =>
+            table.HasCheckConstraint(
+                "ck_link_traffic_hour_prefix",
+                "(\"Evidence\" = 1) = (\"FirstHopPrefix\" IS NOT NULL) AND (\"FirstHopPrefix\" IS NULL OR octet_length(\"FirstHopPrefix\") BETWEEN 1 AND 3)"
+            )
+        );
+        linkHour.HasKey(x => x.Id);
+        linkHour.Property(x => x.Id).ValueGeneratedNever();
+        linkHour.Property(x => x.Evidence).HasConversion<short>().HasColumnType("smallint");
+        linkHour.HasIndex(x => new { x.Start, x.FromNodeId });
+        linkHour.HasIndex(x => x.FromNodeId);
+        linkHour.HasIndex(x => x.ToNodeId);
+        linkHour.HasIndex(x => x.ListenerId);
+        linkHour
+            .HasOne<TrafficHour>()
+            .WithMany()
+            .HasForeignKey(x => x.Start)
+            .OnDelete(DeleteBehavior.Cascade);
+        linkHour
+            .HasOne<MeshNode>()
+            .WithMany()
+            .HasForeignKey(x => x.FromNodeId)
+            .OnDelete(DeleteBehavior.Cascade);
+        linkHour
+            .HasOne<MeshNode>()
+            .WithMany()
+            .HasForeignKey(x => x.ToNodeId)
+            .OnDelete(DeleteBehavior.Cascade);
+        linkHour
+            .HasOne<StoredObserver>()
+            .WithMany()
+            .HasForeignKey(x => x.ListenerId)
             .OnDelete(DeleteBehavior.Cascade);
 
         var node = model.Entity<MeshNode>();

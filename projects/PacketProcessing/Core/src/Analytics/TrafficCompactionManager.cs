@@ -130,6 +130,94 @@ public class TrafficCompactionManager(
             );
     }
 
+    public async Task<ImmutableArray<Instant>> PendingLinksAsync(
+        Run run,
+        CancellationToken cancellationToken
+    )
+    {
+        await using var db = await factory.CreateDbContextAsync(cancellationToken);
+        var end = HistoryRetention.Hour(run.Now);
+        var cutoff = PacketHistory.StoredBoundary(run.Now - retention.Detail);
+        return
+        [
+            .. await LinkCandidates(db, end, cutoff)
+                .Select(h => h.Start)
+                .OrderBy(start => start)
+                .ToArrayAsync(cancellationToken),
+        ];
+    }
+
+    public async Task<bool> BackfillLinksAsync(Hour hour, CancellationToken cancellationToken)
+    {
+        var start = hour.Start;
+        if (start != HistoryRetention.Hour(start))
+        {
+            throw new ArgumentException("Expected a UTC hour boundary.", nameof(hour));
+        }
+        var end = start + Width;
+        if (end > hour.Now)
+        {
+            return false;
+        }
+        await using var db = await factory.CreateDbContextAsync(cancellationToken);
+        await using var transaction = await db.Database.BeginTransactionAsync(
+            IsolationLevel.RepeatableRead,
+            cancellationToken
+        );
+        var cutoff = PacketHistory.StoredBoundary(hour.Now - retention.Detail);
+        if (
+            !await LinkCandidates(db, end, cutoff)
+                .AnyAsync(h => h.Start == start, cancellationToken)
+        )
+        {
+            return false;
+        }
+        // The completion flag is written after the rows enter the transaction but
+        // before commit, so a concurrent first prune's parent-row update conflicts
+        // instead of this backfill committing resurrected identifying detail.
+        var rows = db.MeshPacketReceptions.Where(r => r.ArrivedAt >= start && r.ArrivedAt < end);
+        if (await AwaitingProcessingAsync(db, rows, cancellationToken))
+        {
+            return false;
+        }
+        var eligible = db.EligibleReceptions.Where(r => r.ArrivedAt >= start && r.ArrivedAt < end);
+        var links = await PathEvidenceManager.SummarizeLinksAsync(
+            db,
+            eligible,
+            start,
+            policy.MinimumBytes,
+            cancellationToken
+        );
+        await db
+            .LinkTrafficHours.Where(r => r.Start == start)
+            .ExecuteDeleteAsync(cancellationToken);
+        db.LinkTrafficHours.AddRange(links);
+        await db.SaveChangesAsync(cancellationToken);
+        await db
+            .TrafficHours.Where(h => h.Start == start)
+            .ExecuteUpdateAsync(
+                set => set.SetProperty(h => h.LinksCompletedAt, (Instant?)hour.Now),
+                cancellationToken
+            );
+        await transaction.CommitAsync(cancellationToken);
+        return true;
+    }
+
+    private IQueryable<TrafficHour> LinkCandidates(
+        TrackingDbContext db,
+        Instant end,
+        Instant cutoff
+    ) =>
+        TrafficCoverage
+            .Complete(db)
+            .Where(h =>
+                h.Start < end
+                && h.Start >= cutoff
+                && h.MinimumHopPrefixBytes == policy.MinimumBytes
+                && h.LinksCompletedAt == null
+                && !db.TrafficPruningHours.Any(p => p.Start == h.Start)
+            );
+
     private static Task<bool> AwaitingProcessingAsync(
         TrackingDbContext db,
         IQueryable<MeshPacketReception> rows,
@@ -261,6 +349,13 @@ public class TrafficCompactionManager(
                 NetworkNonAdvertPayloads = network.NonAdvertPayloads,
             };
         var relays = await participation.ToArrayAsync(cancellationToken);
+        var links = await PathEvidenceManager.SummarizeLinksAsync(
+            db,
+            eligible,
+            start,
+            policy.MinimumBytes,
+            cancellationToken
+        );
         await db.TrafficHours.Where(h => h.Start == start).ExecuteDeleteAsync(cancellationToken);
         foreach (var (id, observer) in observers)
         {
@@ -285,11 +380,13 @@ public class TrafficCompactionManager(
             {
                 Start = start,
                 CompletedAt = hour.Now,
+                LinksCompletedAt = hour.Now,
                 MinimumHopPrefixBytes = policy.MinimumBytes,
                 Totals = network.Serialize(),
             }
         );
         db.RelayTrafficHours.AddRange(relays);
+        db.LinkTrafficHours.AddRange(links);
         // Touch all inputs, including previously compacted rows. A concurrent first prune
         // must conflict even when the previous summary has already expired.
         await rows.ExecuteUpdateAsync(

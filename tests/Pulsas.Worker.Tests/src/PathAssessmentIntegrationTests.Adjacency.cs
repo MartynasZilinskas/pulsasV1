@@ -5,6 +5,8 @@ using Funcky.Monads;
 using Microsoft.EntityFrameworkCore;
 using NodaTime;
 using Pulsas.MeshCore.Cryptography;
+using Pulsas.PacketProcessing.Contracts.Analytics;
+using Pulsas.PacketProcessing.Core.Analytics;
 using Pulsas.PacketProcessing.Core.Nodes;
 using Pulsas.PacketProcessing.Core.Paths;
 using Xunit;
@@ -169,6 +171,7 @@ public partial class PathAssessmentIntegrationTests
             var reads = new PathEvidenceManager(database, database.Policy);
             var from = Instant.FromDateTimeOffset(at);
             var to = from + Duration.FromHours(24);
+            var firstHour = HistoryRetention.Hour(Instant.FromDateTimeOffset(start));
             long windowReceptions;
             await using (var db = database.CreateDbContext())
             {
@@ -181,13 +184,46 @@ public partial class PathAssessmentIntegrationTests
                 );
             }
             Assert.Equal(receptions, windowReceptions);
+            var lifecycle = NodeLifecycleConfiguration.Read(_ => null);
+            var selection = new Neighbours(middle, from, to);
+            var rawLinks = await reads.ReadNeighboursAsync(selection, token);
+            var (rawGraph, _) = await reads.ReadGraphAsync(from, to, lifecycle, token);
+
+            var compactor = new TrafficCompactionManager(database, new(), database.Policy);
+            var nowInstant = Instant.FromDateTimeOffset(now);
             var watch = Stopwatch.StartNew();
-            await reads.ReadNeighboursAsync(new(middle, from, to), token);
+            var hours = (await compactor.PendingAsync(new(nowInstant), token))
+                .Where(h => h >= firstHour)
+                .ToArray();
+            foreach (var hour in hours)
+            {
+                Assert.Equal(
+                    ITrafficCompactionManager.Outcome.Completed,
+                    await compactor.CompactAsync(new(hour, nowInstant), token)
+                );
+            }
+            var compaction = watch.Elapsed.TotalMilliseconds;
+            long linkRows;
+            long linkBytes;
+            await using (var db = database.CreateDbContext())
+            {
+                linkRows = await db.LinkTrafficHours.LongCountAsync(token);
+                linkBytes = await db
+                    .Database.SqlQuery<long>(
+                        $"SELECT pg_total_relation_size('link_traffic_hours') AS \"Value\""
+                    )
+                    .SingleAsync(token);
+            }
+            Assert.Equal(hours.Length * AdjacencyHopCount, linkRows);
+
+            watch.Restart();
+            await reads.ReadNeighboursAsync(selection, token);
             var neighboursCold = watch.Elapsed.TotalMilliseconds;
             watch.Restart();
-            var links = await reads.ReadNeighboursAsync(new(middle, from, to), token);
+            var links = await reads.ReadNeighboursAsync(selection, token);
             var neighbours = watch.Elapsed.TotalMilliseconds;
 
+            Assert.Equal<Link>(rawLinks, links);
             Assert.Equal(2, links.Length);
             var consecutive = links.Where(l => l.Evidence == Evidence.ConsecutiveHops).ToArray();
             Assert.Equal(2, consecutive.Length);
@@ -200,24 +236,21 @@ public partial class PathAssessmentIntegrationTests
             Assert.All(consecutive, l =>
             {
                 Assert.Equal(receptions, l.ReceptionCount);
-                Assert.Equal(receptions, l.PayloadCount);
-                Assert.Equal(1, l.ObserverCount);
+                Assert.Equal(hours.Length, l.ActiveHours);
+                Assert.Equal(hours.Select(h => h.InUtc().Date).Distinct().Count(), l.ActiveDays);
                 Assert.Equal(0, l.SnrCount);
                 Assert.Equal(Option<double>.None, l.AverageSnr);
             });
             Assert.All(links, l => Assert.False(l.Reciprocal));
 
             watch.Restart();
-            await reads.ReadGraphAsync(from, to, NodeLifecycleConfiguration.Read(_ => null), token);
+            await reads.ReadGraphAsync(from, to, lifecycle, token);
             var graphCold = watch.Elapsed.TotalMilliseconds;
             watch.Restart();
-            var (graph, revision) = await reads.ReadGraphAsync(
-                from,
-                to,
-                NodeLifecycleConfiguration.Read(_ => null),
-                token
-            );
+            var (graph, revision) = await reads.ReadGraphAsync(from, to, lifecycle, token);
             var graphRead = watch.Elapsed.TotalMilliseconds;
+            Assert.True(rawGraph.Edges.SetEquals(graph.Edges));
+            Assert.True(rawGraph.Repeaters.SetEquals(graph.Repeaters));
             watch.Restart();
             var impacts = graph.Measure(token);
             var measure = watch.Elapsed.TotalMilliseconds;
@@ -237,6 +270,32 @@ public partial class PathAssessmentIntegrationTests
             Assert.Contains(middle, graph.Repeaters);
             Assert.DoesNotContain(observerId, graph.Repeaters);
             Assert.True(impacts.ContainsKey(middle));
+
+            // The small fixture has empty hours between receptions. Use its first hour
+            // alone. At benchmark scale every hour between the targets has evidence.
+            var fullFrom = hours[0];
+            var contiguous = hours[^1] - fullFrom == Duration.FromHours(hours.Length - 1);
+            var fullTo = (contiguous ? hours[^1] : fullFrom) + Duration.FromHours(1);
+            var noHops = new TrafficReadInterceptor(command =>
+                Assert.DoesNotContain("resolved_hops", command.CommandText)
+            );
+            var covered = new PathEvidenceManager(
+                new ChannelReadTestFactory(() => database.CreateDbContext(noHops)),
+                database.Policy
+            );
+            watch.Restart();
+            var fullLinks = await covered.ReadNeighboursAsync(new(middle, fullFrom, fullTo), token);
+            var fullNeighbours = watch.Elapsed.TotalMilliseconds;
+            watch.Restart();
+            var (fullGraph, _) = await covered.ReadGraphAsync(fullFrom, fullTo, lifecycle, token);
+            var fullGraphRead = watch.Elapsed.TotalMilliseconds;
+            Assert.Equal(2, fullLinks.Length);
+            if (contiguous)
+            {
+                Assert.Equal<Link>(rawLinks, fullLinks);
+            }
+            Assert.True(rawGraph.Edges.SetEquals(fullGraph.Edges));
+            Assert.True(rawGraph.Repeaters.SetEquals(fullGraph.Repeaters));
 
             await using var gateway = BuildLiveGateway(
                 database,
@@ -332,6 +391,8 @@ public partial class PathAssessmentIntegrationTests
             var line =
                 $"ADJACENCY receptions={receptions} hops={hopCount} "
                 + $"supportSeed={supportSeed:F1}s targetSeed={targetSeed:F1}s "
+                + $"compaction={compaction:F0}ms hours={hours.Length} linkRows={linkRows} linkBytes={linkBytes} "
+                + $"fullNeighbours={fullNeighbours:F0}ms fullGraph={fullGraphRead:F0}ms "
                 + $"neighboursCold={neighboursCold:F0}ms neighbours={neighbours:F0}ms "
                 + $"graphCold={graphCold:F0}ms graph={graphRead:F0}ms measure={measure:F0}ms "
                 + $"graphqlNeighbours={graphqlNeighbours:F0}ms "

@@ -63,8 +63,8 @@ export function NodeNeighbours({ nodeId }: { nodeId: string }) {
                         enabled prefix. Adjacent hops come from saved path assessments.
                     </p>
                     <p>
-                        Reciprocal means evidence in both directions. Payloads and observers are
-                        distinct within each row.
+                        Reciprocal means evidence in both directions. Each UTC hour and day with
+                        evidence counts once per row.
                     </p>
                     {(["Incoming", "Outgoing"] as const).map((direction) => {
                         const outgoing = direction === "Outgoing";
@@ -138,10 +138,10 @@ function NeighbourRow({
                 <dd>
                     <time dateTime={link.lastAt}>{timestamp.format(Date.parse(link.lastAt))}</time>
                 </dd>
-                <dt>Payloads</dt>
-                <dd>{packetCount(Number(link.payloadCount))}</dd>
-                <dt>Observers</dt>
-                <dd>{packetCount(Number(link.observerCount))}</dd>
+                <dt>Active hours</dt>
+                <dd>{packetCount(Number(link.activeHours))}</dd>
+                <dt>Active days</dt>
+                <dd>{packetCount(Number(link.activeDays))}</dd>
                 <dt>Receptions</dt>
                 <dd>{packetCount(Number(link.receptionCount))}</dd>
                 {direct && averageSnr !== null && Number(snrCount) > 0 && (

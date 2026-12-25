@@ -277,18 +277,34 @@ public partial class IdentityDeletionManager(
         );
         var width = Duration.FromHours(1);
         var changed = plan.Revisions.Keys.Concat(plan.Receptions).ToArray();
-        var hours = await db
+        var changedHours = await db
             .MeshPacketReceptions.Where(r => changed.Contains(r.Id))
             .Select(r => ArrivalBuckets.Bin(width, r.ArrivedAt, NodaConstants.UnixEpoch))
             .Distinct()
-            .Order()
             .ToArrayAsync(cancellationToken);
+        // Rebuild hours whose directed-link rows name the removed node or listener,
+        // even when no reception of this identity falls in that hour. Rows known
+        // only by an anonymous first-hop prefix are not identity evidence.
+        var removedNode = plan.Node;
+        var removedObserver = plan.Observer;
+        var linkHours = await db
+            .LinkTrafficHours.Where(row =>
+                (
+                    removedNode != null
+                    && (row.FromNodeId == removedNode || row.ToNodeId == removedNode)
+                ) || (removedObserver != null && row.ListenerId == removedObserver)
+            )
+            .Select(row => row.Start)
+            .Distinct()
+            .ToArrayAsync(cancellationToken);
+        var hours = changedHours.Union(linkHours).Order().ToArray();
         var identified =
             await db.ObserverTrafficHours.CountAsync(
                 h => h.ObserverId == observer,
                 cancellationToken
             )
             + await db.RelayTrafficHours.CountAsync(h => h.NodeId == plan.Node, cancellationToken)
+            + linkHours.Length
             + await telemetry.CountAsync(cancellationToken);
         var report = new Report(
             key,

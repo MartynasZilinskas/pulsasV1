@@ -75,8 +75,16 @@ public class MeshNeighbourLink(Link link)
         };
     public Instant FirstAt => link.FirstAt;
     public Instant LastAt => link.LastAt;
-    public long PayloadCount => link.PayloadCount;
-    public long ObserverCount => link.ObserverCount;
+
+    [GraphQLDescription(
+        "Distinct UTC hours with evidence for this directed link and evidence type."
+    )]
+    public long ActiveHours => link.ActiveHours;
+
+    [GraphQLDescription(
+        "Distinct UTC days with evidence for this directed link and evidence type."
+    )]
+    public long ActiveDays => link.ActiveDays;
     public long ReceptionCount => link.ReceptionCount;
     public double? AverageSnr => link.AverageSnr.ToNullable();
     public double? AverageRssi => link.AverageRssi.ToNullable();

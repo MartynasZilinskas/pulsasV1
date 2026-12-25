@@ -31,7 +31,7 @@ public partial class PathEvidenceManager
         var minimum = policy.MinimumBytes;
         var from = ReceptionPredicates.StoredBoundary(window.From);
         var to = ReceptionPredicates.StoredBoundary(window.To);
-        var catalogue = await CatalogueAsync(db, cancellationToken);
+        var catalogue = await CatalogueAsync(db, policy.MinimumBytes, cancellationToken);
         var collisions = catalogue
             .Where(g => g.Count() > 1)
             .ToDictionary(g => g.Key, _ => new Ambiguity());

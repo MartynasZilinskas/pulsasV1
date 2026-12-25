@@ -9,8 +9,15 @@ await checkLiveWeb(gateway, async (page, origin) => {
     for (const period of ["24h", "7d", "30d"]) {
         await neighbors.getByRole("radio", { name: period }).click();
         const outgoing = neighbors.getByRole("list", { name: "Outgoing links" });
-        await outgoing.getByText("Inferred adjacent hops", { exact: true }).waitFor();
+        const adjacent = outgoing
+            .getByRole("listitem")
+            .filter({ has: page.getByText("Inferred adjacent hops", { exact: true }) });
+        await adjacent.waitFor();
         assert.equal(await outgoing.getByRole("listitem").count(), 3);
+        assert.equal(await adjacent.locator('dt:text-is("Active hours") + dd').innerText(), "1");
+        assert.equal(await adjacent.locator('dt:text-is("Active days") + dd').innerText(), "1");
+        const terms = neighbors.locator("li dt");
+        assert.equal(await terms.filter({ hasText: /^(Payloads|Observers)$/ }).count(), 0);
         assert.equal(await outgoing.getByText("Mean RSSI", { exact: true }).count(), 1);
         assert.equal(await neighbors.getByText("Reciprocal", { exact: true }).count(), 4);
         const bridge = page.getByRole("region", { name: "Bridge impact", exact: true });

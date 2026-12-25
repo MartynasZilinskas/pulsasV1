@@ -57,8 +57,8 @@ not authenticated nodes or radio-hearing timestamps.
 
 ## Hourly traffic history
 
-Run DatabaseSetup through `HourlyQualityDetail` before starting the updated
-Worker and Gateway. The Worker fills in missing Path Quality detail after
+Run DatabaseSetup through `HourlyLinkDetail` before starting the updated
+Worker and Gateway. The Worker fills in missing path quality and link detail after
 processing newly closed hours. It skips pruned hours, hours outside the detail
 window and hours recorded under a different prefix policy. This backfill leaves
 published totals and relay credit unchanged. Until it finishes, the Gateway can
@@ -91,6 +91,20 @@ width differs, or when the hour lacks the required data. In those cases it
 reads the retained receptions. The first pruning transaction clears the hourly
 path detail for all observers in that hour. The anonymous totals remain subject
 to `Retention:Total`.
+
+Neighbour lists and bridge calculations share `link_traffic_hours`. Direct
+adverts keep the listening observer and separate signal sums and sample counts.
+First hops keep the prefix so the Gateway can check whether it still identifies
+one repeater. Consecutive hops use the strong selections saved for the reception.
+The Gateway never resolves those hops again against a newer catalogue.
+It uses relay credit for bridge eligibility even when a hop has no adjacent link.
+
+The Worker sets `LinksCompletedAt` even for an hour with no links. The Gateway
+uses only whole, complete hours with that marker and a matching prefix policy.
+It reads retained receptions for the rest of the window. The first prune clears
+the marker and deletes the link rows. Deploy the matching Web client with the
+Gateway. `MeshNeighbourLink` now exposes `activeHours` and `activeDays` in UTC
+instead of `payloadCount` and `observerCount`.
 
 `TrafficCoverage.Complete` checks both the saved hour and the absence of
 uncompacted arrivals. A late reception starts unmarked. Linked receptions need
@@ -225,6 +239,10 @@ operation, affected counts and existing restrictions. Pass the resulting
 `Preview` digest, **not the key**, to confirm that plan. A change of operation
 or evidence can require a new preview. Stop on any blocker. Omit confirmation
 to cancel. Use the same preview/confirmation sequence for `delete-and-block`.
+
+`IdentifiedHours` counts affected observer, relay and telemetry summary rows
+plus one per UTC hour with links naming the node or listener. The same hour can
+contribute to several of these counts.
 
 ```sh
 dotnet run --project projects/DatabaseSetup -- identity delete "$key"

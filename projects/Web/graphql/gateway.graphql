@@ -389,8 +389,10 @@ type MeshNeighbourLink {
   evidence: MeshNeighbourEvidence!
   firstAt: Instant!
   lastAt: Instant!
-  payloadCount: Long!
-  observerCount: Long!
+  "Distinct UTC hours with evidence for this directed link and evidence type."
+  activeHours: Long!
+  "Distinct UTC days with evidence for this directed link and evidence type."
+  activeDays: Long!
   receptionCount: Long!
   averageSnr: Float
   averageRssi: Float

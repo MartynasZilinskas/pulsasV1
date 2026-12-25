@@ -5,6 +5,8 @@ using Microsoft.Extensions.Options;
 using NodaTime;
 using Pulsas.MeshCore.Cryptography;
 using Pulsas.MeshCore.Packets;
+using Pulsas.PacketProcessing.Contracts.Analytics;
+using Pulsas.PacketProcessing.Core.Analytics;
 using Pulsas.PacketProcessing.Core.Nodes;
 using Pulsas.PacketProcessing.Core.Paths;
 using Pulsas.TrafficGenerator;
@@ -27,9 +29,9 @@ public partial class PathAssessmentIntegrationTests
         using var b = GenerateExcludingPrefix(a.PublicKey[0]);
         using var c = AdvertSigningKey.Generate();
         using var listener = AdvertSigningKey.Generate();
-        var at = DateTimeOffset.FromUnixTimeSeconds(
-            DateTimeOffset.UtcNow.AddMinutes(-4).ToUnixTimeSeconds()
-        );
+        var now =
+            HistoryRetention.Hour(SystemClock.Instance.GetCurrentInstant()) - Duration.FromHours(1);
+        var at = now.ToDateTimeOffset();
         var old = at.AddDays(-4);
         await ReceiveAndProcessAsync(database, c, SignedAdvert(b, old), at, token);
         var prefix = b.PublicKey.AsSpan(0, 2).ToArray();
@@ -51,7 +53,6 @@ public partial class PathAssessmentIntegrationTests
         );
         var aId = await ReadNodeIdAsync(database, a, token);
         var bId = await ReadNodeIdAsync(database, b, token);
-        var now = Instant.FromDateTimeOffset(at);
         async Task<DirectedGraph> Read(int width, int minutes) =>
             (
                 await new PathEvidenceManager(database, new(width)).ReadGraphAsync(
@@ -76,6 +77,16 @@ public partial class PathAssessmentIntegrationTests
         Assert.Contains((aId, bId), current.Edges);
         Assert.Equal(1, current.Measure(token)[bId].LostPairs);
         Assert.DoesNotContain(bId, (await Read(3, 2)).Repeaters);
+        // A single resolved hop has no adjacent pair but still qualifies this stale relay.
+        var traffic = new TrafficCompactionManager(database, new(), new(2));
+        Assert.Equal(
+            ITrafficCompactionManager.Outcome.Completed,
+            await traffic.CompactAsync(new(now, now + Duration.FromHours(1)), token)
+        );
+        var covered = await Read(2, 60);
+        Assert.True(current.Edges.SetEquals(covered.Edges));
+        Assert.Contains(bId, covered.Repeaters);
+        Assert.DoesNotContain(bId, (await Read(3, 60)).Repeaters);
         await using var db = database.CreateDbContext();
         Assert.Equal(
             old.ToUnixTimeSeconds(),
@@ -89,6 +100,9 @@ public partial class PathAssessmentIntegrationTests
         var ambiguous = await Read(2, 2);
         Assert.DoesNotContain((aId, bId), ambiguous.Edges);
         Assert.Equal(0, ambiguous.Measure(token)[bId].Score);
+        var afterCollision = await Read(2, 60);
+        Assert.True(ambiguous.Edges.SetEquals(afterCollision.Edges));
+        Assert.Contains(bId, afterCollision.Repeaters);
     }
 
     [PgmqFact]
@@ -168,9 +182,9 @@ public partial class PathAssessmentIntegrationTests
         var token = timeout.Token;
         await using var database = await TestDatabase.CreateAsync(token);
         await SeedRegionAsync(database, token);
-        var at = DateTimeOffset.FromUnixTimeSeconds(
-            DateTimeOffset.UtcNow.AddMinutes(-5).ToUnixTimeSeconds()
-        );
+        // The Lithuania scenario uses local time to place the rover and schedule
+        // traffic. Keep it near Kaunas so it does not depend on Elektrėnai alone.
+        var at = new DateTimeOffset(2026, 11, 2, 4, 15, 0, TimeSpan.Zero);
         using var run = new NetworkScenario(new() { Scenario = scenario, StartAt = at });
         var receiver = new ReportReceiver(database, Options.Create(database.Options));
         var observers = run.Observers;
@@ -210,8 +224,17 @@ public partial class PathAssessmentIntegrationTests
             var byName = scores.ToDictionary(s => names[s.Key]!, s => s.Value);
             if (scenario == "Lithuania")
             {
-                Assert.Equal(0, byName["Elektrėnai"].LostPairs);
-                Assert.True(byName["Elektrėnai"].DetourPairs > 0);
+                // Elektrėnai's radio is off in this phase, so it has no edges and no
+                // impact entry; the remaining phases still measure its lost pairs.
+                if (phase == 1)
+                {
+                    Assert.DoesNotContain("Elektrėnai", byName.Keys);
+                }
+                else
+                {
+                    Assert.Equal(0, byName["Elektrėnai"].LostPairs);
+                    Assert.True(byName["Elektrėnai"].DetourPairs > 0);
+                }
                 Assert.True(byName["Kaunas"].LostPairs > 0);
                 Assert.Equal(phase != 1, edges.Contains("Kaunas>Elektrėnai"));
                 Assert.True(byName["Širvintos"].Score > 0);

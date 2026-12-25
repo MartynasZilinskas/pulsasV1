@@ -10,6 +10,8 @@ using Pulsas.PacketProcessing.Contracts.Analytics;
 using Pulsas.PacketProcessing.Contracts.Paths;
 using Pulsas.PacketProcessing.Core.Analytics;
 using Pulsas.PacketProcessing.Core.Chat;
+using Pulsas.PacketProcessing.Core.Nodes;
+using Pulsas.PacketProcessing.Core.Paths;
 using Pulsas.Persistence.Analytics;
 using Pulsas.Persistence.Chat;
 using Pulsas.Persistence.Receptions;
@@ -400,6 +402,19 @@ public partial class PathAssessmentIntegrationTests
         Assert.Equal(Outcome.Completed, await traffic.CompactAsync(input, token));
         await using var db = database.CreateDbContext();
         var totals = await db.TrafficHours.Select(h => h.Totals).SingleAsync(token);
+        var reads = new PathEvidenceManager(database, database.Policy);
+        var relayId = await ReadNodeIdAsync(database, relay, token);
+        var window = new IPathEvidenceManager.Neighbours(
+            relayId,
+            start,
+            start + Duration.FromHours(1)
+        );
+        var lifecycle = NodeLifecycleConfiguration.Read(_ => null);
+        Assert.Equal(
+            2,
+            Assert.Single(await reads.ReadNeighboursAsync(window, token)).ReceptionCount
+        );
+        Assert.Single((await reads.ReadGraphAsync(start, window.To, lifecycle, token)).Graph.Edges);
         var reject = new PacketRetentionManager(
             new ChannelReadTestFactory(() => database.CreateDbContext(new RejectHour())),
             retention
@@ -436,6 +451,12 @@ public partial class PathAssessmentIntegrationTests
         );
         Assert.Empty(await db.NeighbourObservations.ToArrayAsync(token));
         Assert.Equal(Outcome.AlreadyPruned, await traffic.CompactAsync(input, token));
+        // The surviving lone hop cannot keep the two pruned direct hearings alive.
+        Assert.Null(await db.TrafficHours.Select(h => h.LinksCompletedAt).SingleAsync(token));
+        Assert.False(await db.LinkTrafficHours.AnyAsync(token));
+        Assert.False(await traffic.BackfillLinksAsync(input, token));
+        Assert.Empty(await reads.ReadNeighboursAsync(window, token));
+        Assert.Empty((await reads.ReadGraphAsync(start, window.To, lifecycle, token)).Graph.Edges);
         var next = await ReceiveAndProcessAsync(
             database,
             observer,

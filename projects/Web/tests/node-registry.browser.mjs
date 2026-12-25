@@ -159,6 +159,9 @@ test(
             }
             if (operationName === "NodeNeighbours") {
                 assert.equal(variables.nodeId, relay.id);
+                assert.match(query, /\bactiveHours\b/);
+                assert.match(query, /\bactiveDays\b/);
+                assert.doesNotMatch(query, /\b(payloadCount|observerCount)\b/);
                 const days = (Date.parse(variables.to) - Date.parse(variables.from)) / 86400000;
                 neighborWindows.push(days);
                 const adjacent = {
@@ -167,9 +170,9 @@ test(
                     listenerId: null,
                     evidence: "CONSECUTIVE_HOPS",
                     firstAt: variables.from,
-                    lastAt: variables.from,
-                    payloadCount: 2,
-                    observerCount: 3,
+                    lastAt: new Date(Date.parse(variables.from) + 86400000).toISOString(),
+                    activeHours: 3,
+                    activeDays: 2,
                     receptionCount: 6,
                     reciprocal: true,
                     averageSnr: null,
@@ -194,7 +197,9 @@ test(
                                   toId: null,
                                   evidence: "DIRECT_ADVERT",
                                   listenerId,
-                                  observerCount: 1,
+                                  lastAt: variables.from,
+                                  activeHours: 1,
+                                  activeDays: 1,
                                   reciprocal: false,
                                   averageSnr: 0,
                                   snrCount: 3,
@@ -1141,6 +1146,14 @@ test(
             [received, "2026-03-08T12:15:00Z", received],
         );
         assert.equal(neighborWindows.at(-1), 7);
+        await neighbors
+            .getByText(/Each UTC hour and day with evidence counts once per row/)
+            .waitFor();
+        assert.equal(await incoming.locator('dt:text-is("Active hours") + dd').innerText(), "3");
+        assert.equal(await incoming.locator('dt:text-is("Active days") + dd').innerText(), "2");
+        assert.equal(await incoming.locator('dt:text-is("Receptions") + dd').innerText(), "6");
+        const terms = neighbors.locator("li dt");
+        assert.equal(await terms.filter({ hasText: /^(Payloads|Observers)$/ }).count(), 0);
         assert.equal(
             await incoming.getByRole("link").getAttribute("href"),
             `/nodes/${secondRelay.id}`,
@@ -1156,6 +1169,8 @@ test(
         );
         await direct.getByText("0 dB · n = 3").waitFor();
         await direct.getByText("-93.5 dBm · n = 2").waitFor();
+        assert.equal(await direct.locator('dt:text-is("Active hours") + dd').innerText(), "1");
+        assert.equal(await direct.locator('dt:text-is("Active days") + dd').innerText(), "1");
         assert.equal(await neighbors.getByText("Mean SNR").count(), 1);
         assert.equal(await neighbors.getByText("Mean RSSI").count(), 1);
         await neighbors.getByRole("radio", { name: "30d" }).click();

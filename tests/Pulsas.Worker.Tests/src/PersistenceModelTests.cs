@@ -12,6 +12,7 @@ using Pulsas.MeshCore.Payloads.Control;
 using Pulsas.PacketProcessing.Contracts.Chat;
 using Pulsas.PacketProcessing.Contracts.Processing;
 using Pulsas.Persistence;
+using Pulsas.Persistence.Analytics;
 using Pulsas.Persistence.Chat;
 using Pulsas.Persistence.Nodes;
 using Pulsas.Persistence.Packets;
@@ -62,7 +63,7 @@ public class PersistenceModelTests
             .Model.GetEntityTypes()
             .Where(entity => entity.FindProperty("Id") is not null)
             .ToArray();
-        Assert.Equal(16, entities.Length);
+        Assert.Equal(17, entities.Length);
         Assert.Single(entities, entity => entity.ClrType == typeof(IdentityGate));
         var hour = Assert.Single(entities, entity => entity.ClrType == typeof(TelemetryHour));
         Assert.Equal(
@@ -78,6 +79,11 @@ public class PersistenceModelTests
                 .GetContainingForeignKeys()
                 .Single()
                 .DeleteBehavior
+        );
+        var link = Assert.Single(entities, entity => entity.ClrType == typeof(LinkTrafficHour));
+        Assert.Equal(4, link.GetForeignKeys().Count());
+        Assert.All(link.GetForeignKeys(), key =>
+            Assert.Equal(DeleteBehavior.Cascade, key.DeleteBehavior)
         );
         var measurement = Assert.Single(entities, entity =>
             entity.ClrType == typeof(DeviceMeasurement)

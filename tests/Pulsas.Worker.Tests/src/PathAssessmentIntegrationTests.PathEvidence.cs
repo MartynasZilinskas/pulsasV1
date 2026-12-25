@@ -4,6 +4,8 @@ using NodaTime;
 using Pulsas.MeshCore.Cryptography;
 using Pulsas.MeshCore.Nodes;
 using Pulsas.MeshCore.Packets;
+using Pulsas.PacketProcessing.Contracts.Analytics;
+using Pulsas.PacketProcessing.Core.Analytics;
 using Pulsas.PacketProcessing.Core.Paths;
 using Xunit;
 using static Pulsas.PacketProcessing.Contracts.Paths.IPathEvidenceManager;
@@ -77,11 +79,9 @@ public partial class PathAssessmentIntegrationTests
         using var c = GenerateExcludingPrefix(a.PublicKey[0], b.PublicKey[0]);
         using var gap = GenerateExcludingPrefix(a.PublicKey[0], b.PublicKey[0], c.PublicKey[0]);
         using var listener = AdvertSigningKey.Generate();
-        var at = DateTimeOffset
-            .FromUnixTimeSeconds(DateTimeOffset.UtcNow.ToUnixTimeSeconds())
-            .AddHours(-1);
-        var from = Instant.FromDateTimeOffset(at);
-        var to = from + Duration.FromHours(1);
+        var to = HistoryRetention.Hour(SystemClock.Instance.GetCurrentInstant());
+        var from = to - Duration.FromHours(1);
+        var at = from.ToDateTimeOffset();
         var advert = SignedAdvertWithName(a, at, NodeRole.Repeater, "North");
         await ReceiveAndProcessAsync(database, b, advert, at, token);
         await ReceiveAndProcessAsync(
@@ -148,8 +148,8 @@ public partial class PathAssessmentIntegrationTests
         Assert.Equal(3, incoming.Length);
         var direct = incoming.Single(l => l.Evidence == Evidence.DirectAdvert);
         Assert.Equal(2, direct.ReceptionCount);
-        Assert.Equal(1, direct.PayloadCount);
-        Assert.Equal(1, direct.ObserverCount);
+        Assert.Equal(1, direct.ActiveHours);
+        Assert.Equal(1, direct.ActiveDays);
         Assert.Equal(from, direct.FirstAt);
         Assert.Equal(from + Duration.FromMinutes(1), direct.LastAt);
         Assert.Equal(Option.Some(8.5), direct.AverageSnr);
@@ -217,6 +217,12 @@ public partial class PathAssessmentIntegrationTests
             token
         );
 
+        var traffic = new TrafficCompactionManager(database, new(), database.Policy);
+        Assert.Equal(
+            ITrafficCompactionManager.Outcome.Completed,
+            await traffic.CompactAsync(new(from, to), token)
+        );
+        Assert.Equal<Link>(reciprocal, await reads.ReadNeighboursAsync(new(aId, from, to), token));
         await using var gateway = BuildLiveGateway(database);
         await StartLiveGatewayAsync(gateway, token);
         using var http = LiveHttpClient(gateway);
@@ -225,7 +231,7 @@ public partial class PathAssessmentIntegrationTests
             """
             query ($id: ID!, $from: Instant!, $to: Instant!) {
               meshNodeNeighbours(nodeId:$id,from:$from,to:$to) {
-                fromId toId listenerId evidence reciprocal firstAt lastAt payloadCount observerCount receptionCount averageRssi averageSnr snrCount rssiCount
+                fromId toId listenerId evidence reciprocal firstAt lastAt activeHours activeDays receptionCount averageRssi averageSnr snrCount rssiCount
               }
               meshPathQuality(from:$from,to:$to,regionCode:"TST") {
                 widths { width resolved ambiguous unresolved unknown excluded unsupported pending rejected }

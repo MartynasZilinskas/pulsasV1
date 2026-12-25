@@ -106,6 +106,55 @@ namespace Pulsas.Persistence.Migrations
             NpgsqlModelBuilderExtensions.HasPostgresExtension(modelBuilder, "postgis");
             NpgsqlModelBuilderExtensions.UseIdentityByDefaultColumns(modelBuilder);
 
+            modelBuilder.Entity("Pulsas.Persistence.Analytics.LinkTrafficHour", b =>
+            {
+                b.Property<Guid>("Id").HasColumnType("uuid");
+
+                b.Property<short>("Evidence").HasColumnType("smallint");
+
+                b.Property<Instant>("FirstAt").HasColumnType("timestamp with time zone");
+
+                b.Property<byte[]>("FirstHopPrefix").HasColumnType("bytea");
+
+                b.Property<Guid>("FromNodeId").HasColumnType("uuid");
+
+                b.Property<Instant>("LastAt").HasColumnType("timestamp with time zone");
+
+                b.Property<Guid?>("ListenerId").HasColumnType("uuid");
+
+                b.Property<long>("Receptions").HasColumnType("bigint");
+
+                b.Property<long>("RssiCount").HasColumnType("bigint");
+
+                b.Property<long>("RssiSum").HasColumnType("bigint");
+
+                b.Property<long>("SnrCount").HasColumnType("bigint");
+
+                b.Property<double>("SnrSum").HasColumnType("double precision");
+
+                b.Property<Instant>("Start").HasColumnType("timestamp with time zone");
+
+                b.Property<Guid?>("ToNodeId").HasColumnType("uuid");
+
+                b.HasKey("Id");
+
+                b.HasIndex("FromNodeId");
+
+                b.HasIndex("ListenerId");
+
+                b.HasIndex("ToNodeId");
+
+                b.HasIndex("Start", "FromNodeId");
+
+                b.ToTable("link_traffic_hours", null, t =>
+                {
+                    t.HasCheckConstraint(
+                        "ck_link_traffic_hour_prefix",
+                        "(\"Evidence\" = 1) = (\"FirstHopPrefix\" IS NOT NULL) AND (\"FirstHopPrefix\" IS NULL OR octet_length(\"FirstHopPrefix\") BETWEEN 1 AND 3)"
+                    );
+                });
+            });
+
             modelBuilder.Entity("Pulsas.Persistence.Analytics.ObserverTrafficHour", b =>
             {
                 b.Property<Instant>("Start").HasColumnType("timestamp with time zone");
@@ -237,6 +286,8 @@ namespace Pulsas.Persistence.Migrations
                 b.Property<Instant>("Start").HasColumnType("timestamp with time zone");
 
                 b.Property<Instant>("CompletedAt").HasColumnType("timestamp with time zone");
+
+                b.Property<Instant?>("LinksCompletedAt").HasColumnType("timestamp with time zone");
 
                 b.Property<int>("MinimumHopPrefixBytes").HasColumnType("integer");
 
@@ -1039,6 +1090,31 @@ namespace Pulsas.Persistence.Migrations
                 b.HasIndex("NodeId", "Start");
 
                 b.ToTable("telemetry_hours", (string)null);
+            });
+
+            modelBuilder.Entity("Pulsas.Persistence.Analytics.LinkTrafficHour", b =>
+            {
+                b.HasOne("Pulsas.Persistence.Nodes.MeshNode", null)
+                    .WithMany()
+                    .HasForeignKey("FromNodeId")
+                    .OnDelete(DeleteBehavior.Cascade)
+                    .IsRequired();
+
+                b.HasOne("Pulsas.Persistence.Observers.StoredObserver", null)
+                    .WithMany()
+                    .HasForeignKey("ListenerId")
+                    .OnDelete(DeleteBehavior.Cascade);
+
+                b.HasOne("Pulsas.Persistence.Analytics.TrafficHour", null)
+                    .WithMany()
+                    .HasForeignKey("Start")
+                    .OnDelete(DeleteBehavior.Cascade)
+                    .IsRequired();
+
+                b.HasOne("Pulsas.Persistence.Nodes.MeshNode", null)
+                    .WithMany()
+                    .HasForeignKey("ToNodeId")
+                    .OnDelete(DeleteBehavior.Cascade);
             });
 
             modelBuilder.Entity("Pulsas.Persistence.Analytics.ObserverTrafficHour", b =>

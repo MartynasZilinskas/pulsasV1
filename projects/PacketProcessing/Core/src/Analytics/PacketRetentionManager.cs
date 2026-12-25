@@ -112,6 +112,17 @@ public class PacketRetentionManager(
         if (!await db.TrafficPruningHours.AnyAsync(h => h.Start == start, cancellationToken))
         {
             db.TrafficPruningHours.Add(new() { Start = start });
+            // Touch the parent before removing identifying link detail. A concurrent
+            // legacy backfill updates the same row and cannot both resurrect it.
+            await db
+                .TrafficHours.Where(h => h.Start == start)
+                .ExecuteUpdateAsync(
+                    update => update.SetProperty(h => h.LinksCompletedAt, (Instant?)null),
+                    cancellationToken
+                );
+            await db
+                .LinkTrafficHours.Where(row => row.Start == start)
+                .ExecuteDeleteAsync(cancellationToken);
             // Hop detail cannot be rebuilt exactly once source rows start disappearing.
             // Clear it for every observer in the same transaction as the first prune.
             await db

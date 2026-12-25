@@ -97,6 +97,24 @@ assessment-text distribution, total assessment text bytes and the last-round
 latency. These are text bytes, not PostgreSQL storage or WAL. Use 1000, 10000 and
 100000 as separate disposable runs and keep the output files as evidence.
 
+## Neighbour and bridge benchmark
+
+Use the disposable PostgreSQL setup above. The test starts its own Gateway.
+
+```sh
+PULSAS_PGMQ_TEST_PORT=<printed-port> PULSAS_PATH_ADJACENCY_RECEPTIONS=32000 \
+PULSAS_PATH_ADJACENCY_OUT=$PWD/.tmp/adjacency.txt \
+dotnet test tests/Pulsas.Worker.Tests --no-restore \
+  --filter 'FullyQualifiedName~Path_evidence_adjacency_benchmark'
+```
+
+The test compares both readers before and after hourly compaction on the same
+traffic. It times a rolling day and checks a whole-hour window for queries
+against `resolved_hops`. `compaction` includes the existing traffic, quality
+and relay work for the target hours. `linkBytes` measures the PostgreSQL link
+table and its indexes, not the parent hour marker or the write-ahead log.
+The cold bridge request includes polling for the first report at 100 ms intervals.
+
 ## Broker and executable
 
 Set `PULSAS_WORKER_MQTT_ENDPOINT` to the approved disposable WebSocket broker

@@ -6,6 +6,7 @@ using NodaTime;
 using Pulsas.MeshCore.Nodes;
 using Pulsas.PacketProcessing.Contracts.Paths;
 using Pulsas.Persistence;
+using Pulsas.Persistence.Analytics;
 using Pulsas.Persistence.Paths;
 using Pulsas.Persistence.Receptions;
 using static Pulsas.PacketProcessing.Contracts.Paths.IPathEvidenceManager;
@@ -17,8 +18,9 @@ public partial class PathEvidenceManager(
     HopPrefixPolicy policy
 ) : IPathEvidenceManager
 {
-    private async Task<ILookup<string, Guid>> CatalogueAsync(
+    private static async Task<ILookup<string, Guid>> CatalogueAsync(
         TrackingDbContext db,
+        int minimum,
         CancellationToken cancellationToken
     )
     {
@@ -28,21 +30,14 @@ public partial class PathEvidenceManager(
             .ToArrayAsync(cancellationToken);
         return (
             from node in repeaters
-            from width in Enumerable.Range(policy.MinimumBytes, 4 - policy.MinimumBytes)
+            from width in Enumerable.Range(minimum, 4 - minimum)
             select (Prefix: Convert.ToHexStringLower(node.PublicKey.AsSpan(0, width)), node.Id)
         ).ToLookup(pair => pair.Prefix, pair => pair.Id, StringComparer.Ordinal);
     }
 
     private record Direction(Guid From, Guid? To, Guid? Listener, Evidence Kind);
 
-    private record Hearing(
-        Guid Reception,
-        Guid Payload,
-        Guid Observer,
-        Instant At,
-        double? Snr,
-        int? Rssi
-    );
+    private record Hearing(Guid Reception, Guid Observer, Instant At, double? Snr, int? Rssi);
 
     public async Task<ImmutableArray<Link>> ReadNeighboursAsync(
         Neighbours selection,
@@ -54,22 +49,57 @@ public partial class PathEvidenceManager(
             IsolationLevel.RepeatableRead,
             cancellationToken
         );
-        var arrivals = ReceptionPredicates.Apply(
-            db.EligibleReceptions,
-            [],
-            [],
-            [],
-            selection.From,
-            selection.To
+        var from = ReceptionPredicates.StoredBoundary(selection.From);
+        var to = ReceptionPredicates.StoredBoundary(selection.To);
+        var minimum = policy.MinimumBytes;
+        var (restricted, unique) = await PrefixesAsync(db, minimum, cancellationToken);
+        var links = new Dictionary<Direction, Accumulator>();
+        var covered = await CoveredLinkHoursAsync(db, from, to, minimum, cancellationToken);
+        await MergeCoveredLinksAsync(
+            db,
+            covered,
+            selection.NodeId,
+            restricted,
+            unique,
+            links,
+            cancellationToken
         );
+        await ReadRawRangesAsync(
+            db,
+            from,
+            to,
+            covered,
+            range =>
+                AddRawLinksAsync(
+                    db,
+                    range,
+                    selection.NodeId,
+                    restricted,
+                    unique,
+                    links,
+                    cancellationToken
+                ),
+            cancellationToken
+        );
+        await snapshot.CommitAsync(cancellationToken);
+        return BuildLinks(links);
+    }
+
+    private async Task AddRawLinksAsync(
+        TrackingDbContext db,
+        IQueryable<MeshPacketReception> arrivals,
+        Guid node,
+        HashSet<Guid> restricted,
+        Dictionary<string, Guid> unique,
+        Dictionary<Direction, Accumulator> links,
+        CancellationToken cancellationToken
+    )
+    {
         var hopArrivals = arrivals.Where(r => r.Packet!.PathPrefixWidth >= policy.MinimumBytes);
-        var node = selection.NodeId;
-        var (restricted, unique) = await PrefixesAsync(db, cancellationToken);
         var incoming = unique
             .Where(kv => kv.Value == node)
             .Select(kv => Convert.FromHexString(kv.Key))
             .ToArray();
-        var links = new Dictionary<Direction, Support>();
         var adverts = Adverts(db, arrivals, restricted)
             .Where(a =>
                 a.From == node
@@ -96,8 +126,6 @@ public partial class PathEvidenceManager(
         {
             Add(new(edge.From, edge.To, null, Evidence.ConsecutiveHops), edge.Row);
         }
-        await snapshot.CommitAsync(cancellationToken);
-        return BuildLinks(links);
 
         void Add(Direction direction, Hearing row)
         {
@@ -105,23 +133,46 @@ public partial class PathEvidenceManager(
             {
                 return;
             }
-            if (!links.TryGetValue(direction, out var support))
+            if (!links.TryGetValue(direction, out var accumulator))
             {
-                links[direction] = support = new();
+                links[direction] = accumulator = new();
             }
-            support.Record(row, direction.Kind == Evidence.DirectAdvert);
+            accumulator.Record(row, direction.Kind == Evidence.DirectAdvert);
         }
     }
 
-    private async Task<(HashSet<Guid>, Dictionary<string, Guid>)> PrefixesAsync(
+    private static IQueryable<MeshPacketReception> ExcludingCovered(
         TrackingDbContext db,
+        Instant from,
+        Instant to,
+        List<Instant> covered
+    )
+    {
+        var arrivals = ReceptionPredicates.Apply(db.EligibleReceptions, [], [], [], from, to);
+        if (covered.Count == 0)
+        {
+            return arrivals;
+        }
+        var width = Duration.FromHours(1);
+        var starts = covered.ToArray();
+        return arrivals.Where(r =>
+            !starts.Contains(ArrivalBuckets.Bin(width, r.ArrivedAt, NodaConstants.UnixEpoch))
+        );
+    }
+
+    private static Task<HashSet<Guid>> RestrictedAsync(
+        TrackingDbContext db,
+        CancellationToken cancellationToken
+    ) => db.RestrictedNodes.Select(n => n.Id).ToHashSetAsync(cancellationToken);
+
+    private static async Task<(HashSet<Guid>, Dictionary<string, Guid>)> PrefixesAsync(
+        TrackingDbContext db,
+        int minimum,
         CancellationToken cancellationToken
     )
     {
-        var catalogue = await CatalogueAsync(db, cancellationToken);
-        var restricted = await db
-            .RestrictedNodes.Select(n => n.Id)
-            .ToHashSetAsync(cancellationToken);
+        var catalogue = await CatalogueAsync(db, minimum, cancellationToken);
+        var restricted = await RestrictedAsync(db, cancellationToken);
         var unique = catalogue
             .Where(g => g.Count() == 1 && !restricted.Contains(g.Single()))
             .ToDictionary(g => g.Key, g => g.Single());
@@ -173,23 +224,16 @@ public partial class PathEvidenceManager(
                 From = observation.AdvertiserNodeId,
                 Receiver = (Guid?)receiver.Id,
                 Prefix = observation.FirstHopPrefix,
-                Row = new Hearing(
-                    r.Id,
-                    r.Packet!.ContentId,
-                    r.ObserverId,
-                    r.ArrivedAt,
-                    r.Signal.Snr,
-                    r.Signal.Rssi
-                ),
+                Row = new Hearing(r.Id, r.ObserverId, r.ArrivedAt, r.Signal.Snr, r.Signal.Rssi),
             };
     }
 
     // Restricted nodes come from this repeatable-read snapshot, so the filter is an
     // array parameter instead of an anti-join that estimates the hop table as one row.
-    private IQueryable<ResolvedHop> Hops(TrackingDbContext db, HashSet<Guid> restricted) =>
+    private static IQueryable<ResolvedHop> Hops(TrackingDbContext db, HashSet<Guid> restricted) =>
         db.ResolvedHops.Where(h => !restricted.Contains(h.NodeId));
 
-    private IQueryable<HopEdge> Adjacent(
+    private static IQueryable<HopEdge> Adjacent(
         TrackingDbContext db,
         IQueryable<MeshPacketReception> arrivals,
         HashSet<Guid> restricted
@@ -204,14 +248,14 @@ public partial class PathEvidenceManager(
             {
                 From = a.NodeId,
                 To = b.NodeId,
-                Row = new Hearing(r.Id, r.Packet!.ContentId, r.ObserverId, r.ArrivedAt, null, null),
+                Row = new Hearing(r.Id, r.ObserverId, r.ArrivedAt, null, null),
             };
     }
 
     // Anchor on the selected node so each branch reads only that node's positions and
     // keeps the pair in position order: outbound is node then next, inbound is previous
     // then node. The client projection stays after the union.
-    private IQueryable<HopEdge> AdjacentTo(
+    private static IQueryable<HopEdge> AdjacentTo(
         TrackingDbContext db,
         IQueryable<MeshPacketReception> arrivals,
         HashSet<Guid> restricted,
@@ -230,7 +274,6 @@ public partial class PathEvidenceManager(
                 From = a.NodeId,
                 To = b.NodeId,
                 ReceptionId = r.Id,
-                r.Packet!.ContentId,
                 r.ObserverId,
                 r.ArrivedAt,
             }
@@ -245,7 +288,6 @@ public partial class PathEvidenceManager(
                 From = a.NodeId,
                 To = b.NodeId,
                 ReceptionId = r.Id,
-                r.Packet!.ContentId,
                 r.ObserverId,
                 r.ArrivedAt,
             }
@@ -254,25 +296,18 @@ public partial class PathEvidenceManager(
         {
             From = pair.From,
             To = pair.To,
-            Row = new Hearing(
-                pair.ReceptionId,
-                pair.ContentId,
-                pair.ObserverId,
-                pair.ArrivedAt,
-                null,
-                null
-            ),
+            Row = new Hearing(pair.ReceptionId, pair.ObserverId, pair.ArrivedAt, null, null),
         });
     }
 
-    private static ImmutableArray<Link> BuildLinks(Dictionary<Direction, Support> links)
+    private static ImmutableArray<Link> BuildLinks(Dictionary<Direction, Accumulator> links)
     {
         var directions = links.Keys.Select(k => (k.From, k.To)).ToHashSet();
         return
         [
             .. links
                 .Select(pair =>
-                    pair.Value.Build(
+                    pair.Value.BuildLink(
                         pair.Key,
                         pair.Key.To is { } to && directions.Contains((to, pair.Key.From))
                     )
@@ -283,59 +318,5 @@ public partial class PathEvidenceManager(
                 .ThenBy(l => l.ListenerId.ToNullable())
                 .ThenBy(l => l.Evidence),
         ];
-    }
-
-    private class Support
-    {
-        private readonly HashSet<Guid> receptions = [];
-        private readonly HashSet<Guid> payloads = [];
-        private readonly HashSet<Guid> observers = [];
-        private Instant first = Instant.MaxValue;
-        private Instant last = Instant.MinValue;
-        private double snr,
-            rssi;
-        private long snrCount,
-            rssiCount;
-
-        public void Record(Hearing row, bool direct)
-        {
-            if (!receptions.Add(row.Reception))
-            {
-                return;
-            }
-
-            payloads.Add(row.Payload);
-            observers.Add(row.Observer);
-            first = Instant.Min(first, row.At);
-            last = Instant.Max(last, row.At);
-            if (direct && row.Snr is { } noise)
-            {
-                snr += noise;
-                snrCount++;
-            }
-            if (direct && row.Rssi is { } strength)
-            {
-                rssi += strength;
-                rssiCount++;
-            }
-        }
-
-        public Link Build(Direction key, bool reciprocal) =>
-            new(
-                key.From,
-                Option.FromNullable(key.To),
-                Option.FromNullable(key.Listener),
-                key.Kind,
-                first,
-                last,
-                payloads.Count,
-                observers.Count,
-                receptions.Count,
-                snrCount == 0 ? Option<double>.None : snr / snrCount,
-                rssiCount == 0 ? Option<double>.None : rssi / rssiCount,
-                snrCount,
-                rssiCount,
-                reciprocal
-            );
     }
 }

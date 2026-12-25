@@ -179,8 +179,8 @@ query NodeNeighbours($nodeId: ID!, $from: Instant!, $to: Instant!) {
         evidence
         firstAt
         lastAt
-        payloadCount
-        observerCount
+        activeHours
+        activeDays
         receptionCount
         averageSnr
         averageRssi
