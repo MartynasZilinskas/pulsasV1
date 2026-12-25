@@ -47,6 +47,8 @@ volumes. Stop and ask if the target or its isolation is uncertain.
 
 ## C# decisions
 
+Use the `csharp-development` skill when available. The decisions below always apply.
+
 - Use short type names unless qualification resolves an ambiguity. Default to
   one type per matching file; keep tightly owned supporting types together.
 - Business operations, including reads, belong to their owning project. Use
