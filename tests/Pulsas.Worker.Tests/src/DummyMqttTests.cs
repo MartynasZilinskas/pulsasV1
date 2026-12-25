@@ -1,6 +1,9 @@
 using System.Collections.Concurrent;
+using System.Net;
+using System.Net.Sockets;
 using System.Reflection;
 using System.Text.Json;
+using System.Threading.Channels;
 using Funcky;
 using Microsoft.Extensions.Diagnostics.HealthChecks;
 using Microsoft.Extensions.Logging;
@@ -302,6 +305,110 @@ public class DummyMqttTests
         );
     }
 
+    // A reserved, bound but non-listening loopback port refuses the first two attempts.
+    // Warnings carrying an exception mark each real failed attempt; the endpoint then
+    // switches to the approved broker, which subscribes and delivers for real.
+    [WorkerBrokerFact]
+    public async Task Failed_reconnects_keep_the_first_failure_until_subscription_succeeds()
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        var token = deadline.Token;
+        var broker = Environment.GetEnvironmentVariable("PULSAS_WORKER_MQTT_ENDPOINT")!;
+        Assert.True(new Uri(broker).IsLoopback, "This opt-in test targets a local broker only.");
+        using var reserved = new Socket(
+            AddressFamily.InterNetwork,
+            SocketType.Stream,
+            ProtocolType.Tcp
+        );
+        reserved.Bind(new IPEndPoint(IPAddress.Loopback, 0));
+        var refused = $"ws://127.0.0.1:{((IPEndPoint)reserved.LocalEndPoint!).Port}/mqtt";
+        var regions = new DummyMqttOptions
+        {
+            Endpoint = refused,
+            Region = "retry-main",
+            AdditionalRegions = ["retry-east", "retry-west"],
+        };
+        var options = new SwitchableOptions(regions);
+        var warnings = Channel.CreateUnbounded<Exception>();
+        var logger = new CaptureLogger<DummyMqttConsumer>(warnings.Writer);
+        var received = new CaptureReports();
+        using var consumer = new DummyMqttConsumer(options, logger, received);
+        // These internal values are what HourlyCompaction hands to the observer report check.
+        Assert.Equal(["retry-main", "retry-east", "retry-west"], consumer.ReceivingRegions);
+        Assert.Null(consumer.SubscriptionFailedSince);
+        await consumer.StartAsync(token);
+        try
+        {
+            await warnings.Reader.ReadAsync(token);
+            var firstFailure = consumer.SubscriptionFailedSince;
+            Assert.NotNull(firstFailure);
+
+            // The consumer waits five seconds before retrying; that failed attempt must
+            // keep the first failure time rather than replace it.
+            await warnings.Reader.ReadAsync(token);
+            Assert.Equal(firstFailure, consumer.SubscriptionFailedSince);
+
+            options.Switch(regions with { Endpoint = broker });
+            using var poll = new PeriodicTimer(TimeSpan.FromMilliseconds(25));
+            while ((await consumer.CheckHealthAsync(new(), token)).Status != HealthStatus.Healthy)
+            {
+                await poll.WaitForNextTickAsync(token);
+            }
+            Assert.Null(consumer.SubscriptionFailedSince);
+            Assert.Equal(["retry-main", "retry-east", "retry-west"], consumer.ReceivingRegions);
+
+            using var publisher = new MqttClientFactory().CreateMqttClient();
+            await publisher.ConnectAsync(
+                new MqttClientOptionsBuilder()
+                    .WithProtocolVersion(MqttProtocolVersion.V311)
+                    .WithWebSocketServer(server => server.WithUri(broker))
+                    .Build(),
+                token
+            );
+            var observer = Guid.NewGuid().ToString("N");
+            string[] expected =
+            [
+                $"meshcore/retry-main/{observer}/status",
+                $"meshcore/retry-east/{observer}/packets",
+                $"meshcore/retry-west/{observer}/status",
+            ];
+            foreach (var topic in expected)
+            {
+                await publisher.PublishAsync(
+                    new MqttApplicationMessageBuilder()
+                        .WithTopic(topic)
+                        .WithPayload("synthetic")
+                        .WithQualityOfServiceLevel(MqttQualityOfServiceLevel.AtLeastOnce)
+                        .Build(),
+                    token
+                );
+                while (!received.Inputs.Any(input => input.Topic == topic))
+                {
+                    await poll.WaitForNextTickAsync(token);
+                }
+            }
+            await publisher.DisconnectAsync(new MqttClientDisconnectOptions(), token);
+        }
+        finally
+        {
+            using var cleanup = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            await consumer.StopAsync(cleanup.Token);
+        }
+        Assert.Equal(
+            HealthStatus.Unhealthy,
+            (await consumer.CheckHealthAsync(new(), CancellationToken.None)).Status
+        );
+    }
+
+    private class SwitchableOptions(DummyMqttOptions initial) : IOptions<DummyMqttOptions>
+    {
+        private DummyMqttOptions current = initial;
+
+        public DummyMqttOptions Value => Volatile.Read(ref current);
+
+        public void Switch(DummyMqttOptions next) => Volatile.Write(ref current, next);
+    }
+
     private class CaptureReports : IReportReceiver
     {
         public ConcurrentQueue<ReceiveReportInput> Inputs { get; } = new();
@@ -332,7 +439,7 @@ public class DummyMqttTests
         }
     }
 
-    internal class CaptureLogger<T> : ILogger<T>
+    internal class CaptureLogger<T>(ChannelWriter<Exception>? warnings = null) : ILogger<T>
     {
         public ConcurrentQueue<string> Messages { get; } = new();
 
@@ -347,6 +454,13 @@ public class DummyMqttTests
             TState state,
             Exception? exception,
             Func<TState, Exception?, string> formatter
-        ) => Messages.Enqueue(formatter(state, exception));
+        )
+        {
+            Messages.Enqueue(formatter(state, exception));
+            if (logLevel == LogLevel.Warning && exception is not null)
+            {
+                warnings?.TryWrite(exception);
+            }
+        }
     }
 }

@@ -21,7 +21,7 @@ public partial class PathAssessmentIntegrationTests
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(2));
         var token = timeout.Token;
-        await using var database = await TestDatabase.CreateAsync(token);
+        await using var database = await databases.CreateAsync(token);
         await SeedRegionAsync(database, token);
         var start = DateTimeOffset.UnixEpoch.AddYears(55);
         await SeedFloodOverlapQualificationAsync(database, start, token);
@@ -141,7 +141,7 @@ public partial class PathAssessmentIntegrationTests
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
         var token = timeout.Token;
-        await using var database = await TestDatabase.CreateAsync(token);
+        await using var database = await databases.CreateAsync(token);
         await SeedRegionAsync(database, token);
         using var observer = AdvertSigningKey.Generate();
         var at = DateTimeOffset.UtcNow;
@@ -213,7 +213,7 @@ public partial class PathAssessmentIntegrationTests
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
         var token = timeout.Token;
-        await using var database = await TestDatabase.CreateAsync(token);
+        await using var database = await databases.CreateAsync(token);
         await SeedRegionAsync(database, token);
         using var observer = AdvertSigningKey.Generate();
         var at = DateTimeOffset.UtcNow;
@@ -321,7 +321,7 @@ public partial class PathAssessmentIntegrationTests
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(90));
         var token = timeout.Token;
-        await using var database = await TestDatabase.CreateAsync(token);
+        await using var database = await databases.CreateAsync(token);
         await SeedRegionAsync(database, token);
         using var observer = AdvertSigningKey.Generate();
         var at = DateTimeOffset.UtcNow.AddMinutes(-3);

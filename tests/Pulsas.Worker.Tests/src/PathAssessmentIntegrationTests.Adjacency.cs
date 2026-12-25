@@ -38,7 +38,7 @@ public partial class PathAssessmentIntegrationTests
             receptions >= 1000 ? TimeSpan.FromHours(4) : TimeSpan.FromMinutes(5)
         );
         var token = timeout.Token;
-        await using var database = await TestDatabase.CreateAsync(token);
+        await using var database = await databases.CreateAsync(token);
         database.Policy = new(1);
         await SeedRegionAsync(database, token);
 

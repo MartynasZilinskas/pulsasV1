@@ -23,7 +23,7 @@ public partial class PathAssessmentIntegrationTests
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
         var token = timeout.Token;
-        await using var database = await TestDatabase.CreateAsync(token);
+        await using var database = await databases.CreateAsync(token);
         await SeedRegionAsync(database, token);
         using var a = AdvertSigningKey.Generate();
         using var b = GenerateExcludingPrefix(a.PublicKey[0]);
@@ -110,7 +110,7 @@ public partial class PathAssessmentIntegrationTests
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
         var token = timeout.Token;
-        await using var database = await TestDatabase.CreateAsync(token);
+        await using var database = await databases.CreateAsync(token);
         await SeedRegionAsync(database, token);
         using var a = AdvertSigningKey.Generate();
         using var b = AdvertSigningKey.Generate();
@@ -180,7 +180,7 @@ public partial class PathAssessmentIntegrationTests
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(180));
         var token = timeout.Token;
-        await using var database = await TestDatabase.CreateAsync(token);
+        await using var database = await databases.CreateAsync(token);
         await SeedRegionAsync(database, token);
         // The Lithuania scenario uses local time to place the rover and schedule
         // traffic. Keep it near Kaunas so it does not depend on Elektrėnai alone.

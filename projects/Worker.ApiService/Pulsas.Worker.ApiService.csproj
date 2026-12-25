@@ -1,5 +1,6 @@
 <Project Sdk="Microsoft.NET.Sdk.Web">
   <ItemGroup>
+    <InternalsVisibleTo Include="Pulsas.Worker.Tests" />
     <ProjectReference Include="../../libraries/Pulsas.Configuration/Pulsas.Configuration.csproj" />
     <Content
       Include="../../configuration/chat.json"

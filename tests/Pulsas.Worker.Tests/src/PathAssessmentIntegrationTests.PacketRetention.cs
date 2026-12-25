@@ -28,7 +28,7 @@ public partial class PathAssessmentIntegrationTests
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
         var token = timeout.Token;
-        await using var database = await TestDatabase.CreateAsync(token);
+        await using var database = await databases.CreateAsync(token);
         await SeedRegionAsync(database, token);
         using var observer = AdvertSigningKey.Generate();
         var start = Instant.FromUtc(2026, 11, 12, 10, 0);
@@ -103,7 +103,7 @@ public partial class PathAssessmentIntegrationTests
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
         var token = timeout.Token;
-        await using var database = await TestDatabase.CreateAsync(token);
+        await using var database = await databases.CreateAsync(token);
         await SeedRegionAsync(database, token);
         using var observer = AdvertSigningKey.Generate();
         using var target = AdvertSigningKey.Generate();
@@ -235,7 +235,7 @@ public partial class PathAssessmentIntegrationTests
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
         var token = timeout.Token;
-        await using var database = await TestDatabase.CreateAsync(token);
+        await using var database = await databases.CreateAsync(token);
         await SeedRegionAsync(database, token);
         using var observer = AdvertSigningKey.Generate();
         using var target = AdvertSigningKey.Generate();
@@ -304,7 +304,7 @@ public partial class PathAssessmentIntegrationTests
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
         var token = timeout.Token;
-        await using var database = await TestDatabase.CreateAsync(token);
+        await using var database = await databases.CreateAsync(token);
         database.Options.MaximumAttempts = 1;
         await SeedRegionAsync(database, token);
         using var observer = AdvertSigningKey.Generate();
@@ -358,7 +358,7 @@ public partial class PathAssessmentIntegrationTests
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
         var token = timeout.Token;
-        await using var database = await TestDatabase.CreateAsync(token);
+        await using var database = await databases.CreateAsync(token);
         await SeedRegionAsync(database, token);
         using var observer = AdvertSigningKey.Generate();
         using var relay = AdvertSigningKey.Generate();
@@ -488,7 +488,7 @@ public partial class PathAssessmentIntegrationTests
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
         var token = timeout.Token;
-        await using var database = await TestDatabase.CreateAsync(token);
+        await using var database = await databases.CreateAsync(token);
         await SeedRegionAsync(database, token);
         using var observer = AdvertSigningKey.Generate();
         var cutoff = Instant.FromUtc(2026, 11, 12, 10, 0);

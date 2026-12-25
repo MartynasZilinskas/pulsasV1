@@ -22,9 +22,14 @@ podman wait --condition=healthy pulsas-pgmq-test
 podman port pulsas-pgmq-test 5432
 ```
 
-Run the database suites using that port. Tests create, migrate, and drop only
-their own UUID-named databases or queues. Remove the named disposable container
-and its anonymous volume even if a test fails.
+Run the database suites using that port. `PathAssessmentIntegrationTests` migrates
+one empty template on its first database request. Each case clones that template
+into a separate database, creates its own queues and FIFO index, and drops the
+clone when finished. xUnit drops the template when the class finishes. Offline
+tests do not create a template. `PathAssessmentMigrationTests` still starts
+from an empty database and exercises upgrades separately.
+
+Remove the named disposable container and its anonymous volume even if a test fails.
 
 ```sh
 PULSAS_PGMQ_TEST_PORT=<printed-port> dotnet test tests/Pulsas.Worker.Tests --no-restore
@@ -61,6 +66,68 @@ For signed and status readings, direct signal, source switching, interval statis
 and empty history, use `PULSAS_TELEMETRY_WEB_SMOKE=1` with `FullyQualifiedName~Node_telemetry`.
 For scheduled deletion warnings under a controlled Gateway clock, use
 `PULSAS_LIFECYCLE_WEB_SMOKE=1` with `FullyQualifiedName~Node_lifecycle_uses`.
+
+## Network Health correctness and performance
+
+Run `mise run check-dotnet` without service variables for offline checks, including
+decline thresholds and Worker scheduling. With the disposable PostgreSQL port
+above, run the detector suites from the repository root:
+
+```sh
+export PULSAS_PGMQ_TEST_PORT=<printed-port>
+health='FullyQualifiedName~.Network_health_|FullyQualifiedName~.Observer_report_|FullyQualifiedName~.Observer_reception_|FullyQualifiedName~.Repeater_activity_|FullyQualifiedName~.Forwarding_decline_|FullyQualifiedName~.Link_decline_|FullyQualifiedName~.Distant_link_|FullyQualifiedName~.Night_gap_|FullyQualifiedName~.Propagation_|FullyQualifiedName~.Routing_loop_|FullyQualifiedName~.Resolution_decline_|FullyQualifiedName~.Route_change_'
+dotnet test tests/Pulsas.Worker.Tests --no-restore --filter "$health"
+```
+
+For performance measurements, run the instrumented cases explicitly:
+
+```sh
+PULSAS_HEALTH_QUALIFY=1 dotnet test tests/Pulsas.Worker.Tests --no-restore \
+  --filter 'FullyQualifiedName~.Network_health_|FullyQualifiedName~.Propagation_dense_burst_' \
+  --logger 'console;verbosity=detailed'
+```
+
+Leave browser checks off for timing comparisons. Repeat on the same machine and
+database image without competing workloads. Compare initial and repeat checks
+separately. Process allocations and working-set changes include other runtime
+activity and are not pass/fail thresholds.
+
+### Covered link hours
+
+Only whole hours inside the requested window count. A missing summary, a pending
+link rebuild, uncompacted late traffic, a pruning marker or a different hop-prefix
+policy leaves a gap. Gateway reads also exclude hours that straddle the retained
+detail cutoff. Path readers can use remaining raw evidence for uncovered ranges.
+
+Worker checks end on the UTC hour and use maintenance contexts without the
+Gateway cutoff. For aligned summaries, requiring the whole hour to fit is
+equivalent to the previous detector check that its start precedes that endpoint.
+Detectors use their own evidence snapshots and coverage thresholds. They do not
+fill missing hours with zero traffic.
+
+## Network Health browser checks
+
+For all 11 live panels, use the disposable PostgreSQL port above, the locked Web
+dependencies, Playwright Chromium, system Firefox and free loopback port 5182.
+Run the cases together so xUnit can share one Vite server and both browsers.
+Each case starts its own Gateway and database and opens a fresh browser context.
+
+```sh
+PULSAS_PGMQ_TEST_PORT=<printed-port> PULSAS_HEALTH_WEB_SMOKE=1 \
+  dotnet test tests/Pulsas.Worker.Tests --no-restore --filter Category=NetworkHealthBrowser
+```
+
+Without `PULSAS_HEALTH_WEB_SMOKE=1` the same filter checks the database cases
+without launching a browser. For mocked presentation and interaction checks,
+run `npm run dev -- --port 5182` in `projects/Web`, then run this there in a
+second terminal:
+
+```sh
+PULSAS_WEB_TEST_PORT=5182 node --test --test-name-pattern='Network Health' \
+  tests/app-shell.browser.mjs tests/network-health-paging.browser.mjs
+```
+
+Stop that Vite process before running the live checks.
 
 ## Path assessment summary upgrade and growth measurement
 

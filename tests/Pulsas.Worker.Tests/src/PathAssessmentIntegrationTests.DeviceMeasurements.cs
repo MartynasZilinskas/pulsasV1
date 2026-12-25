@@ -42,7 +42,7 @@ public partial class PathAssessmentIntegrationTests
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(45));
         var token = timeout.Token;
-        await using var database = await TestDatabase.CreateAsync(token);
+        await using var database = await databases.CreateAsync(token);
         await SeedRegionAsync(database, token);
         using var target = AdvertSigningKey.Generate();
         using var listener = AdvertSigningKey.Generate();

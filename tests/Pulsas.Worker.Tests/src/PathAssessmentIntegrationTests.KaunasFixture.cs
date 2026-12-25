@@ -15,7 +15,7 @@ public partial class PathAssessmentIntegrationTests
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
         var token = timeout.Token;
-        await using var database = await TestDatabase.CreateAsync(token);
+        await using var database = await databases.CreateAsync(token);
         await SeedRegionAsync(database, token);
         using var fixture = new KaunasFixture();
         var observer = Assert.Single(ObserverReports.CreateObservers(1, token));

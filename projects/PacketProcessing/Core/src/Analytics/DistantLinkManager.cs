@@ -74,7 +74,12 @@ public class DistantLinkManager(
                 IsolationLevel.RepeatableRead,
                 cancellationToken
             );
-            var covered = await CoveredHoursAsync(evidence, baselineFrom, end, cancellationToken);
+            // Only hours that were summarised with the active prefix policy can be compared.
+            // A pruned hour can never be rebuilt, and an hour with late detail is incomplete,
+            // so neither may turn missing detail into a new or expired link.
+            var covered = await TrafficCoverage
+                .LinkHours(evidence, baselineFrom, end, hops.MinimumBytes)
+                .ToArrayAsync(cancellationToken);
             var candidates = await CandidatesAsync(
                 evidence,
                 recentFrom,
@@ -106,28 +111,6 @@ public class DistantLinkManager(
             }
         }
     }
-
-    // Only hours that were summarised with the active prefix policy can be compared.
-    // A pruned hour can never be rebuilt, and an hour with late detail is incomplete,
-    // so neither may turn missing detail into a new or expired link.
-    private async Task<Instant[]> CoveredHoursAsync(
-        TrackingDbContext database,
-        Instant from,
-        Instant to,
-        CancellationToken cancellationToken
-    ) =>
-        await TrafficCoverage
-            .Complete(database)
-            .Where(hour =>
-                hour.Start >= from
-                && hour.Start < to
-                && hour.MinimumHopPrefixBytes == hops.MinimumBytes
-                && hour.LinksCompletedAt != null
-                && !database.TrafficPruningHours.Any(pruned => pruned.Start == hour.Start)
-            )
-            .Select(hour => hour.Start)
-            .OrderBy(start => start)
-            .ToArrayAsync(cancellationToken);
 
     // Keyset paging over the stable source identifiers. Open observations stay in the
     // catalogue even when their prior hours have already been pruned.

@@ -28,13 +28,16 @@ public class HourlyCompaction(
     ILogger<HourlyCompaction> logger
 ) : BackgroundService
 {
+    // Tests substitute the timer provider; production uses system time.
+    internal TimeProvider Time { get; init; } = TimeProvider.System;
+
     protected override Task ExecuteAsync(CancellationToken stoppingToken) =>
         Task.WhenAll(CheckReportsAsync(stoppingToken), MaintainHistoryAsync(stoppingToken));
 
     private async Task CheckReportsAsync(CancellationToken cancellationToken)
     {
         // Check at the existing presence interval, independently of long hourly backfills.
-        using var timer = new PeriodicTimer(ObserverRow.Freshness.ToTimeSpan());
+        using var timer = new PeriodicTimer(ObserverRow.Freshness.ToTimeSpan(), Time);
         do
         {
             try

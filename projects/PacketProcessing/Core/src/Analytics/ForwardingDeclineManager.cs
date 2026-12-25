@@ -393,9 +393,7 @@ public class ForwardingDeclineManager(
                     )
                 );
             var covered = observers.Length > 0 && reporting == observers.Length && contributed;
-            var low =
-                currentFirst <= expectedFirst * MaterialDropFraction
-                && currentSecond <= expectedSecond * MaterialDropFraction;
+            var low = MateriallyDropped(currentFirst, currentSecond, expectedFirst, expectedSecond);
             var healthy =
                 currentFirst >= expectedFirst * HealthyFraction
                 && currentSecond >= expectedSecond * HealthyFraction;
@@ -591,6 +589,17 @@ public class ForwardingDeclineManager(
         string? region,
         Instant start
     ) => region is null ? 0 : rows.GetValueOrDefault((region, start));
+
+    // A repeater's forwarding has materially dropped only when both compared hours fall
+    // to a quarter of their usual volume. One quiet hour is an ordinary change.
+    internal static bool MateriallyDropped(
+        long currentFirst,
+        long currentSecond,
+        double expectedFirst,
+        double expectedSecond
+    ) =>
+        currentFirst <= expectedFirst * MaterialDropFraction
+        && currentSecond <= expectedSecond * MaterialDropFraction;
 
     // A listener still reports when its status arrival fits the cadence it established,
     // it is not explicitly offline, and its own feed is not currently flagged.

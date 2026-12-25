@@ -12,37 +12,6 @@ namespace Pulsas.PacketProcessing.Core.Paths;
 
 public partial class PathEvidenceManager
 {
-    internal static async Task<List<Instant>> CoveredLinkHoursAsync(
-        TrackingDbContext db,
-        Instant from,
-        Instant to,
-        int minimum,
-        CancellationToken cancellationToken
-    )
-    {
-        var width = Duration.FromHours(1);
-        var hours = TrafficCoverage
-            .Complete(db)
-            .Where(h =>
-                h.Start >= from
-                && h.Start + width <= to
-                && h.MinimumHopPrefixBytes == minimum
-                && h.LinksCompletedAt != null
-                && !db.TrafficPruningHours.Any(p => p.Start == h.Start)
-            );
-        if (db.HistoryStart is { } cutoff)
-        {
-            hours = hours.Where(h => h.Start >= cutoff);
-        }
-        return
-        [
-            .. await hours
-                .Select(h => h.Start)
-                .OrderBy(start => start)
-                .ToArrayAsync(cancellationToken),
-        ];
-    }
-
     internal static Task<Dictionary<Guid, Guid>> ListenersAsync(
         TrackingDbContext db,
         CancellationToken cancellationToken

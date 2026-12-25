@@ -1,19 +1,53 @@
 using Microsoft.EntityFrameworkCore;
 using NodaTime;
 using Pulsas.MeshCore.Nodes;
-using Pulsas.PacketProcessing.Contracts.Analytics;
 using Pulsas.PacketProcessing.Core.Analytics;
 using Pulsas.PacketProcessing.Core.Paths;
 using Pulsas.Persistence;
 using Pulsas.Persistence.Analytics;
 using Pulsas.Persistence.Nodes;
-using Pulsas.Persistence.Observers;
 using Xunit;
 
 namespace Pulsas.Worker.Tests;
 
 public partial class PathAssessmentIntegrationTests
 {
+    [Fact]
+    public void Route_change_lost_branches_avoid_the_source_and_observer_only_transit()
+    {
+        var source = Guid.NewGuid();
+        var first = Guid.NewGuid();
+        var second = Guid.NewGuid();
+        var bridge = Guid.NewGuid();
+        var observer = Guid.NewGuid();
+        var destination = Guid.NewGuid();
+        var reader = new DirectedGraph(
+            [
+                (source, first),
+                (source, second),
+                (source, destination),
+                (first, source),
+                (first, bridge),
+                (second, bridge),
+                (second, observer),
+                (observer, destination),
+                (bridge, destination),
+            ],
+            [source, first, second, bridge]
+        ).Reader();
+        var token = CancellationToken.None;
+        var firstPath = reader.PathAvoiding(first, destination, source, token);
+        var secondPath = reader.PathAvoiding(second, destination, source, token);
+        Assert.Equal<Guid>([first, bridge, destination], firstPath.GetOrElse([]));
+        Assert.Equal<Guid>([second, bridge, destination], secondPath.GetOrElse([]));
+        // Changing either the blocked source or the destination needs a different tree.
+        Assert.Empty(reader.PathAvoiding(second, destination, bridge, token).GetOrElse([]));
+        Assert.Equal<Guid>(
+            [first, source],
+            reader.PathAvoiding(first, source, bridge, token).GetOrElse([])
+        );
+    }
+
     [Fact]
     public void Route_change_route_reader_keeps_a_fallback_that_avoids_the_source()
     {
@@ -71,7 +105,7 @@ public partial class PathAssessmentIntegrationTests
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(90));
         var token = timeout.Token;
-        await using var database = await TestDatabase.CreateAsync(token);
+        await using var database = await databases.CreateAsync(token);
         var now = Instant.FromUtc(2026, 12, 1, 12, 0);
         var scene = await RouteChangeSeedSceneAsync(database, now, token, bActive: false);
         await RouteChangeAddLinksAsync(
@@ -119,7 +153,7 @@ public partial class PathAssessmentIntegrationTests
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(90));
         var token = timeout.Token;
-        await using var database = await TestDatabase.CreateAsync(token);
+        await using var database = await databases.CreateAsync(token);
         var now = Instant.FromUtc(2026, 12, 1, 12, 0);
         var scene = await RouteChangeSeedSceneAsync(database, now, token, bActive: false);
         var (first, _) = await RouteChangeAddRelayAsync(database, scene, now, token);
@@ -145,7 +179,7 @@ public partial class PathAssessmentIntegrationTests
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(90));
         var token = timeout.Token;
-        await using var database = await TestDatabase.CreateAsync(token);
+        await using var database = await databases.CreateAsync(token);
         var now = Instant.FromUtc(2026, 12, 1, 12, 0);
         var scene = await RouteChangeSeedSceneAsync(database, now, token);
         var (dId, eId) = await RouteChangeAddRelayAsync(database, scene, now, token);
@@ -182,7 +216,7 @@ public partial class PathAssessmentIntegrationTests
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(90));
         var token = timeout.Token;
-        await using var database = await TestDatabase.CreateAsync(token);
+        await using var database = await databases.CreateAsync(token);
         var now = Instant.FromUtc(2026, 12, 1, 12, 0);
         var scene = await RouteChangeSeedSceneAsync(database, now, token, bActive: false);
         var (dId, _) = await RouteChangeAddRelayAsync(database, scene, now, token);
@@ -214,7 +248,7 @@ public partial class PathAssessmentIntegrationTests
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(90));
         var token = timeout.Token;
-        await using var database = await TestDatabase.CreateAsync(token);
+        await using var database = await databases.CreateAsync(token);
         var now = Instant.FromUtc(2026, 12, 1, 12, 0);
         var scene = await RouteChangeSeedSceneAsync(database, now, token, bActive: false);
         await using (var db = database.CreateDbContext())
@@ -243,7 +277,7 @@ public partial class PathAssessmentIntegrationTests
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(90));
         var token = timeout.Token;
-        await using var database = await TestDatabase.CreateAsync(token);
+        await using var database = await databases.CreateAsync(token);
         var now = Instant.FromUtc(2026, 12, 1, 12, 0);
         var scene = await RouteChangeSeedSceneAsync(database, now, token, bActive: false);
         await RouteChangeAddLinksAsync(
@@ -325,7 +359,7 @@ public partial class PathAssessmentIntegrationTests
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(90));
         var token = timeout.Token;
-        await using var database = await TestDatabase.CreateAsync(token);
+        await using var database = await databases.CreateAsync(token);
         var now = Instant.FromUtc(2026, 12, 1, 12, 0);
         var scene = await RouteChangeSeedSceneAsync(database, now, token, bActive: false);
         await RouteChangeAddLinksAsync(
@@ -406,7 +440,7 @@ public partial class PathAssessmentIntegrationTests
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(90));
         var token = timeout.Token;
-        await using var database = await TestDatabase.CreateAsync(token);
+        await using var database = await databases.CreateAsync(token);
         var now = Instant.FromUtc(2026, 12, 1, 12, 0);
         var scene = await RouteChangeSeedSceneAsync(database, now, token, bActive: false);
         await RouteChangeAddLinksAsync(
@@ -436,7 +470,7 @@ public partial class PathAssessmentIntegrationTests
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(90));
         var token = timeout.Token;
-        await using var database = await TestDatabase.CreateAsync(token);
+        await using var database = await databases.CreateAsync(token);
         var now = Instant.FromUtc(2026, 12, 1, 12, 0);
         var scene = await RouteChangeSeedSceneAsync(database, now, token, bActive: false);
         await RouteChangeAddLinksAsync(
@@ -470,7 +504,7 @@ public partial class PathAssessmentIntegrationTests
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(90));
         var token = timeout.Token;
-        await using var database = await TestDatabase.CreateAsync(token);
+        await using var database = await databases.CreateAsync(token);
         var now = Instant.FromUtc(2026, 12, 1, 12, 0);
         var scene = await RouteChangeSeedSceneAsync(database, now, token, bRepeater: false);
         await using (var db = database.CreateDbContext())
@@ -493,7 +527,7 @@ public partial class PathAssessmentIntegrationTests
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(90));
         var token = timeout.Token;
-        await using var database = await TestDatabase.CreateAsync(token);
+        await using var database = await databases.CreateAsync(token);
         var now = Instant.FromUtc(2026, 12, 1, 12, 0);
         var scene = await RouteChangeSeedSceneAsync(
             database,
@@ -537,7 +571,7 @@ public partial class PathAssessmentIntegrationTests
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(90));
         var token = timeout.Token;
-        await using var database = await TestDatabase.CreateAsync(token);
+        await using var database = await databases.CreateAsync(token);
         var now = Instant.FromUtc(2026, 12, 1, 12, 0);
         var scene = await RouteChangeSeedSceneAsync(database, now, token);
         var baseline = RouteChangePersistentStarts(scene);
@@ -565,7 +599,7 @@ public partial class PathAssessmentIntegrationTests
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(90));
         var token = timeout.Token;
-        await using var database = await TestDatabase.CreateAsync(token);
+        await using var database = await databases.CreateAsync(token);
         var now = Instant.FromUtc(2026, 12, 1, 12, 0);
         var scene = await RouteChangeSeedSceneAsync(database, now, token, bActive: false);
         await RouteChangeAddLinksAsync(
@@ -618,7 +652,17 @@ public partial class PathAssessmentIntegrationTests
             await db.SaveChangesAsync(token);
         }
         var later = now + Duration.FromMinutes(10);
-        await RouteChangeRunAsync(database, later, token);
+        var reads = new TrafficReadInterceptor(inspect: command =>
+            Assert.DoesNotContain("link_traffic_hours", command.CommandText)
+        );
+        var detector = new RouteChangeManager(
+            new ChannelReadTestFactory(() => database.CreateDbContext(reads)),
+            new FixedAssessmentClock(later),
+            database.Policy
+        );
+        await detector.CheckAsync(later, token);
+        // A delayed check against the same incomplete window cannot move CheckedAt back.
+        await detector.CheckAsync(now, token);
 
         await using var assert = database.CreateDbContext();
         var finding = await assert.RouteChangeFindings.SingleAsync(
@@ -627,6 +671,7 @@ public partial class PathAssessmentIntegrationTests
         );
         Assert.True(finding.Open);
         Assert.True(finding.CoverageUnknown);
+        Assert.Equal(later, finding.CheckedAt);
         Assert.Null(finding.RecoveredAt);
         // The confirmed coverage stays recorded; an unknown check cannot advance it.
         Assert.Equal(24, finding.RecentCoveredHours);
@@ -638,47 +683,76 @@ public partial class PathAssessmentIntegrationTests
     public async Task Route_change_recovers_with_affirmative_evidence_preserving_baseline()
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(90));
-        var token = timeout.Token;
-        await using var database = await TestDatabase.CreateAsync(token);
+        await ConfirmRouteRecoveryAsync(pruneBaseline: false, timeout.Token);
+    }
+
+    [PgmqFact]
+    public async Task Route_change_recovers_an_open_pair_even_when_the_baseline_is_incomplete()
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(90));
+        await ConfirmRouteRecoveryAsync(pruneBaseline: true, timeout.Token);
+    }
+
+    private async Task ConfirmRouteRecoveryAsync(
+        bool pruneBaseline,
+        CancellationToken cancellationToken
+    )
+    {
+        await using var database = await databases.CreateAsync(cancellationToken);
         var now = Instant.FromUtc(2026, 12, 1, 12, 0);
-        var scene = await RouteChangeSeedSceneAsync(database, now, token, bActive: false);
+        var scene = await RouteChangeSeedSceneAsync(
+            database,
+            now,
+            cancellationToken,
+            bActive: false
+        );
         await RouteChangeAddLinksAsync(
             database,
             RouteChangePersistentStarts(scene),
             scene.AId,
             scene.BId,
-            token
+            cancellationToken
         );
         await RouteChangeAddLinksAsync(
             database,
             RouteChangePersistentStarts(scene),
             scene.BId,
             scene.CId,
-            token
+            cancellationToken
         );
-        await RouteChangeRunAsync(database, now, token);
+        await RouteChangeRunAsync(database, now, cancellationToken);
         var recoveredAt = now + Duration.FromMinutes(10);
+        if (pruneBaseline)
+        {
+            await using var db = database.CreateDbContext();
+            db.TrafficPruningHours.AddRange(
+                scene
+                    .BaselineStarts.TakeLast(48)
+                    .Select(start => new TrafficPruningHour { Start = start })
+            );
+            await db.SaveChangesAsync(cancellationToken);
+        }
         await RouteChangeAddLinksAsync(
             database,
             scene.RecentStarts.Take(4).ToArray(),
             scene.AId,
             scene.BId,
-            token
+            cancellationToken
         );
         await RouteChangeAddLinksAsync(
             database,
             scene.RecentStarts.Take(4).ToArray(),
             scene.BId,
             scene.CId,
-            token
+            cancellationToken
         );
 
-        await RouteChangeRunAsync(database, recoveredAt, token);
+        await RouteChangeRunAsync(database, recoveredAt, cancellationToken);
 
         await using var assert = database.CreateDbContext();
         var finding = await assert.RouteChangeFindings.SingleAsync(
             row => row.FromNodeId == scene.AId && row.ToNodeId == scene.CId,
-            token
+            cancellationToken
         );
         Assert.Null(finding.Open);
         Assert.Equal(recoveredAt, finding.RecoveredAt);
@@ -700,7 +774,7 @@ public partial class PathAssessmentIntegrationTests
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(90));
         var token = timeout.Token;
-        await using var database = await TestDatabase.CreateAsync(token);
+        await using var database = await databases.CreateAsync(token);
         var now = Instant.FromUtc(2026, 12, 1, 12, 0);
         var scene = await RouteChangeSeedSceneAsync(database, now, token, bActive: false);
         await RouteChangeAddLinksAsync(
@@ -727,24 +801,9 @@ public partial class PathAssessmentIntegrationTests
         await RouteChangeAddLinksAsync(database, returning, scene.BId, scene.CId, token);
         await using (var db = database.CreateDbContext())
         {
-            RouteChangeAddDirectAdvertHours(
-                db,
-                scene.AId,
-                scene.ListenerObserverId,
-                [scene.RecentStarts[1]]
-            );
-            RouteChangeAddDirectAdvertHours(
-                db,
-                scene.BId,
-                scene.ListenerObserverId,
-                [scene.RecentStarts[1]]
-            );
-            RouteChangeAddDirectAdvertHours(
-                db,
-                scene.CId,
-                scene.ListenerObserverId,
-                [scene.RecentStarts[1]]
-            );
+            AddDirectAdvertHours(db, scene.AId, scene.ListenerObserverId, [scene.RecentStarts[1]]);
+            AddDirectAdvertHours(db, scene.BId, scene.ListenerObserverId, [scene.RecentStarts[1]]);
+            AddDirectAdvertHours(db, scene.CId, scene.ListenerObserverId, [scene.RecentStarts[1]]);
             await db.SaveChangesAsync(token);
         }
 
@@ -772,7 +831,7 @@ public partial class PathAssessmentIntegrationTests
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(90));
         var token = timeout.Token;
-        await using var database = await TestDatabase.CreateAsync(token);
+        await using var database = await databases.CreateAsync(token);
         var now = Instant.FromUtc(2026, 12, 1, 12, 0);
         var scene = await RouteChangeSeedSceneAsync(database, now, token, bActive: false);
         await RouteChangeAddLinksAsync(
@@ -887,8 +946,6 @@ public partial class PathAssessmentIntegrationTests
         byte[] CKey
     );
 
-    private const string RouteChangeObserverTotals = "{\"Receptions\":5,\"NonAdvertPayloads\":1}";
-
     private static async Task<RouteChangeScene> RouteChangeSeedSceneAsync(
         TestDatabase database,
         Instant now,
@@ -899,41 +956,22 @@ public partial class PathAssessmentIntegrationTests
         int bAdvertAgeHours = 1
     )
     {
-        var end = HistoryRetention.Hour(now);
-        var recentFrom = end - Duration.FromHours(24);
-        var baselineFrom = recentFrom - Duration.FromHours(168);
-        var baselineStarts = Enumerable
-            .Range(0, 168)
-            .Select(hour => baselineFrom + Duration.FromHours(hour))
-            .ToArray();
-        var recentStarts = Enumerable
-            .Range(0, 24)
-            .Select(hour => recentFrom + Duration.FromHours(hour))
-            .ToArray();
-        var aKey = RouteChangePublicKey(0x11, 0x21);
-        var bKey = RouteChangePublicKey(0x22, 0x32);
-        var cKey = RouteChangePublicKey(0x33, 0x43);
-        var listenerKey = RouteChangePublicKey(0x66, 0x76);
+        var window = HourlyWindow(now);
+        var aKey = PublicKey(0x11, 0x21);
+        var bKey = PublicKey(0x22, 0x32);
+        var cKey = PublicKey(0x33, 0x43);
+        var listenerKey = PublicKey(0x66, 0x76);
         var aId = Guid.CreateVersion7();
         var bId = Guid.CreateVersion7();
         var cId = Guid.CreateVersion7();
         var listenerNodeId = Guid.CreateVersion7();
         var listenerObserverId = Guid.CreateVersion7();
         await using var db = database.CreateDbContext();
-        db.Observers.Add(RouteChangeObserver(listenerObserverId, listenerKey, now));
-        for (var start = baselineFrom; start < end; start += Duration.FromHours(1))
+        db.Observers.Add(Observer(listenerObserverId, listenerKey, now));
+        for (var start = window.BaselineFrom; start < window.End; start += Duration.FromHours(1))
         {
-            db.TrafficHours.Add(
-                new TrafficHour
-                {
-                    Start = start,
-                    CompletedAt = start + Duration.FromHours(1),
-                    LinksCompletedAt = start + Duration.FromHours(1),
-                    MinimumHopPrefixBytes = database.Policy.MinimumBytes,
-                    Totals = "{}",
-                }
-            );
-            db.ObserverTrafficHours.Add(RouteChangeObserverHour(start, listenerObserverId));
+            db.TrafficHours.Add(CompletedTrafficHour(start, database.Policy.MinimumBytes));
+            db.ObserverTrafficHours.Add(ObserverHour(start, listenerObserverId));
         }
         db.MeshNodes.Add(RouteChangeNode(aId, aKey, NodeRole.Repeater, now, 1));
         // The observer-only case keeps a summary for the non-repeater transit so its
@@ -941,10 +979,14 @@ public partial class PathAssessmentIntegrationTests
         if (!bRepeater)
         {
             var bObserverId = Guid.CreateVersion7();
-            db.Observers.Add(RouteChangeObserver(bObserverId, bKey, now));
-            for (var start = baselineFrom; start < end; start += Duration.FromHours(1))
+            db.Observers.Add(Observer(bObserverId, bKey, now));
+            for (
+                var start = window.BaselineFrom;
+                start < window.End;
+                start += Duration.FromHours(1)
+            )
             {
-                db.ObserverTrafficHours.Add(RouteChangeObserverHour(start, bObserverId));
+                db.ObserverTrafficHours.Add(ObserverHour(start, bObserverId));
             }
         }
         db.MeshNodes.Add(
@@ -958,21 +1000,21 @@ public partial class PathAssessmentIntegrationTests
         );
         db.MeshNodes.Add(RouteChangeNode(cId, cKey, NodeRole.Repeater, now, 1));
         db.MeshNodes.Add(RouteChangeNode(listenerNodeId, listenerKey, NodeRole.Repeater, now, 1));
-        db.RelayTrafficHours.Add(RouteChangeRelayHour(recentFrom, aId));
+        db.RelayTrafficHours.Add(RelayHour(window.RecentFrom, aId));
         if (bActive)
         {
-            db.RelayTrafficHours.Add(RouteChangeRelayHour(recentFrom, bId));
+            db.RelayTrafficHours.Add(RelayHour(window.RecentFrom, bId));
         }
         if (cActive)
         {
-            db.RelayTrafficHours.Add(RouteChangeRelayHour(recentFrom, cId));
+            db.RelayTrafficHours.Add(RelayHour(window.RecentFrom, cId));
         }
         // Direct adverts give the listeners that can prove both windows are being
         // observed. B is only heard in the earlier window so a genuinely quiet
         // repeater has no recent summary of any kind.
-        RouteChangeAddDirectAdvertHours(db, aId, listenerObserverId, [baselineFrom, recentFrom]);
-        RouteChangeAddDirectAdvertHours(db, cId, listenerObserverId, [baselineFrom, recentFrom]);
-        RouteChangeAddDirectAdvertHours(db, bId, listenerObserverId, [baselineFrom]);
+        AddDirectAdvertHours(db, aId, listenerObserverId, [window.BaselineFrom, window.RecentFrom]);
+        AddDirectAdvertHours(db, cId, listenerObserverId, [window.BaselineFrom, window.RecentFrom]);
+        AddDirectAdvertHours(db, bId, listenerObserverId, [window.BaselineFrom]);
         await db.SaveChangesAsync(token);
         return new(
             aId,
@@ -980,11 +1022,11 @@ public partial class PathAssessmentIntegrationTests
             cId,
             listenerNodeId,
             listenerObserverId,
-            end,
-            recentFrom,
-            baselineFrom,
-            baselineStarts,
-            recentStarts,
+            window.End,
+            window.RecentFrom,
+            window.BaselineFrom,
+            window.BaselineStarts,
+            window.RecentStarts,
             aKey,
             bKey,
             cKey
@@ -1001,12 +1043,8 @@ public partial class PathAssessmentIntegrationTests
         var dId = Guid.CreateVersion7();
         var eId = Guid.CreateVersion7();
         await using var db = database.CreateDbContext();
-        db.MeshNodes.Add(
-            RouteChangeNode(dId, RouteChangePublicKey(0x44, 0x54), NodeRole.Repeater, now, 1)
-        );
-        db.MeshNodes.Add(
-            RouteChangeNode(eId, RouteChangePublicKey(0x55, 0x65), NodeRole.Repeater, now, 1)
-        );
+        db.MeshNodes.Add(RouteChangeNode(dId, PublicKey(0x44, 0x54), NodeRole.Repeater, now, 1));
+        db.MeshNodes.Add(RouteChangeNode(eId, PublicKey(0x55, 0x65), NodeRole.Repeater, now, 1));
         await db.SaveChangesAsync(token);
         return (dId, eId);
     }
@@ -1037,50 +1075,7 @@ public partial class PathAssessmentIntegrationTests
         Instant[] starts,
         Guid from,
         Guid to
-    )
-    {
-        foreach (var start in starts)
-        {
-            db.LinkTrafficHours.Add(
-                new LinkTrafficHour
-                {
-                    Id = Guid.CreateVersion7(),
-                    Start = start,
-                    FromNodeId = from,
-                    ToNodeId = to,
-                    Evidence = LinkEvidenceKind.ConsecutiveHops,
-                    FirstAt = start + Duration.FromMinutes(10),
-                    LastAt = start + Duration.FromMinutes(20),
-                    Receptions = 5,
-                }
-            );
-        }
-    }
-
-    private static void RouteChangeAddDirectAdvertHours(
-        TrackingDbContext db,
-        Guid from,
-        Guid listenerId,
-        Instant[] starts
-    )
-    {
-        foreach (var start in starts)
-        {
-            db.LinkTrafficHours.Add(
-                new LinkTrafficHour
-                {
-                    Id = Guid.CreateVersion7(),
-                    Start = start,
-                    FromNodeId = from,
-                    Evidence = LinkEvidenceKind.DirectAdvert,
-                    ListenerId = listenerId,
-                    FirstAt = start + Duration.FromMinutes(5),
-                    LastAt = start + Duration.FromMinutes(6),
-                    Receptions = 2,
-                }
-            );
-        }
-    }
+    ) => AddLinkHours(db, starts, LinkEvidenceKind.ConsecutiveHops, from, to);
 
     private static Instant[] RouteChangePersistentStarts(RouteChangeScene scene) =>
         [
@@ -1110,34 +1105,4 @@ public partial class PathAssessmentIntegrationTests
                 now - Duration.FromHours(advertAgeHours)
             ).ToUnixTimeSeconds(),
         };
-
-    private static StoredObserver RouteChangeObserver(Guid id, byte[] publicKey, Instant now) =>
-        new()
-        {
-            Id = id,
-            PublicKey = publicKey,
-            StatusIntervalSeconds = 60,
-            LastStatusArrival = now - Duration.FromSeconds(30),
-            LastStatusAt = now - Duration.FromSeconds(30),
-            OnlineSince = now - Duration.FromHours(1),
-        };
-
-    private static ObserverTrafficHour RouteChangeObserverHour(Instant start, Guid observerId) =>
-        new()
-        {
-            Start = start,
-            ObserverId = observerId,
-            Totals = RouteChangeObserverTotals,
-        };
-
-    private static RelayTrafficHour RouteChangeRelayHour(Instant start, Guid nodeId) =>
-        new()
-        {
-            Start = start,
-            NodeId = nodeId,
-            NonAdvertPayloads = 5,
-        };
-
-    private static byte[] RouteChangePublicKey(byte first, byte second) =>
-        [first, second, .. Guid.NewGuid().ToByteArray(), .. Guid.NewGuid().ToByteArray()[..14]];
 }

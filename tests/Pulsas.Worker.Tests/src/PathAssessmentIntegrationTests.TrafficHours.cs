@@ -2,17 +2,14 @@ using System.Data.Common;
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
-using Microsoft.Extensions.Logging.Abstractions;
 using NodaTime;
 using Pulsas.MeshCore.Cryptography;
 using Pulsas.MeshCore.Packets;
 using Pulsas.PacketProcessing.Contracts.Analytics;
 using Pulsas.PacketProcessing.Core.Analytics;
 using Pulsas.PacketProcessing.Core.Paths;
-using Pulsas.PacketProcessing.Core.Telemetry;
 using Pulsas.Persistence.Analytics;
 using Pulsas.Persistence.Telemetry;
-using Pulsas.Worker.ApiService.Delivery;
 using Xunit;
 using static Pulsas.PacketProcessing.Contracts.Analytics.ITrafficCompactionManager;
 
@@ -25,7 +22,7 @@ public partial class PathAssessmentIntegrationTests
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
         var token = timeout.Token;
-        await using var database = await TestDatabase.CreateAsync(token);
+        await using var database = await databases.CreateAsync(token);
         await SeedRegionAsync(database, token);
         using var observer = AdvertSigningKey.Generate();
         using var relay = AdvertSigningKey.Generate();
@@ -141,33 +138,16 @@ public partial class PathAssessmentIntegrationTests
         var committed = new HourCommit();
         using var mqtt = CreateMaintenanceConsumer(database);
         using (
-            var job = new HourlyCompaction(
+            var job = CreateHourlyCompaction(
+                database,
                 new FixedAssessmentClock(now),
-                new TrafficCompactionManager(
+                mqtt,
+                now,
+                traffic: new TrafficCompactionManager(
                     new ChannelReadTestFactory(() => database.CreateDbContext(committed)),
                     new(),
                     database.Policy
-                ),
-                new PacketRetentionManager(database, new()),
-                Deletions(database, now),
-                new TelemetryCompactionManager(database, new()),
-                new ObserverReportManager(database, new FixedAssessmentClock(now)),
-                new ObserverReceptionManager(database, new FixedAssessmentClock(now), new()),
-                RepeaterActivityDetector(database, new FixedAssessmentClock(now)),
-                ForwardingDeclineDetector(database, new FixedAssessmentClock(now)),
-                NewLinkDeclineDetector(database, new FixedAssessmentClock(now)),
-                NewDistantLinkDetector(database, new FixedAssessmentClock(now)),
-                NewNightGapDetector(database, new FixedAssessmentClock(now)),
-                NewPropagationDetector(database, new FixedAssessmentClock(now)),
-                new RoutingLoopManager(database, new FixedAssessmentClock(now), database.Policy),
-                new ResolutionDeclineManager(
-                    database,
-                    new FixedAssessmentClock(now),
-                    database.Policy
-                ),
-                new RouteChangeManager(database, new FixedAssessmentClock(now), database.Policy),
-                mqtt,
-                NullLogger<HourlyCompaction>.Instance
+                )
             )
         )
         {
@@ -205,7 +185,7 @@ public partial class PathAssessmentIntegrationTests
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(45));
         var token = timeout.Token;
-        await using var database = await TestDatabase.CreateAsync(token);
+        await using var database = await databases.CreateAsync(token);
         await SeedRegionAsync(database, token);
         using var observer = AdvertSigningKey.Generate();
         using var second = AdvertSigningKey.Generate();

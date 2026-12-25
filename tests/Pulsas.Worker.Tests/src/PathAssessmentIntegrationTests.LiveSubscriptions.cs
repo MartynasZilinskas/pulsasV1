@@ -43,7 +43,7 @@ public partial class PathAssessmentIntegrationTests
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
         var token = timeout.Token;
-        await using var database = await TestDatabase.CreateAsync(token);
+        await using var database = await databases.CreateAsync(token);
         await SeedRegionAsync(database, token);
         await using var first = BuildLiveGateway(database);
         await using var second = BuildLiveGateway(database);
@@ -224,7 +224,7 @@ public partial class PathAssessmentIntegrationTests
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(35));
         var token = timeout.Token;
-        await using var database = await TestDatabase.CreateAsync(token);
+        await using var database = await databases.CreateAsync(token);
         await SeedRegionAsync(database, token);
         await using (var db = database.CreateDbContext())
         {
@@ -418,7 +418,7 @@ public partial class PathAssessmentIntegrationTests
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(35));
         var token = timeout.Token;
-        await using var database = await TestDatabase.CreateAsync(token);
+        await using var database = await databases.CreateAsync(token);
         database.Policy = new(1);
         await SeedRegionAsync(database, token);
         await using var gateway = BuildLiveGateway(database);
@@ -596,7 +596,7 @@ public partial class PathAssessmentIntegrationTests
     {
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
         var token = deadline.Token;
-        await using var database = await TestDatabase.CreateAsync(token);
+        await using var database = await databases.CreateAsync(token);
         await SeedRegionAsync(database, token);
         await using var gateway = BuildLiveGateway(database);
         await StartLiveGatewayAsync(gateway, token);
@@ -796,7 +796,7 @@ public partial class PathAssessmentIntegrationTests
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
         var token = timeout.Token;
-        await using var database = await TestDatabase.CreateAsync(token);
+        await using var database = await databases.CreateAsync(token);
         await using var gateway = BuildLiveGateway(database);
         await StartLiveGatewayAsync(gateway, token);
         var url = LiveSocketUrl(gateway);
@@ -932,7 +932,7 @@ public partial class PathAssessmentIntegrationTests
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(35));
         var token = timeout.Token;
-        await using var database = await TestDatabase.CreateAsync(token);
+        await using var database = await databases.CreateAsync(token);
         await SeedRegionAsync(database, token);
         var channels = PacketConfiguration
             .Read(
@@ -1092,7 +1092,7 @@ public partial class PathAssessmentIntegrationTests
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(35));
         var token = timeout.Token;
-        await using var database = await TestDatabase.CreateAsync(token);
+        await using var database = await databases.CreateAsync(token);
         await SeedRegionAsync(database, token);
         const string name = "#upsert";
         using var configuration =
@@ -1298,7 +1298,7 @@ public partial class PathAssessmentIntegrationTests
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
         var token = timeout.Token;
-        await using var database = await TestDatabase.CreateAsync(token);
+        await using var database = await databases.CreateAsync(token);
         var connection = new NpgsqlConnectionStringBuilder(database.ConnectionString)
         {
             ApplicationName = "pulsas-v1-live-listener",
@@ -1485,7 +1485,7 @@ public partial class PathAssessmentIntegrationTests
     {
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20));
         var token = deadline.Token;
-        await using var database = await TestDatabase.CreateAsync(token);
+        await using var database = await databases.CreateAsync(token);
         await SeedRegionAsync(database, token);
         var stalledSend = new StalledSocketSend();
         await using var gateway = BuildLiveGateway(database, stalledSend);

@@ -17,7 +17,7 @@ public partial class PathAssessmentIntegrationTests
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(120));
         var token = timeout.Token;
-        await using var database = await TestDatabase.CreateAsync(token);
+        await using var database = await databases.CreateAsync(token);
         var now = Instant.FromUtc(2026, 12, 1, 12, 0);
         var cluster = await SeedPropagationClusterAsync(database, now, token);
 
@@ -64,7 +64,7 @@ public partial class PathAssessmentIntegrationTests
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(90));
         var token = timeout.Token;
-        await using var database = await TestDatabase.CreateAsync(token);
+        await using var database = await databases.CreateAsync(token);
         var now = Instant.FromUtc(2026, 12, 1, 12, 0);
         var scene = await SeedDistantLinkSceneAsync(database, now, token);
         await SeedPropagationLinksAsync(
@@ -94,7 +94,7 @@ public partial class PathAssessmentIntegrationTests
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(90));
         var token = timeout.Token;
-        await using var database = await TestDatabase.CreateAsync(token);
+        await using var database = await databases.CreateAsync(token);
         var now = Instant.FromUtc(2026, 12, 1, 12, 0);
         var scene = await SeedDistantLinkSceneAsync(database, now, token);
         var targets = await SeedPropagationTargetsAsync(database, scene, token);
@@ -134,7 +134,7 @@ public partial class PathAssessmentIntegrationTests
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(90));
         var token = timeout.Token;
-        await using var database = await TestDatabase.CreateAsync(token);
+        await using var database = await databases.CreateAsync(token);
         var now = Instant.FromUtc(2026, 12, 1, 12, 0);
         var scene = await SeedDistantLinkSceneAsync(database, now, token);
         var targets = await SeedPropagationTargetsAsync(database, scene, token);
@@ -183,7 +183,7 @@ public partial class PathAssessmentIntegrationTests
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(90));
         var token = timeout.Token;
-        await using var database = await TestDatabase.CreateAsync(token);
+        await using var database = await databases.CreateAsync(token);
         var now = Instant.FromUtc(2026, 12, 1, 12, 0);
         var scene = await SeedDistantLinkSceneAsync(database, now, token);
         var targets = await SeedPropagationTargetsAsync(database, scene, token);
@@ -218,7 +218,7 @@ public partial class PathAssessmentIntegrationTests
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(90));
         var token = timeout.Token;
-        await using var database = await TestDatabase.CreateAsync(token);
+        await using var database = await databases.CreateAsync(token);
         var now = Instant.FromUtc(2026, 12, 1, 12, 0);
         var scene = await SeedDistantLinkSceneAsync(database, now, token);
         var near = Guid.CreateVersion7();
@@ -256,7 +256,7 @@ public partial class PathAssessmentIntegrationTests
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(120));
         var token = timeout.Token;
-        await using var database = await TestDatabase.CreateAsync(token);
+        await using var database = await databases.CreateAsync(token);
         var now = Instant.FromUtc(2026, 12, 1, 12, 0);
         var cluster = await SeedPropagationClusterAsync(database, now, token);
         await SeedPropagationListenerAsync(
@@ -300,7 +300,7 @@ public partial class PathAssessmentIntegrationTests
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(90));
         var token = timeout.Token;
-        await using var database = await TestDatabase.CreateAsync(token);
+        await using var database = await databases.CreateAsync(token);
         var now = Instant.FromUtc(2026, 12, 1, 12, 0);
         var scene = await SeedDistantLinkSceneAsync(database, now, token);
         var targets = await SeedPropagationTargetsAsync(database, scene, token);
@@ -357,7 +357,7 @@ public partial class PathAssessmentIntegrationTests
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(120));
         var token = timeout.Token;
-        await using var database = await TestDatabase.CreateAsync(token);
+        await using var database = await databases.CreateAsync(token);
         var now = Instant.FromUtc(2026, 12, 1, 12, 0);
         var cluster = await SeedPropagationClusterAsync(database, now, token);
         await NewPropagationDetector(database, new FixedAssessmentClock(now))
@@ -389,7 +389,7 @@ public partial class PathAssessmentIntegrationTests
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(120));
         var token = timeout.Token;
-        await using var database = await TestDatabase.CreateAsync(token);
+        await using var database = await databases.CreateAsync(token);
         var now = Instant.FromUtc(2026, 12, 1, 12, 0);
         var cluster = await SeedPropagationClusterAsync(database, now, token);
         await NewPropagationDetector(database, new FixedAssessmentClock(now))
@@ -419,7 +419,7 @@ public partial class PathAssessmentIntegrationTests
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(120));
         var token = timeout.Token;
-        await using var database = await TestDatabase.CreateAsync(token);
+        await using var database = await databases.CreateAsync(token);
         var now = Instant.FromUtc(2026, 12, 1, 12, 0);
         var cluster = await SeedPropagationClusterAsync(database, now, token);
         await NewPropagationDetector(database, new FixedAssessmentClock(now))
@@ -456,7 +456,7 @@ public partial class PathAssessmentIntegrationTests
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(120));
         var token = timeout.Token;
-        await using var database = await TestDatabase.CreateAsync(token);
+        await using var database = await databases.CreateAsync(token);
         var now = Instant.FromUtc(2026, 12, 1, 12, 0);
         var cluster = await SeedPropagationClusterAsync(database, now, token);
         await NewPropagationDetector(database, new FixedAssessmentClock(now))
@@ -497,7 +497,7 @@ public partial class PathAssessmentIntegrationTests
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(120));
         var token = timeout.Token;
-        await using var database = await TestDatabase.CreateAsync(token);
+        await using var database = await databases.CreateAsync(token);
         var now = Instant.FromUtc(2026, 12, 1, 12, 0);
         var cluster = await SeedPropagationClusterAsync(database, now, token);
 
@@ -527,7 +527,7 @@ public partial class PathAssessmentIntegrationTests
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(120));
         var token = timeout.Token;
-        await using var database = await TestDatabase.CreateAsync(token);
+        await using var database = await databases.CreateAsync(token);
         var now = Instant.FromUtc(2026, 12, 1, 12, 0);
         var scene = await SeedDistantLinkSceneAsync(database, now, token);
         var targets = await SeedPropagationTargetsAsync(database, scene, token);
@@ -605,7 +605,7 @@ public partial class PathAssessmentIntegrationTests
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(120));
         var token = timeout.Token;
-        await using var database = await TestDatabase.CreateAsync(token);
+        await using var database = await databases.CreateAsync(token);
         var now = Instant.FromUtc(2026, 12, 1, 12, 0);
         var cluster = await SeedPropagationClusterAsync(database, now, token);
         // The listener was established in the baseline week and is absent from the
@@ -631,7 +631,7 @@ public partial class PathAssessmentIntegrationTests
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(120));
         var token = timeout.Token;
-        await using var database = await TestDatabase.CreateAsync(token);
+        await using var database = await databases.CreateAsync(token);
         var now = Instant.FromUtc(2026, 12, 1, 12, 0);
         var cluster = await SeedPropagationClusterAsync(database, now, token);
         await using (var db = database.CreateDbContext())
@@ -666,7 +666,7 @@ public partial class PathAssessmentIntegrationTests
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(150));
         var token = timeout.Token;
-        await using var database = await TestDatabase.CreateAsync(token);
+        await using var database = await databases.CreateAsync(token);
         var now = Instant.FromUtc(2026, 12, 1, 12, 0);
         var cluster = await SeedPropagationClusterAsync(database, now, token);
         await NewPropagationDetector(database, new FixedAssessmentClock(now))
@@ -686,8 +686,14 @@ public partial class PathAssessmentIntegrationTests
             .CheckAsync(later, token);
 
         var again = later + Duration.FromHours(2);
+        Dictionary<Guid, (Instant First, Instant Last)> original;
         await using (var db = database.CreateDbContext())
         {
+            original = await db.PropagationMembers.ToDictionaryAsync(
+                member => member.FindingId,
+                member => (member.FirstObserved, member.LastObserved),
+                token
+            );
             // A late observation from before the end is not a recurrence, even when it
             // arrives after the event was closed.
             var links = await db.DistantLinkFindings.ToArrayAsync(token);
@@ -713,16 +719,7 @@ public partial class PathAssessmentIntegrationTests
             // Its new activity must start a new propagation event without rewriting
             // the ended one. The earliest covered listening time is the real first
             // sighting, not the previous end or the latest observation.
-            db.TrafficHours.Add(
-                new TrafficHour
-                {
-                    Start = postEndStart,
-                    CompletedAt = postEndStart + Duration.FromHours(1),
-                    LinksCompletedAt = postEndStart + Duration.FromHours(1),
-                    MinimumHopPrefixBytes = database.Policy.MinimumBytes,
-                    Totals = "{}",
-                }
-            );
+            db.TrafficHours.Add(CompletedTrafficHour(postEndStart, database.Policy.MinimumBytes));
             db.ObserverTrafficHours.Add(
                 ObserverHour(postEndStart, cluster.Scene.NetworkObserverId)
             );
@@ -786,17 +783,23 @@ public partial class PathAssessmentIntegrationTests
         Assert.Equal(now, findings[0].DetectedAt);
         Assert.Null(findings[1].RecoveredAt);
         Assert.Equal(again, findings[1].DetectedAt);
-        Assert.Equal(3, findings[0].Members.Count);
-        Assert.Equal(3, findings[1].Members.Count);
-        Assert.Equal(
-            findings[0].Members.Select(member => member.FindingId).Order().ToArray(),
-            findings[1].Members.Select(member => member.FindingId).Order().ToArray()
+        Assert.Equal(3, original.Count);
+        Assert.All(findings, finding =>
+            Assert.Equal(
+                original.Keys.Order(),
+                finding.Members.Select(member => member.FindingId).Order()
+            )
         );
         Assert.All(findings[1].Members, member =>
-            Assert.Equal(firstSighting, member.FirstObserved)
-        );
-        // The first appearance keeps its original observation times.
-        Assert.All(findings[0].Members, member => Assert.True(member.LastObserved < later));
+        {
+            Assert.Equal(firstSighting, member.FirstObserved);
+            Assert.Equal(again - Duration.FromMinutes(5), member.LastObserved);
+        });
+        Assert.All(findings[0].Members, member =>
+        {
+            Assert.Equal(original[member.FindingId], (member.FirstObserved, member.LastObserved));
+            Assert.True(member.LastObserved < later);
+        });
     }
 
     [PgmqFact]
@@ -804,7 +807,7 @@ public partial class PathAssessmentIntegrationTests
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(120));
         var token = timeout.Token;
-        await using var database = await TestDatabase.CreateAsync(token);
+        await using var database = await databases.CreateAsync(token);
         var now = Instant.FromUtc(2026, 12, 1, 12, 0);
         var cluster = await SeedPropagationClusterAsync(database, now, token);
         await NewPropagationDetector(database, new FixedAssessmentClock(now))

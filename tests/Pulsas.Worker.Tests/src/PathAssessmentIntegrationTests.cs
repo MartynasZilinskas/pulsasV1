@@ -44,11 +44,40 @@ namespace Pulsas.Worker.Tests;
 public partial class PathAssessmentIntegrationTests
 {
     [PgmqFact]
+    public async Task Database_clones_isolate_rows_and_queues()
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        var token = timeout.Token;
+        await using var first = await databases.CreateAsync(token);
+        await SeedRegionAsync(first, token);
+        await using var source = NpgsqlDataSource.Create(first.ConnectionString);
+        var queue = new NpgmqClient(source);
+        await queue.SendAsync(
+            first.Options.ContentQueue,
+            new ContentWork(Guid.NewGuid()),
+            new Dictionary<string, object> { ["x-pgmq-group"] = "isolation" },
+            token
+        );
+
+        await using var second = await databases.CreateAsync(token);
+        await using var db = second.CreateDbContext();
+        Assert.False(await db.Regions.AnyAsync(token));
+        Assert.Empty(await db.Database.GetPendingMigrationsAsync(token));
+        await using var other = NpgsqlDataSource.Create(second.ConnectionString);
+        Assert.Equal(0L, await CountAsync(other, $"pgmq.q_{second.Options.ContentQueue}", token));
+        Assert.Equal(1L, await CountAsync(source, $"pgmq.q_{first.Options.ContentQueue}", token));
+        // Creating the same queue name in the other database must not touch the first.
+        await new NpgmqClient(other).CreateQueueAsync(first.Options.ContentQueue, token);
+        Assert.Equal(0L, await CountAsync(other, $"pgmq.q_{first.Options.ContentQueue}", token));
+        Assert.Equal(1L, await CountAsync(source, $"pgmq.q_{first.Options.ContentQueue}", token));
+    }
+
+    [PgmqFact]
     public async Task Signed_advert_flows_through_queues_and_archives_reception_snapshot()
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
         var cancellationToken = timeout.Token;
-        await using var database = await TestDatabase.CreateAsync(cancellationToken);
+        await using var database = await databases.CreateAsync(cancellationToken);
         using var sender = AdvertSigningKey.Generate();
         using var observer = AdvertSigningKey.Generate();
         var at = DateTimeOffset.UtcNow;
@@ -198,7 +227,7 @@ public partial class PathAssessmentIntegrationTests
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
         var token = timeout.Token;
-        await using var database = await TestDatabase.CreateAsync(token);
+        await using var database = await databases.CreateAsync(token);
         await using var db = database.CreateDbContext();
         var manager = new PathAssessmentManager(db, SystemClock.Instance, new());
 
@@ -225,7 +254,7 @@ public partial class PathAssessmentIntegrationTests
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
         var token = timeout.Token;
-        await using var database = await TestDatabase.CreateAsync(token);
+        await using var database = await databases.CreateAsync(token);
         await SeedRegionAsync(database, token);
         using var observer = AdvertSigningKey.Generate();
         var receptionId = Guid.CreateVersion7();
@@ -270,7 +299,7 @@ public partial class PathAssessmentIntegrationTests
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
         var token = timeout.Token;
-        await using var database = await TestDatabase.CreateAsync(token);
+        await using var database = await databases.CreateAsync(token);
         var receptionId = await IngestDirectReceptionAsync(database, token);
         var cause = new DbUpdateException("synthetic-sensitive-save-details");
         await using var db = database.CreateDbContext(new FailAssessmentSave(cause));
@@ -303,7 +332,7 @@ public partial class PathAssessmentIntegrationTests
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
         var token = timeout.Token;
-        await using var database = await TestDatabase.CreateAsync(token);
+        await using var database = await databases.CreateAsync(token);
         var receptionId = await IngestDirectReceptionAsync(database, token);
         Exception cause = cancel
             ? new OperationCanceledException(token)
@@ -351,7 +380,7 @@ public partial class PathAssessmentIntegrationTests
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
         var token = timeout.Token;
-        await using var database = await TestDatabase.CreateAsync(token);
+        await using var database = await databases.CreateAsync(token);
         await using var db = database.CreateDbContext();
         await using var transaction = await db.Database.BeginTransactionAsync(token);
         using var cancellation = new CancellationTokenSource();
@@ -373,7 +402,7 @@ public partial class PathAssessmentIntegrationTests
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
         var token = timeout.Token;
-        await using var database = await TestDatabase.CreateAsync(token);
+        await using var database = await databases.CreateAsync(token);
         await SeedRegionAsync(database, token);
         using var observer = AdvertSigningKey.Generate();
         var receptionId = Guid.CreateVersion7();
@@ -443,7 +472,7 @@ public partial class PathAssessmentIntegrationTests
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
         var token = timeout.Token;
-        await using var database = await TestDatabase.CreateAsync(token);
+        await using var database = await databases.CreateAsync(token);
         database.Policy = new(1);
         await SeedRegionAsync(database, token);
         using var observer = AdvertSigningKey.Generate();
@@ -695,7 +724,7 @@ public partial class PathAssessmentIntegrationTests
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
         var token = timeout.Token;
-        await using var database = await TestDatabase.CreateAsync(token);
+        await using var database = await databases.CreateAsync(token);
         database.Policy = new(1);
         await SeedRegionAsync(database, token);
         using var candidate = AdvertSigningKey.Generate();
@@ -859,7 +888,7 @@ public partial class PathAssessmentIntegrationTests
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
         var token = timeout.Token;
-        await using var database = await TestDatabase.CreateAsync(token);
+        await using var database = await databases.CreateAsync(token);
         database.Policy = new(1);
         await SeedRegionAsync(database, token);
         using var repeater = AdvertSigningKey.Generate();
@@ -950,7 +979,7 @@ public partial class PathAssessmentIntegrationTests
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
         var token = timeout.Token;
-        await using var database = await TestDatabase.CreateAsync(token);
+        await using var database = await databases.CreateAsync(token);
         database.Policy = new(1);
         await SeedRegionAsync(database, token);
         using var observer = AdvertSigningKey.Generate();
@@ -2085,7 +2114,7 @@ public partial class PathAssessmentIntegrationTests
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
         var token = timeout.Token;
-        await using var database = await TestDatabase.CreateAsync(token);
+        await using var database = await databases.CreateAsync(token);
         await SeedRegionAsync(database, token);
         using var observer = AdvertSigningKey.Generate();
         var raw = PacketCodec.Encode(
@@ -2180,7 +2209,7 @@ public partial class PathAssessmentIntegrationTests
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
         var token = timeout.Token;
-        await using var database = await TestDatabase.CreateAsync(token);
+        await using var database = await databases.CreateAsync(token);
         await SeedRegionAsync(database, token);
         using var observer = AdvertSigningKey.Generate();
         var common = Enumerable.Repeat((byte)0x5a, width).ToArray();
@@ -2284,7 +2313,7 @@ public partial class PathAssessmentIntegrationTests
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
         var token = timeout.Token;
-        await using var database = await TestDatabase.CreateAsync(token);
+        await using var database = await databases.CreateAsync(token);
         await SeedRegionAsync(database, token);
         using var observer = AdvertSigningKey.Generate();
         byte[] transportCodes = route is RouteType.TransportFlood or RouteType.TransportDirect
@@ -2312,7 +2341,7 @@ public partial class PathAssessmentIntegrationTests
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
         var token = timeout.Token;
-        await using var database = await TestDatabase.CreateAsync(token);
+        await using var database = await databases.CreateAsync(token);
         database.Policy = new(1);
         await SeedRegionAsync(database, token);
         using var observer = AdvertSigningKey.Generate();
@@ -2430,7 +2459,7 @@ public partial class PathAssessmentIntegrationTests
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
         var token = timeout.Token;
-        await using var database = await TestDatabase.CreateAsync(token);
+        await using var database = await databases.CreateAsync(token);
         await SeedRegionAsync(database, token);
         using var advertiser = AdvertSigningKey.Generate();
         using var observer = AdvertSigningKey.Generate();
@@ -2488,7 +2517,7 @@ public partial class PathAssessmentIntegrationTests
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
         var token = timeout.Token;
-        await using var database = await TestDatabase.CreateAsync(token);
+        await using var database = await databases.CreateAsync(token);
         await SeedRegionAsync(database, token);
         using var advertiser = AdvertSigningKey.Generate();
         using var observer = AdvertSigningKey.Generate();
@@ -2558,7 +2587,7 @@ public partial class PathAssessmentIntegrationTests
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
         var token = timeout.Token;
-        await using var database = await TestDatabase.CreateAsync(token);
+        await using var database = await databases.CreateAsync(token);
         await SeedRegionAsync(database, token);
         var settings = database.Options;
         settings.MaximumAttempts = 2;
@@ -2676,7 +2705,7 @@ public partial class PathAssessmentIntegrationTests
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
         var token = timeout.Token;
-        await using var database = await TestDatabase.CreateAsync(token);
+        await using var database = await databases.CreateAsync(token);
         await SeedRegionAsync(database, token);
         using var advertiser = AdvertSigningKey.Generate();
         using var observer = AdvertSigningKey.Generate();
@@ -2767,7 +2796,7 @@ public partial class PathAssessmentIntegrationTests
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
         var token = timeout.Token;
-        await using var database = await TestDatabase.CreateAsync(token);
+        await using var database = await databases.CreateAsync(token);
         await SeedRegionAsync(database, token);
         using var observer = AdvertSigningKey.Generate();
         var raw =
@@ -2808,7 +2837,7 @@ public partial class PathAssessmentIntegrationTests
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(90));
         var token = timeout.Token;
-        await using var database = await TestDatabase.CreateAsync(token);
+        await using var database = await databases.CreateAsync(token);
         database.Policy = new(minimum);
         await SeedObserverRegionsAsync(database, token, ["VNO"]);
         var fixture = Path.Combine(
@@ -2942,7 +2971,7 @@ public partial class PathAssessmentIntegrationTests
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(90));
         var token = timeout.Token;
-        await using var database = await TestDatabase.CreateAsync(token);
+        await using var database = await databases.CreateAsync(token);
         database.Policy = new(minimum);
         var fixture = Path.Combine(
             AppContext.BaseDirectory,
@@ -3600,7 +3629,29 @@ public partial class PathAssessmentIntegrationTests
             .ToArrayAsync(token);
     }
 
-    private class TestDatabase(string connectionString, string adminConnectionString, string name)
+    public class DatabaseTemplate : IAsyncLifetime
+    {
+        private TestDatabase? template;
+
+        public Task InitializeAsync() => Task.CompletedTask;
+
+        internal async Task<TestDatabase> CreateAsync(CancellationToken cancellationToken)
+        {
+            // xUnit runs this class serially. Offline cases never need PostgreSQL.
+            template ??= await TestDatabase.CreateAsync(null, cancellationToken);
+            return await TestDatabase.CreateAsync(template, cancellationToken);
+        }
+
+        public async Task DisposeAsync()
+        {
+            if (template is not null)
+            {
+                await template.DisposeAsync();
+            }
+        }
+    }
+
+    internal class TestDatabase(string connectionString, string adminConnectionString, string name)
         : IDbContextFactory<TrackingDbContext>,
             IAsyncDisposable
     {
@@ -3627,7 +3678,12 @@ public partial class PathAssessmentIntegrationTests
                     .Options
             );
 
-        public static async Task<TestDatabase> CreateAsync(CancellationToken cancellationToken)
+        private string Name { get; } = name;
+
+        public static async Task<TestDatabase> CreateAsync(
+            TestDatabase? template,
+            CancellationToken cancellationToken
+        )
         {
             var admin = new NpgsqlConnectionStringBuilder
             {
@@ -3639,20 +3695,40 @@ public partial class PathAssessmentIntegrationTests
                 Timeout = 5,
                 CommandTimeout = 15,
             };
-            var name = "path_test_" + Guid.NewGuid().ToString("N");
-            await using (var connection = new NpgsqlConnection(admin.ConnectionString))
-            {
-                await connection.OpenAsync(cancellationToken);
-                await using var create = new NpgsqlCommand($"CREATE DATABASE {name}", connection);
-                await create.ExecuteNonQueryAsync(cancellationToken);
-            }
+            var name = template is null
+                ? $"path_template_{Guid.NewGuid():N}"
+                : $"path_test_{Guid.NewGuid():N}";
             var adminConnectionString = admin.ConnectionString;
             admin.Database = name;
-            var database = new TestDatabase(admin.ConnectionString, adminConnectionString, name);
+            TestDatabase? database = null;
             try
             {
+                await using (var connection = new NpgsqlConnection(adminConnectionString))
+                {
+                    await connection.OpenAsync(cancellationToken);
+                    var sql = template is null
+                        ? $"CREATE DATABASE {name}"
+                        : $"CREATE DATABASE {name} TEMPLATE {template.Name}";
+                    await using var create = new NpgsqlCommand(sql, connection);
+                    // Finish the bounded DDL before observing cancellation so that cleanup
+                    // knows whether this test owns a database.
+                    cancellationToken.ThrowIfCancellationRequested();
+                    await create.ExecuteNonQueryAsync(CancellationToken.None);
+                    database = new TestDatabase(
+                        admin.ConnectionString,
+                        adminConnectionString,
+                        name
+                    );
+                }
+                cancellationToken.ThrowIfCancellationRequested();
                 await using var db = database.CreateDbContext();
-                await db.Database.MigrateAsync(cancellationToken);
+                if (template is null)
+                {
+                    await db.Database.MigrateAsync(cancellationToken);
+                    return database;
+                }
+
+                // Queue names, messages and FIFO indexes belong only to the clone.
                 await db.Database.OpenConnectionAsync(cancellationToken);
                 var queue = new NpgmqClient((NpgsqlConnection)db.Database.GetDbConnection());
                 await queue.CreateQueueAsync(database.Options.IngestionQueue, cancellationToken);
@@ -3661,9 +3737,16 @@ public partial class PathAssessmentIntegrationTests
                 await queue.CreateQueueAsync(database.Options.QuarantineQueue, cancellationToken);
                 return database;
             }
-            catch
+            catch (Exception setup) when (database is not null)
             {
-                await database.DisposeAsync();
+                try
+                {
+                    await database.DisposeAsync();
+                }
+                catch (Exception cleanup)
+                {
+                    throw new AggregateException(setup, cleanup);
+                }
                 throw;
             }
         }
@@ -3674,14 +3757,14 @@ public partial class PathAssessmentIntegrationTests
             await using var connection = new NpgsqlConnection(adminConnectionString);
             await connection.OpenAsync(timeout.Token);
             await using var drop = new NpgsqlCommand(
-                $"DROP DATABASE {name} WITH (FORCE)",
+                $"DROP DATABASE {Name} WITH (FORCE)",
                 connection
             );
             await drop.ExecuteNonQueryAsync(timeout.Token);
         }
     }
 
-    private class KnowledgeReadInterceptor : DbCommandInterceptor
+    internal class KnowledgeReadInterceptor : DbCommandInterceptor
     {
         public List<string> Commands { get; } = [];
         public int Count => Commands.Count;

@@ -161,6 +161,7 @@ public record DirectedGraph(
         private readonly int[] blockedQueue;
         private int generation;
         private int lastRoot = -1;
+        private (int Root, int Blocked)? previousPair;
 
         internal RouteReader(DirectedGraph graph)
         {
@@ -341,6 +342,34 @@ public record DirectedGraph(
                 return Option<ImmutableArray<Guid>>.None;
             }
             var blockedIndex = index.TryGetValue(blocked, out var found) ? found : -1;
+            // All lost first hops for a pair share the same source-blocked tree.
+            if (previousPair != (root, blockedIndex))
+            {
+                previousPair = null;
+                SearchAvoiding(root, blockedIndex, cancellationToken);
+                previousPair = (root, blockedIndex);
+            }
+            if (!index.TryGetValue(from, out var start) || blockedDistance[start] < 0)
+            {
+                return Option<ImmutableArray<Guid>>.None;
+            }
+            var path = ImmutableArray.CreateBuilder<Guid>();
+            path.Add(from);
+            var current = start;
+            while (current != root)
+            {
+                current = blockedNext[current];
+                if (current < 0)
+                {
+                    return Option<ImmutableArray<Guid>>.None;
+                }
+                path.Add(nodes[current]);
+            }
+            return Option.Some(path.ToImmutable());
+        }
+
+        private void SearchAvoiding(int root, int blockedIndex, CancellationToken cancellationToken)
+        {
             Array.Fill(blockedDistance, -1);
             Array.Fill(blockedNext, -1);
             blockedDistance[root] = 0;
@@ -365,23 +394,6 @@ public record DirectedGraph(
                     blockedQueue[count++] = previous;
                 }
             }
-            if (!index.TryGetValue(from, out var start) || blockedDistance[start] < 0)
-            {
-                return Option<ImmutableArray<Guid>>.None;
-            }
-            var path = ImmutableArray.CreateBuilder<Guid>();
-            path.Add(from);
-            var current = start;
-            while (current != root)
-            {
-                current = blockedNext[current];
-                if (current < 0)
-                {
-                    return Option<ImmutableArray<Guid>>.None;
-                }
-                path.Add(nodes[current]);
-            }
-            return Option.Some(path.ToImmutable());
         }
 
         private int Search(Guid destination)

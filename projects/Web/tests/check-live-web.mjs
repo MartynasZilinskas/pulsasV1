@@ -21,23 +21,29 @@ export async function checkLiveWeb(gateway, check) {
                     : {},
             );
             try {
-                const page = await browser.newPage({ serviceWorkers: "block" });
-                const errors = [];
-                page.on("pageerror", (error) => errors.push(error.message));
-                page.setDefaultTimeout(12000);
-                await page.routeWebSocket("**/*", (socket) => socket.close());
-                await page.route("**/*", (route) =>
-                    new URL(route.request().url()).origin === origin
-                        ? route.continue()
-                        : route.abort(),
-                );
-                await check(page, origin);
-                assert.deepEqual(errors, []);
+                await checkLivePage(browser, origin, check);
             } finally {
                 await browser.close();
             }
         }
     } finally {
         await server.close();
+    }
+}
+
+export async function checkLivePage(browser, origin, check) {
+    const page = await browser.newPage({ serviceWorkers: "block" });
+    try {
+        const errors = [];
+        page.on("pageerror", (error) => errors.push(error.message));
+        page.setDefaultTimeout(12000);
+        await page.routeWebSocket("**/*", (socket) => socket.close());
+        await page.route("**/*", (route) =>
+            new URL(route.request().url()).origin === origin ? route.continue() : route.abort(),
+        );
+        await check(page, origin);
+        assert.deepEqual(errors, []);
+    } finally {
+        await page.close();
     }
 }

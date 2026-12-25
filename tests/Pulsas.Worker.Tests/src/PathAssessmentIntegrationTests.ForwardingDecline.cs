@@ -30,7 +30,7 @@ public partial class PathAssessmentIntegrationTests
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(90));
         var token = timeout.Token;
-        await using var database = await TestDatabase.CreateAsync(token);
+        await using var database = await databases.CreateAsync(token);
         using var observer = AdvertSigningKey.Generate();
         using var repeater = GenerateExcludingPrefix(observer.PublicKey[0]);
         var now = Instant.FromUtc(2026, 12, 1, 12, 0);
@@ -39,9 +39,18 @@ public partial class PathAssessmentIntegrationTests
             now,
             repeater,
             observer,
+            currentSecond: 10,
             token: token
         );
 
+        // The persisted pair must not warn while the second hour is still normal.
+        await ForwardingDeclineDetector(database, new FixedAssessmentClock(now))
+            .CheckAsync(now, token);
+        await using (var before = database.CreateDbContext())
+        {
+            Assert.False(await before.ForwardingDeclineFindings.AnyAsync(token));
+        }
+        await SetForwardingAsync(database, scene, 0, token);
         await ForwardingDeclineDetector(database, new FixedAssessmentClock(now))
             .CheckAsync(now, token);
         // A repeated check refreshes the same occurrence instead of opening another.
@@ -85,63 +94,11 @@ public partial class PathAssessmentIntegrationTests
     }
 
     [PgmqFact]
-    public async Task Forwarding_decline_ordinary_quiet_period_does_not_warn()
-    {
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(90));
-        var token = timeout.Token;
-        await using var database = await TestDatabase.CreateAsync(token);
-        using var observer = AdvertSigningKey.Generate();
-        using var repeater = GenerateExcludingPrefix(observer.PublicKey[0]);
-        var now = Instant.FromUtc(2026, 12, 1, 12, 0);
-        await SeedForwardingDeclineSceneAsync(
-            database,
-            now,
-            repeater,
-            observer,
-            currentFirst: 10,
-            currentSecond: 10,
-            token: token
-        );
-
-        await ForwardingDeclineDetector(database, new FixedAssessmentClock(now))
-            .CheckAsync(now, token);
-
-        await using var db = database.CreateDbContext();
-        Assert.Empty(await db.ForwardingDeclineFindings.ToArrayAsync(token));
-    }
-
-    [PgmqFact]
-    public async Task Forwarding_decline_requires_the_drop_in_both_hours()
-    {
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(90));
-        var token = timeout.Token;
-        await using var database = await TestDatabase.CreateAsync(token);
-        using var observer = AdvertSigningKey.Generate();
-        using var repeater = GenerateExcludingPrefix(observer.PublicKey[0]);
-        var now = Instant.FromUtc(2026, 12, 1, 12, 0);
-        await SeedForwardingDeclineSceneAsync(
-            database,
-            now,
-            repeater,
-            observer,
-            currentFirst: 0,
-            currentSecond: 10,
-            token: token
-        );
-
-        await ForwardingDeclineDetector(database, new FixedAssessmentClock(now))
-            .CheckAsync(now, token);
-
-        await using var db = database.CreateDbContext();
-        Assert.Empty(await db.ForwardingDeclineFindings.ToArrayAsync(token));
-    }
-
-    [PgmqFact]
     public async Task Forwarding_decline_late_arrival_keeps_the_occurrence_unknown()
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(90));
         var token = timeout.Token;
-        await using var database = await TestDatabase.CreateAsync(token);
+        await using var database = await databases.CreateAsync(token);
         using var observer = AdvertSigningKey.Generate();
         using var repeater = GenerateExcludingPrefix(observer.PublicKey[0]);
         var now = Instant.FromUtc(2026, 12, 1, 12, 0);
@@ -208,7 +165,7 @@ public partial class PathAssessmentIntegrationTests
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(90));
         var token = timeout.Token;
-        await using var database = await TestDatabase.CreateAsync(token);
+        await using var database = await databases.CreateAsync(token);
         using var observer = AdvertSigningKey.Generate();
         using var repeater = GenerateExcludingPrefix(observer.PublicKey[0]);
         var now = Instant.FromUtc(2026, 12, 1, 12, 0);
@@ -263,7 +220,7 @@ public partial class PathAssessmentIntegrationTests
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(90));
         var token = timeout.Token;
-        await using var database = await TestDatabase.CreateAsync(token);
+        await using var database = await databases.CreateAsync(token);
         using var observer = AdvertSigningKey.Generate();
         using var repeater = GenerateExcludingPrefix(observer.PublicKey[0]);
         var now = Instant.FromUtc(2026, 12, 1, 12, 0);
@@ -296,7 +253,7 @@ public partial class PathAssessmentIntegrationTests
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(90));
         var token = timeout.Token;
-        await using var database = await TestDatabase.CreateAsync(token);
+        await using var database = await databases.CreateAsync(token);
         using var observer = AdvertSigningKey.Generate();
         using var repeater = GenerateExcludingPrefix(observer.PublicKey[0]);
         var now = Instant.FromUtc(2026, 12, 1, 12, 0);
@@ -329,7 +286,7 @@ public partial class PathAssessmentIntegrationTests
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(90));
         var token = timeout.Token;
-        await using var database = await TestDatabase.CreateAsync(token);
+        await using var database = await databases.CreateAsync(token);
         using var observer = AdvertSigningKey.Generate();
         using var stale = GenerateExcludingPrefix(observer.PublicKey[0]);
         var now = Instant.FromUtc(2026, 12, 1, 12, 0);
@@ -354,7 +311,7 @@ public partial class PathAssessmentIntegrationTests
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(90));
         var token = timeout.Token;
-        await using var database = await TestDatabase.CreateAsync(token);
+        await using var database = await databases.CreateAsync(token);
         using var observer = AdvertSigningKey.Generate();
         using var repeater = GenerateExcludingPrefix(observer.PublicKey[0]);
         var now = Instant.FromUtc(2026, 12, 1, 12, 0);
@@ -383,7 +340,7 @@ public partial class PathAssessmentIntegrationTests
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(90));
         var token = timeout.Token;
-        await using var database = await TestDatabase.CreateAsync(token);
+        await using var database = await databases.CreateAsync(token);
         using var observer = AdvertSigningKey.Generate();
         using var bystander = AdvertSigningKey.Generate();
         using var repeater = GenerateExcludingPrefix(observer.PublicKey[0]);
@@ -445,7 +402,7 @@ public partial class PathAssessmentIntegrationTests
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(90));
         var token = timeout.Token;
-        await using var database = await TestDatabase.CreateAsync(token);
+        await using var database = await databases.CreateAsync(token);
         using var observer = AdvertSigningKey.Generate();
         using var secondObserver = AdvertSigningKey.Generate();
         using var repeater = GenerateExcludingPrefix(observer.PublicKey[0]);
@@ -531,7 +488,7 @@ public partial class PathAssessmentIntegrationTests
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(90));
         var token = timeout.Token;
-        await using var database = await TestDatabase.CreateAsync(token);
+        await using var database = await databases.CreateAsync(token);
         using var observer = AdvertSigningKey.Generate();
         using var repeater = GenerateExcludingPrefix(observer.PublicKey[0]);
         var now = Instant.FromUtc(2026, 12, 1, 12, 0);
@@ -592,7 +549,7 @@ public partial class PathAssessmentIntegrationTests
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(90));
         var token = timeout.Token;
-        await using var database = await TestDatabase.CreateAsync(token);
+        await using var database = await databases.CreateAsync(token);
         using var observer = AdvertSigningKey.Generate();
         using var repeater = GenerateExcludingPrefix(observer.PublicKey[0]);
         using var secondObserver = AdvertSigningKey.Generate();
@@ -644,7 +601,7 @@ public partial class PathAssessmentIntegrationTests
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(90));
         var token = timeout.Token;
-        await using var database = await TestDatabase.CreateAsync(token);
+        await using var database = await databases.CreateAsync(token);
         using var observer = AdvertSigningKey.Generate();
         using var repeater = GenerateExcludingPrefix(observer.PublicKey[0]);
         var now = Instant.FromUtc(2026, 12, 1, 12, 0);
@@ -690,7 +647,7 @@ public partial class PathAssessmentIntegrationTests
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(90));
         var token = timeout.Token;
-        await using var database = await TestDatabase.CreateAsync(token);
+        await using var database = await databases.CreateAsync(token);
         var now = Instant.FromUtc(2026, 12, 1, 12, 0);
         var advert = (now - Duration.FromHours(1)).ToUnixTimeSeconds();
         await using (var db = database.CreateDbContext())
@@ -767,7 +724,6 @@ public partial class PathAssessmentIntegrationTests
         AdvertSigningKey observer,
         int baselineFirst = 10,
         int baselineSecond = 10,
-        int currentFirst = 0,
         int currentSecond = 0,
         int regionalBaseline = 20,
         int regionalCurrent = 20,
@@ -846,7 +802,7 @@ public partial class PathAssessmentIntegrationTests
                 (first + Duration.FromHours(1), baselineSecond, regionalBaseline, true, credited)
             );
         }
-        hours.Add((from, currentFirst, regionalCurrent, false, true));
+        hours.Add((from, 0, regionalCurrent, false, true));
         hours.Add((from + Duration.FromHours(1), currentSecond, regionalCurrent, false, true));
         foreach (var (start, forwarded, regional, observed, credited) in hours)
         {
@@ -894,19 +850,9 @@ public partial class PathAssessmentIntegrationTests
         bool addTrafficHour
     )
     {
-        var completed = start + Duration.FromHours(1);
         if (addTrafficHour)
         {
-            db.TrafficHours.Add(
-                new TrafficHour
-                {
-                    Start = start,
-                    CompletedAt = completed,
-                    LinksCompletedAt = completed,
-                    MinimumHopPrefixBytes = prefix,
-                    Totals = "{}",
-                }
-            );
+            db.TrafficHours.Add(CompletedTrafficHour(start, prefix));
         }
         if (credited)
         {

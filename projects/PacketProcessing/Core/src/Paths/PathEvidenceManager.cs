@@ -54,7 +54,9 @@ public partial class PathEvidenceManager(
         var minimum = policy.MinimumBytes;
         var (restricted, unique) = await PrefixesAsync(db, minimum, cancellationToken);
         var links = new Dictionary<Direction, Accumulator>();
-        var covered = await CoveredLinkHoursAsync(db, from, to, minimum, cancellationToken);
+        var covered = await TrafficCoverage
+            .LinkHours(db, from, to, minimum)
+            .ToListAsync(cancellationToken);
         await MergeCoveredLinksAsync(
             db,
             covered,

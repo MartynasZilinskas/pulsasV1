@@ -19,7 +19,7 @@ public partial class PathAssessmentIntegrationTests
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(120));
         var token = timeout.Token;
-        await using var database = await TestDatabase.CreateAsync(token);
+        await using var database = await databases.CreateAsync(token);
         var now = Instant.FromUtc(2026, 12, 1, 12, 0);
         var scene = await SeedNightGapSceneAsync(
             database,
@@ -69,7 +69,7 @@ public partial class PathAssessmentIntegrationTests
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(120));
         var token = timeout.Token;
-        await using var database = await TestDatabase.CreateAsync(token);
+        await using var database = await databases.CreateAsync(token);
         var now = Instant.FromUtc(2026, 12, 1, 12, 0);
         await SeedNightGapSceneAsync(database, now, token, [0, 1, 2, 3], positioned: false);
 
@@ -95,7 +95,7 @@ public partial class PathAssessmentIntegrationTests
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(120));
         var token = timeout.Token;
-        await using var database = await TestDatabase.CreateAsync(token);
+        await using var database = await databases.CreateAsync(token);
         var now = Instant.FromUtc(2026, 12, 1, 12, 0);
         await SeedNightGapSceneAsync(database, now, token, [0], positioned: true);
 
@@ -110,7 +110,7 @@ public partial class PathAssessmentIntegrationTests
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(120));
         var token = timeout.Token;
-        await using var database = await TestDatabase.CreateAsync(token);
+        await using var database = await databases.CreateAsync(token);
         var now = Instant.FromUtc(2026, 12, 1, 12, 0);
         var scene = await SeedNightGapSceneAsync(
             database,
@@ -139,7 +139,7 @@ public partial class PathAssessmentIntegrationTests
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(120));
         var token = timeout.Token;
-        await using var database = await TestDatabase.CreateAsync(token);
+        await using var database = await databases.CreateAsync(token);
         var now = Instant.FromUtc(2026, 12, 1, 12, 0);
         // The repeater forwards through every night but advertises only every eighth
         // hour. Sparse adverts alone are not a disappearance.
@@ -163,7 +163,7 @@ public partial class PathAssessmentIntegrationTests
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(120));
         var token = timeout.Token;
-        await using var database = await TestDatabase.CreateAsync(token);
+        await using var database = await databases.CreateAsync(token);
         var now = Instant.FromUtc(2026, 12, 1, 12, 0);
         // The repeater forwards only during the day and advertises every eight hours,
         // so the night is normally quiet between two adverts. The observed cadence is
@@ -189,7 +189,7 @@ public partial class PathAssessmentIntegrationTests
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(120));
         var token = timeout.Token;
-        await using var database = await TestDatabase.CreateAsync(token);
+        await using var database = await databases.CreateAsync(token);
         var now = Instant.FromUtc(2026, 12, 1, 12, 0);
         var scene = await SeedNightGapSceneAsync(database, now, token, [], positioned: false);
         // Forwarding continues throughout every night while adverts stop. A missing
@@ -215,7 +215,7 @@ public partial class PathAssessmentIntegrationTests
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(120));
         var token = timeout.Token;
-        await using var database = await TestDatabase.CreateAsync(token);
+        await using var database = await databases.CreateAsync(token);
         var now = Instant.FromUtc(2026, 12, 1, 12, 0);
         var scene = await SeedNightGapSceneAsync(
             database,
@@ -254,7 +254,7 @@ public partial class PathAssessmentIntegrationTests
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(2));
         var token = timeout.Token;
-        await using var database = await TestDatabase.CreateAsync(token);
+        await using var database = await databases.CreateAsync(token);
         var now = Instant.FromUtc(2026, 12, 1, 12, 0);
         var scene = await SeedNightGapSceneAsync(
             database,
@@ -284,7 +284,7 @@ public partial class PathAssessmentIntegrationTests
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(120));
         var token = timeout.Token;
-        await using var database = await TestDatabase.CreateAsync(token);
+        await using var database = await databases.CreateAsync(token);
         var now = Instant.FromUtc(2026, 12, 1, 12, 0);
         var scene = await SeedNightGapSceneAsync(
             database,
@@ -324,7 +324,7 @@ public partial class PathAssessmentIntegrationTests
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(120));
         var token = timeout.Token;
-        await using var database = await TestDatabase.CreateAsync(token);
+        await using var database = await databases.CreateAsync(token);
         var now = Instant.FromUtc(2026, 12, 1, 12, 0);
         var scene = await SeedNightGapSceneAsync(
             database,
@@ -354,7 +354,7 @@ public partial class PathAssessmentIntegrationTests
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(120));
         var token = timeout.Token;
-        await using var database = await TestDatabase.CreateAsync(token);
+        await using var database = await databases.CreateAsync(token);
         var now = Instant.FromUtc(2026, 12, 1, 12, 0);
         var scene = await SeedNightGapSceneAsync(
             database,
@@ -378,7 +378,7 @@ public partial class PathAssessmentIntegrationTests
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(120));
         var token = timeout.Token;
-        await using var database = await TestDatabase.CreateAsync(token);
+        await using var database = await databases.CreateAsync(token);
         var now = Instant.FromUtc(2026, 12, 1, 12, 0);
         var scene = await SeedNightGapSceneAsync(
             database,
@@ -409,7 +409,7 @@ public partial class PathAssessmentIntegrationTests
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(120));
         var token = timeout.Token;
-        await using var database = await TestDatabase.CreateAsync(token);
+        await using var database = await databases.CreateAsync(token);
         var now = Instant.FromUtc(2026, 12, 1, 12, 0);
         var scene = await SeedNightGapSceneAsync(
             database,
@@ -449,7 +449,7 @@ public partial class PathAssessmentIntegrationTests
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(120));
         var token = timeout.Token;
-        await using var database = await TestDatabase.CreateAsync(token);
+        await using var database = await databases.CreateAsync(token);
         var now = Instant.FromUtc(2026, 12, 1, 12, 0);
         var scene = await SeedNightGapSceneAsync(
             database,
@@ -481,7 +481,7 @@ public partial class PathAssessmentIntegrationTests
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(120));
         var token = timeout.Token;
-        await using var database = await TestDatabase.CreateAsync(token);
+        await using var database = await databases.CreateAsync(token);
         var now = Instant.FromUtc(2026, 12, 1, 12, 0);
         var scene = await SeedNightGapSceneAsync(
             database,
@@ -552,8 +552,6 @@ public partial class PathAssessmentIntegrationTests
         Instant[] SilentStarts
     );
 
-    private const string NightGapObserverTotals = "{\"Receptions\":5,\"NonAdvertPayloads\":1}";
-
     private static async Task<NightGapScene> SeedNightGapSceneAsync(
         TestDatabase database,
         Instant now,
@@ -583,7 +581,7 @@ public partial class PathAssessmentIntegrationTests
             new MeshNode
             {
                 Id = nodeId,
-                PublicKey = NightGapPublicKey(0x11, 0x21),
+                PublicKey = PublicKey(0x11, 0x21),
                 SourceType = MeshNodeSourceType.ObservedAdvert,
                 Role = NodeRole.Repeater,
                 AdvertMetadataTimestamp = (now - Duration.FromHours(1)).ToUnixTimeSeconds(),
@@ -594,7 +592,7 @@ public partial class PathAssessmentIntegrationTests
             new StoredObserver
             {
                 Id = observerId,
-                PublicKey = NightGapPublicKey(0x44, 0x54),
+                PublicKey = PublicKey(0x44, 0x54),
                 StatusIntervalSeconds = 60,
                 LastStatusArrival = now - Duration.FromSeconds(30),
                 LastStatusAt = now - Duration.FromSeconds(30),
@@ -604,53 +602,18 @@ public partial class PathAssessmentIntegrationTests
         var offset = 0L;
         for (var start = from; start < to; start += Duration.FromHours(1))
         {
-            db.TrafficHours.Add(
-                new TrafficHour
-                {
-                    Start = start,
-                    CompletedAt = start + Duration.FromHours(1),
-                    LinksCompletedAt = start + Duration.FromHours(1),
-                    MinimumHopPrefixBytes = database.Policy.MinimumBytes,
-                    Totals = "{}",
-                }
-            );
-            db.ObserverTrafficHours.Add(
-                new ObserverTrafficHour
-                {
-                    Start = start,
-                    ObserverId = observerId,
-                    Totals = NightGapObserverTotals,
-                }
-            );
+            db.TrafficHours.Add(CompletedTrafficHour(start, database.Policy.MinimumBytes));
+            db.ObserverTrafficHours.Add(ObserverHour(start, observerId));
             if (
                 !silentSet.Contains(start)
                 && (!daytimeForwarding || start.InUtc().Hour is >= 7 and < 19)
             )
             {
-                db.RelayTrafficHours.Add(
-                    new RelayTrafficHour
-                    {
-                        Start = start,
-                        NodeId = nodeId,
-                        NonAdvertPayloads = 5,
-                    }
-                );
+                db.RelayTrafficHours.Add(RelayHour(start, nodeId));
             }
             if (!silentSet.Contains(start) && offset % advertPeriodHours == 0)
             {
-                db.LinkTrafficHours.Add(
-                    new LinkTrafficHour
-                    {
-                        Id = Guid.CreateVersion7(),
-                        Start = start,
-                        FromNodeId = nodeId,
-                        Evidence = LinkEvidenceKind.DirectAdvert,
-                        ListenerId = observerId,
-                        FirstAt = start + Duration.FromMinutes(5),
-                        LastAt = start + Duration.FromMinutes(6),
-                        Receptions = 2,
-                    }
-                );
+                db.LinkTrafficHours.Add(DirectAdvertHour(start, nodeId, observerId));
             }
             offset++;
         }
@@ -667,27 +630,8 @@ public partial class PathAssessmentIntegrationTests
         await using var db = database.CreateDbContext();
         foreach (var start in scene.SilentStarts)
         {
-            db.RelayTrafficHours.Add(
-                new RelayTrafficHour
-                {
-                    Start = start,
-                    NodeId = scene.NodeId,
-                    NonAdvertPayloads = 5,
-                }
-            );
-            db.LinkTrafficHours.Add(
-                new LinkTrafficHour
-                {
-                    Id = Guid.CreateVersion7(),
-                    Start = start,
-                    FromNodeId = scene.NodeId,
-                    Evidence = LinkEvidenceKind.DirectAdvert,
-                    ListenerId = scene.ObserverId,
-                    FirstAt = start + Duration.FromMinutes(5),
-                    LastAt = start + Duration.FromMinutes(6),
-                    Receptions = 2,
-                }
-            );
+            db.RelayTrafficHours.Add(RelayHour(start, scene.NodeId));
+            db.LinkTrafficHours.Add(DirectAdvertHour(start, scene.NodeId, scene.ObserverId));
         }
         await db.SaveChangesAsync(token);
     }
@@ -728,43 +672,17 @@ public partial class PathAssessmentIntegrationTests
         var oneOffId = Guid.CreateVersion7();
         var globalId = Guid.CreateVersion7();
         await using var db = database.CreateDbContext();
-        db.Observers.Add(NightGapObserver(oneOffId, NightGapPublicKey(0x66, 0x76), now));
-        db.Observers.Add(NightGapObserver(globalId, NightGapPublicKey(0x77, 0x87), now));
+        db.Observers.Add(Observer(oneOffId, PublicKey(0x66, 0x76), now));
+        db.Observers.Add(Observer(globalId, PublicKey(0x77, 0x87), now));
         foreach (var start in scene.SilentStarts)
         {
-            db.ObserverTrafficHours.Add(
-                new ObserverTrafficHour
-                {
-                    Start = start,
-                    ObserverId = oneOffId,
-                    Totals = NightGapObserverTotals,
-                }
-            );
-            db.ObserverTrafficHours.Add(
-                new ObserverTrafficHour
-                {
-                    Start = start,
-                    ObserverId = globalId,
-                    Totals = NightGapObserverTotals,
-                }
-            );
+            db.ObserverTrafficHours.Add(ObserverHour(start, oneOffId));
+            db.ObserverTrafficHours.Add(ObserverHour(start, globalId));
         }
         // This listener heard the repeater once, on a single date. It is not a usual
         // listener even though its summaries cover the outage.
         var hearing = AtUtc(scene.From.InUtc().Date.PlusDays(4), 18);
-        db.LinkTrafficHours.Add(
-            new LinkTrafficHour
-            {
-                Id = Guid.CreateVersion7(),
-                Start = hearing,
-                FromNodeId = scene.NodeId,
-                Evidence = LinkEvidenceKind.DirectAdvert,
-                ListenerId = oneOffId,
-                FirstAt = hearing + Duration.FromMinutes(5),
-                LastAt = hearing + Duration.FromMinutes(6),
-                Receptions = 2,
-            }
-        );
+        db.LinkTrafficHours.Add(DirectAdvertHour(hearing, scene.NodeId, oneOffId));
         await db.SaveChangesAsync(token);
     }
 
@@ -786,19 +704,7 @@ public partial class PathAssessmentIntegrationTests
         var date = scene.From.InUtc().Date.PlusDays(4);
         foreach (var start in new[] { AtUtc(date, 12), AtUtc(date.PlusDays(1), 12) })
         {
-            db.LinkTrafficHours.Add(
-                new LinkTrafficHour
-                {
-                    Id = Guid.CreateVersion7(),
-                    Start = start,
-                    FromNodeId = scene.NodeId,
-                    Evidence = LinkEvidenceKind.DirectAdvert,
-                    ListenerId = scene.ObserverId,
-                    FirstAt = start + Duration.FromMinutes(5),
-                    LastAt = start + Duration.FromMinutes(6),
-                    Receptions = 2,
-                }
-            );
+            db.LinkTrafficHours.Add(DirectAdvertHour(start, scene.NodeId, scene.ObserverId));
         }
         await db.SaveChangesAsync(token);
     }
@@ -824,17 +730,6 @@ public partial class PathAssessmentIntegrationTests
         return [.. hours];
     }
 
-    private static StoredObserver NightGapObserver(Guid id, byte[] publicKey, Instant now) =>
-        new()
-        {
-            Id = id,
-            PublicKey = publicKey,
-            StatusIntervalSeconds = 60,
-            LastStatusArrival = now - Duration.FromSeconds(30),
-            LastStatusAt = now - Duration.FromSeconds(30),
-            OnlineSince = now - Duration.FromHours(1),
-        };
-
     private static Instant[] NightGapNightHours(NightGapScene scene)
     {
         var hours = new List<Instant>();
@@ -853,7 +748,4 @@ public partial class PathAssessmentIntegrationTests
 
     private static Point NightGapPoint(double longitude, double latitude) =>
         new(longitude, latitude) { SRID = 4326 };
-
-    private static byte[] NightGapPublicKey(byte first, byte second) =>
-        [first, second, .. Guid.NewGuid().ToByteArray(), .. Guid.NewGuid().ToByteArray()[..14]];
 }

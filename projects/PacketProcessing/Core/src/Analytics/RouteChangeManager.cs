@@ -60,18 +60,36 @@ public class RouteChangeManager(
             IsolationLevel.RepeatableRead,
             cancellationToken
         );
-        var covered = await PathEvidenceManager.CoveredLinkHoursAsync(
-            evidence,
-            baselineFrom,
-            end,
-            hops.MinimumBytes,
-            cancellationToken
-        );
+        var covered = await TrafficCoverage
+            .LinkHours(evidence, baselineFrom, end, hops.MinimumBytes)
+            .ToListAsync(cancellationToken);
         var recentStarts = covered.Where(start => start >= recentFrom).ToArray();
         var baselineStarts = covered.Where(start => start < recentFrom).ToArray();
         var baselineEnd = baselineStarts.Length;
         var recentCovered = recentStarts.Length >= MinimumRecentCoveredHours;
         var baselineCovered = baselineStarts.Length >= MinimumBaselineCoveredHours;
+        var openFindings = await database
+            .RouteChangeFindings.Where(finding =>
+                finding.Open == true && finding.MinimumHopPrefixBytes == hops.MinimumBytes
+            )
+            .ToArrayAsync(cancellationToken);
+        // A gap cannot confirm either a route change or a recovery.
+        if (!recentCovered)
+        {
+            foreach (var finding in openFindings)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                if (now >= finding.CheckedAt)
+                {
+                    finding.CheckedAt = now;
+                    finding.CoverageUnknown = true;
+                }
+            }
+            await database.SaveChangesAsync(cancellationToken);
+            await snapshot.CommitAsync(cancellationToken);
+            await transaction.CommitAsync(cancellationToken);
+            return;
+        }
         var (restricted, unique) = await PathEvidenceManager.PrefixesAsync(
             evidence,
             hops.MinimumBytes,
@@ -153,34 +171,38 @@ public class RouteChangeManager(
         // evidence kinds. Only a direction that the current prerequisite check has
         // confirmed as lost supports a change; a stale or coverage-unknown finding
         // never does.
-        var lostDirections = await database
-            .LinkDeclineFindings.AsNoTracking()
-            .Where(finding =>
-                finding.Open == true
-                && finding.Lost
-                && !finding.CoverageUnknown
-                && finding.CheckedAt == now
-                && finding.MinimumHopPrefixBytes == hops.MinimumBytes
-            )
-            .Select(finding => new LostDirection(finding.FromNodeId, finding.ToNodeId))
-            .ToArrayAsync(cancellationToken);
+        var lostDirections = baselineCovered
+            ? await database
+                .LinkDeclineFindings.AsNoTracking()
+                .Where(finding =>
+                    finding.Open == true
+                    && finding.Lost
+                    && !finding.CoverageUnknown
+                    && finding.CheckedAt == now
+                    && finding.MinimumHopPrefixBytes == hops.MinimumBytes
+                )
+                .Select(finding => new LostDirection(finding.FromNodeId, finding.ToNodeId))
+                .ToArrayAsync(cancellationToken)
+            : [];
         var confirmed = lostDirections.Select(lost => (lost.From, lost.To)).ToHashSet();
         // A propagation event makes its member links temporary only for the hours
         // recorded on the member, including an ended event. The same direction
         // observed persistently outside that period stays ordinary evidence.
         // Only the earlier baseline loses hours; current evidence is never removed.
-        var propagation = await (
-            from member in evidence.PropagationMembers.AsNoTracking()
-            join finding in evidence.DistantLinkFindings.AsNoTracking()
-                on member.FindingId equals finding.Id
-            where finding.MinimumHopPrefixBytes == hops.MinimumBytes
-            select new PropagationWindow(
-                finding.FromNodeId,
-                finding.ToNodeId,
-                member.FirstObserved,
-                member.LastObserved
-            )
-        ).ToArrayAsync(cancellationToken);
+        var propagation = baselineCovered
+            ? await (
+                from member in evidence.PropagationMembers.AsNoTracking()
+                join finding in evidence.DistantLinkFindings.AsNoTracking()
+                    on member.FindingId equals finding.Id
+                where finding.MinimumHopPrefixBytes == hops.MinimumBytes
+                select new PropagationWindow(
+                    finding.FromNodeId,
+                    finding.ToNodeId,
+                    member.FirstObserved,
+                    member.LastObserved
+                )
+            ).ToArrayAsync(cancellationToken)
+            : [];
         foreach (var window in propagation)
         {
             if (!edges.TryGetValue(new(window.From, window.To), out var accumulator))
@@ -209,12 +231,9 @@ public class RouteChangeManager(
                 .Select(node => node.Id)
                 .ToArrayAsync(cancellationToken)
         ).ToHashSet();
-        var baselineForwarding = await ForwardingAsync(
-            evidence,
-            baselineStarts,
-            restricted,
-            cancellationToken
-        );
+        var baselineForwarding = baselineCovered
+            ? await ForwardingAsync(evidence, baselineStarts, restricted, cancellationToken)
+            : [];
         var recentForwarding = await ForwardingAsync(
             evidence,
             recentStarts,
@@ -226,7 +245,7 @@ public class RouteChangeManager(
         foreach (var (key, accumulator) in edges)
         {
             var edge = (key.From, key.To);
-            if (accumulator.Persistent(baselineEnd))
+            if (baselineCovered && accumulator.Persistent(baselineEnd))
             {
                 baselineEdges.Add(edge);
             }
@@ -259,28 +278,24 @@ public class RouteChangeManager(
             listeners,
             cancellationToken
         );
-        var openFindings = await database
-            .RouteChangeFindings.Where(finding =>
-                finding.Open == true && finding.MinimumHopPrefixBytes == hops.MinimumBytes
-            )
-            .ToArrayAsync(cancellationToken);
         var openByPair = openFindings.ToDictionary(finding => new EdgeKey(
             finding.FromNodeId,
             finding.ToNodeId
         ));
         var openByDestination = openFindings.ToLookup(finding => finding.ToNodeId);
-        var destinations = baselineReader
-            .Nodes.Concat(openFindings.Select(finding => finding.ToNodeId))
-            .Distinct()
-            .Order()
-            .ToArray();
+        IEnumerable<Guid> candidates = openFindings.Select(finding => finding.ToNodeId);
+        if (baselineCovered)
+        {
+            candidates = candidates.Concat(baselineReader.Nodes);
+        }
+        var destinations = candidates.Distinct().Order().ToArray();
         foreach (var destination in destinations)
         {
             cancellationToken.ThrowIfCancellationRequested();
             var currentRoutes = recentReader
                 .RoutesTo(destination, cancellationToken)
                 .ToDictionary(route => route.From);
-            if (baselineCovered && recentCovered)
+            if (baselineCovered)
             {
                 foreach (var previous in baselineReader.RoutesTo(destination, cancellationToken))
                 {
@@ -357,7 +372,6 @@ public class RouteChangeManager(
                     recentFrom,
                     end,
                     recentStarts.Length,
-                    recentCovered,
                     observersRecent,
                     activity.Contains(finding.FromNodeId) && activity.Contains(finding.ToNodeId)
                 );
@@ -626,7 +640,6 @@ public class RouteChangeManager(
         Instant from,
         Instant to,
         int recentCoveredHours,
-        bool recentCovered,
         bool observersRecent,
         bool activeBoth
     )
@@ -640,7 +653,7 @@ public class RouteChangeManager(
         // Recovery needs positive evidence from the current day, not silence. The
         // original baseline and the last confirmed change stay attached to the
         // occurrence even when a later check is unknown or healthy again.
-        if (!recentCovered || !observersRecent || !activeBoth)
+        if (!observersRecent || !activeBoth)
         {
             finding.CoverageUnknown = true;
             return;

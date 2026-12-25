@@ -1,9 +1,8 @@
+using System.Collections.Immutable;
 using System.Diagnostics;
 using System.Text.Json;
 using Funcky.Monads;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.Extensions.Logging.Abstractions;
-using Microsoft.Extensions.Options;
 using NodaTime;
 using Pulsas.MeshCore.Cryptography;
 using Pulsas.MeshCore.Nodes;
@@ -18,8 +17,6 @@ using Pulsas.Persistence;
 using Pulsas.Persistence.Analytics;
 using Pulsas.Persistence.Telemetry;
 using Pulsas.TrafficGenerator;
-using Pulsas.Worker.ApiService;
-using Pulsas.Worker.ApiService.Delivery;
 using Xunit;
 
 namespace Pulsas.Worker.Tests;
@@ -27,11 +24,12 @@ namespace Pulsas.Worker.Tests;
 public partial class PathAssessmentIntegrationTests
 {
     [PgmqFact]
+    [Trait("Category", "NetworkHealthBrowser")]
     public async Task Network_health_reads_observed_route_changes_without_traversing_the_graph()
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(2));
         var token = timeout.Token;
-        await using var database = await TestDatabase.CreateAsync(token);
+        await using var database = await databases.CreateAsync(token);
         var now = Instant.FromUtc(2026, 12, 1, 12, 0);
         var clock = new FixedAssessmentClock(now);
         var (from, to) = await SeedRouteChangeSmokeAsync(database, now, token);
@@ -58,13 +56,24 @@ public partial class PathAssessmentIntegrationTests
         {
             await using var gateway = BuildLiveGateway(database, clock: clock);
             await StartLiveGatewayAsync(gateway, token);
-            await RunWebSmokeAsync(
-                gateway.Urls.Single(),
-                "route-change-live-smoke.mjs",
-                finding.Id,
-                token
-            );
+            await browser.CheckAsync(gateway.Urls.Single(), "route-change", finding.Id, token);
         }
+    }
+
+    [PgmqFact]
+    public async Task Network_health_hides_and_deletes_a_moderated_route_change()
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(2));
+        var token = timeout.Token;
+        await using var database = await databases.CreateAsync(token);
+        var now = Instant.FromUtc(2026, 12, 1, 12, 0);
+        var clock = new FixedAssessmentClock(now);
+        var (from, to) = await SeedRouteChangeSmokeAsync(database, now, token);
+        var detector = new RouteChangeManager(database, clock, database.Policy);
+        await detector.CheckAsync(now, token);
+        var reader = new ObserverReportReadManager(database, database.Policy);
+        var page = await reader.ReadRouteChangesAsync(new(100, default), token);
+        var finding = Assert.Single(page, f => f.FromNodeId == from && f.ToNodeId == to);
         await using var db = database.CreateDbContext();
         var bridge = await db.MeshNodes.SingleAsync(n => n.Id == finding.BridgeNodeId, token);
         db.IdentityPolicies.Add(
@@ -86,18 +95,35 @@ public partial class PathAssessmentIntegrationTests
     public async Task Network_health_measures_incremental_route_check_on_a_directed_mesh()
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(3));
-        var token = timeout.Token;
-        await using var database = await TestDatabase.CreateAsync(token);
+        await CheckDirectedMeshRoutesAsync(openBacklog: false, timeout.Token);
+    }
+
+    [PgmqFact]
+    public async Task Network_health_sustains_an_open_route_backlog_across_repeated_checks()
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(3));
+        await CheckDirectedMeshRoutesAsync(openBacklog: true, timeout.Token);
+    }
+
+    private async Task CheckDirectedMeshRoutesAsync(
+        bool openBacklog,
+        CancellationToken cancellationToken
+    )
+    {
+        const int ThirdShortcutStep = 13;
+        await using var database = await databases.CreateAsync(cancellationToken);
         var now = Instant.FromUtc(2026, 12, 1, 12, 0);
         var clock = new FixedAssessmentClock(now);
-        var scene = await SeedLinkDeclineSceneAsync(database, now, token);
-        var nodes = Enumerable.Range(0, 128).Select(_ => Guid.CreateVersion7()).ToArray();
+        var scene = await SeedLinkDeclineSceneAsync(database, now, cancellationToken);
+        // Sequential identifiers keep every tied shortest path ordered the same way in
+        // both graphs, so the reported pairs repeat exactly.
+        var nodes = Enumerable.Range(0, 128).Select(MeshNodeId).ToArray();
         await using (var db = database.CreateDbContext())
         {
             var listener = await db
                 .Observers.Where(o => o.Id != scene.NetworkObserverId)
                 .Select(o => o.Id)
-                .SingleAsync(token);
+                .SingleAsync(cancellationToken);
             var persistent = PersistentLinkStarts(scene);
             var recent = scene.RecentStarts.Take(6).ToArray();
             for (var i = 0; i < nodes.Length; i++)
@@ -110,32 +136,30 @@ public partial class PathAssessmentIntegrationTests
                 foreach (var step in new[] { 1, 7 })
                 {
                     var target = nodes[(i + step) % nodes.Length];
-                    AddLinkDeclineHours(
-                        db,
-                        scene,
-                        persistent,
-                        LinkEvidenceKind.ConsecutiveHops,
-                        node.Id,
-                        target
-                    );
+                    AddLinkHours(db, persistent, LinkEvidenceKind.ConsecutiveHops, node.Id, target);
                     // Lose eight distributed shortcuts but keep the directed ring.
                     if (i % 16 != 0 || step != 7)
                     {
-                        AddLinkDeclineHours(
-                            db,
-                            scene,
-                            recent,
-                            LinkEvidenceKind.ConsecutiveHops,
-                            node.Id,
-                            target
-                        );
+                        AddLinkHours(db, recent, LinkEvidenceKind.ConsecutiveHops, node.Id, target);
                     }
                 }
+                if (openBacklog && i % 16 == 0)
+                {
+                    // The third shortcut only ever appears in the baseline week, so the
+                    // pair loses two first hops while its endpoints stay active.
+                    AddLinkHours(
+                        db,
+                        persistent,
+                        LinkEvidenceKind.ConsecutiveHops,
+                        node.Id,
+                        nodes[(i + ThirdShortcutStep) % nodes.Length]
+                    );
+                }
             }
-            await db.SaveChangesAsync(token);
+            await db.SaveChangesAsync(cancellationToken);
         }
-        await NewLinkDeclineDetector(database, clock).CheckAsync(now, token);
-        await NewPropagationDetector(database, clock).CheckAsync(now, token);
+        await NewLinkDeclineDetector(database, clock).CheckAsync(now, cancellationToken);
+        await NewPropagationDetector(database, clock).CheckAsync(now, cancellationToken);
         var reads = new TrafficReadInterceptor(inspect: cmd =>
         {
             Assert.DoesNotContain("resolved_hops", cmd.CommandText);
@@ -146,45 +170,155 @@ public partial class PathAssessmentIntegrationTests
             clock,
             database.Policy
         );
-        foreach (var phase in new[] { "Initial", "Warm" })
+        async Task<RouteChangeFinding[]> SnapshotAsync()
+        {
+            await using var db = database.CreateDbContext();
+            return await db
+                .RouteChangeFindings.AsNoTracking()
+                .OrderBy(finding => finding.Id)
+                .ToArrayAsync(cancellationToken);
+        }
+
+        static void AssertSameRoutes(RouteChangeFinding[] expected, RouteChangeFinding[] actual)
+        {
+            Assert.Equal(expected.Length, actual.Length);
+            foreach (var (before, after) in expected.Zip(actual))
+            {
+                Assert.Equivalent(before, after, strict: true);
+                Assert.Equal(
+                    (before.CheckedAt, before.DetectedAt, before.RecoveredAt),
+                    (after.CheckedAt, after.DetectedAt, after.RecoveredAt)
+                );
+                Assert.Equal(
+                    (before.From, before.To, before.BaselineFrom, before.BaselineTo),
+                    (after.From, after.To, after.BaselineFrom, after.BaselineTo)
+                );
+            }
+        }
+
+        async Task RunAsync(string label, Instant at)
         {
             var count = reads.Count;
-            var allocated = GC.GetTotalAllocatedBytes(true);
-            var rss = Environment.WorkingSet;
-            var timer = Stopwatch.StartNew();
-            await detector.CheckAsync(now, token);
-            timer.Stop();
-            var bytes = GC.GetTotalAllocatedBytes(true) - allocated;
+            var allocated = HealthQualificationEnabled ? GC.GetTotalAllocatedBytes(true) : 0;
+            var rss = HealthQualificationEnabled ? Environment.WorkingSet : 0;
+            var timer = HealthQualificationTimer();
+            await detector.CheckAsync(at, cancellationToken);
+            if (timer is { } measured)
+            {
+                output.WriteLine(
+                    $"{label} route comparison: {measured.Elapsed.TotalMilliseconds:F1} ms, {reads.Count - count} commands, {GC.GetTotalAllocatedBytes(true) - allocated} process bytes allocated, {Environment.WorkingSet - rss} working-set delta"
+                );
+            }
+        }
+
+        await RunAsync("Initial", now);
+        var initial = await SnapshotAsync();
+        Assert.All(initial, finding =>
+        {
+            Assert.True(finding.Open);
+            Assert.Null(finding.RecoveredAt);
+            Assert.False(finding.CoverageUnknown);
+        });
+        Assert.Equal(openBacklog ? 3976 : 2512, initial.Length);
+        if (openBacklog)
+        {
+            // The third shortcut only exists in the baseline week, so this pair keeps
+            // its open occurrence while losing two of its baseline first hops.
+            var third = Assert.Single(initial, finding =>
+                finding.FromNodeId == nodes[0] && finding.ToNodeId == nodes[ThirdShortcutStep]
+            );
+            Assert.True(third.PreviousAlternatives - third.CurrentAlternatives >= 2);
+        }
+        await RunAsync("Warm", now);
+        // A repeated check refreshes the backlog without duplicating an occurrence or
+        // rewriting one that is still open.
+        AssertSameRoutes(initial, await SnapshotAsync());
+        await using var check = database.CreateDbContext();
+        if (HealthQualificationEnabled)
+        {
             output.WriteLine(
-                $"{phase} route comparison: {timer.Elapsed.TotalMilliseconds:F1} ms, {reads.Count - count} commands, {bytes} process bytes allocated, {Environment.WorkingSet - rss} working-set delta"
+                $"Mesh: {await check.LinkTrafficHours.CountAsync(cancellationToken)} link hours, {await check.RouteChangeFindings.CountAsync(cancellationToken)} changes"
             );
         }
-        await using var check = database.CreateDbContext();
-        output.WriteLine(
-            $"Mesh: {await check.LinkTrafficHours.CountAsync(token)} link hours, {await check.RouteChangeFindings.CountAsync(token)} changes"
-        );
         Assert.True(
             await check.RouteChangeFindings.AnyAsync(
                 f => f.FromNodeId == nodes[0] && f.ToNodeId == nodes[7] && f.CurrentHops > 1,
-                token
+                cancellationToken
             )
         );
         var reader = new ObserverReportReadManager(database, database.Policy);
-        var first = await reader.ReadRouteChangesAsync(new(20, default), token);
+        var first = await reader.ReadRouteChangesAsync(new(20, default), cancellationToken);
         Assert.Equal(20, first.Length);
         var last = first[^1];
         var after = new IObserverReportReadManager.Position(false, last.DetectedAt, last.Id);
-        var second = await reader.ReadRouteChangesAsync(new(20, Option.Some(after)), token);
+        var second = await reader.ReadRouteChangesAsync(
+            new(20, Option.Some(after)),
+            cancellationToken
+        );
         Assert.Equal(20, second.Length);
         Assert.Empty(first.Select(f => f.Id).Intersect(second.Select(f => f.Id)));
+        if (!openBacklog)
+        {
+            return;
+        }
+        // Model a backlog where only half of the destinations still have open routes.
+        var closed = nodes.Take(64).ToHashSet();
+        foreach (var row in initial.Where(row => closed.Contains(row.ToNodeId)))
+        {
+            check.Attach(row);
+            row.Open = null;
+            row.RecoveredAt = now + Duration.FromMinutes(5);
+        }
+        Assert.Equal(
+            64,
+            initial.Where(row => row.Open == true).Select(row => row.ToNodeId).Distinct().Count()
+        );
+        // Retain persistent baseline edges but too few covered hours for new findings.
+        var baselineGone = now + Duration.FromMinutes(10);
+        check.TrafficPruningHours.AddRange(
+            Enumerable
+                .Range(1, 48)
+                .Select(hour => new TrafficPruningHour
+                {
+                    Start = scene.RecentFrom - Duration.FromHours(hour),
+                })
+        );
+        await check.SaveChangesAsync(cancellationToken);
+        check.ChangeTracker.Clear();
+        await RunAsync("Baseline unreadable", baselineGone);
+        // Only the check time advances: the occurrence keeps its identity, confirmed
+        // metrics and window because no baseline route was compared.
+        foreach (var finding in initial.Where(row => row.Open == true))
+        {
+            finding.CheckedAt = baselineGone;
+        }
+        AssertSameRoutes(initial, await SnapshotAsync());
+
+        // Losing the recent summaries marks the same occurrences unknown instead of
+        // closing them or moving their last confirmed metrics.
+        var recentGone = baselineGone + Duration.FromMinutes(10);
+        check.TrafficPruningHours.AddRange(
+            scene.RecentStarts.Take(8).Select(start => new TrafficPruningHour { Start = start })
+        );
+        await check.SaveChangesAsync(cancellationToken);
+        await RunAsync("Recent unreadable", recentGone);
+        foreach (var finding in initial.Where(row => row.Open == true))
+        {
+            finding.CheckedAt = recentGone;
+            finding.CoverageUnknown = true;
+        }
+        AssertSameRoutes(initial, await SnapshotAsync());
     }
 
+    private static Guid MeshNodeId(int index) => new(index + 1, 0, 0, new byte[8]);
+
     [PgmqFact]
+    [Trait("Category", "NetworkHealthBrowser")]
     public async Task Network_health_detects_a_collision_in_compacted_saved_assessments()
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(2));
         var token = timeout.Token;
-        await using var database = await TestDatabase.CreateAsync(token);
+        await using var database = await databases.CreateAsync(token);
         var now = Instant.FromUtc(2026, 12, 1, 12, 0);
         var scene = await SeedRoutingLoopSceneAsync(database, now, token);
         var other = await AddRoutingLoopNodeAsync(database, scene, token);
@@ -248,9 +382,9 @@ public partial class PathAssessmentIntegrationTests
                 clock: new FixedAssessmentClock(now)
             );
             await StartLiveGatewayAsync(gateway, token);
-            await RunWebSmokeAsync(
+            await browser.CheckAsync(
                 gateway.Urls.Single(),
-                "resolution-decline-live-smoke.mjs",
+                "resolution-decline",
                 finding.Id,
                 token
             );
@@ -262,7 +396,7 @@ public partial class PathAssessmentIntegrationTests
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(2));
         var token = timeout.Token;
-        await using var database = await TestDatabase.CreateAsync(token);
+        await using var database = await databases.CreateAsync(token);
         var now = Instant.FromUtc(2026, 12, 1, 12, 0);
         var clock = new FixedAssessmentClock(now);
         await SeedResolutionSmokeAsync(database, now, token);
@@ -273,11 +407,9 @@ public partial class PathAssessmentIntegrationTests
         });
         var factory = new ChannelReadTestFactory(() => database.CreateDbContext(reads));
         var detector = new ResolutionDeclineManager(factory, clock, database.Policy);
-        var timer = Stopwatch.StartNew();
+        var timer = HealthQualificationTimer();
         await detector.CheckAsync(now, token);
-        output.WriteLine(
-            $"Resolution check: {timer.Elapsed.TotalMilliseconds:F1} ms, {reads.Count} commands"
-        );
+        LogHealthCheck(timer, "Resolution check", reads.Count);
         var reader = new ObserverReportReadManager(database, database.Policy);
         var finding = Assert.Single(
             await reader.ReadResolutionDeclinesAsync(new(2, default), token)
@@ -330,7 +462,7 @@ public partial class PathAssessmentIntegrationTests
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(2));
         var token = timeout.Token;
-        await using var database = await TestDatabase.CreateAsync(token);
+        await using var database = await databases.CreateAsync(token);
         var now = Instant.FromUtc(2026, 12, 1, 12, 0);
         await SeedRoutingLoopSmokeAsync(database, now, token);
         var detector = new RoutingLoopManager(
@@ -360,11 +492,12 @@ public partial class PathAssessmentIntegrationTests
     }
 
     [PgmqFact]
+    [Trait("Category", "NetworkHealthBrowser")]
     public async Task Network_health_backfills_loop_hours_once_and_only_reads_retained_examples()
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(2));
         var token = timeout.Token;
-        await using var database = await TestDatabase.CreateAsync(token);
+        await using var database = await databases.CreateAsync(token);
         var now = Instant.FromUtc(2026, 12, 1, 12, 0);
         var clock = new FixedAssessmentClock(now);
         var nodeId = await SeedRoutingLoopSmokeAsync(database, now, token);
@@ -397,11 +530,9 @@ public partial class PathAssessmentIntegrationTests
             token
         );
         var detector = new RoutingLoopManager(factory, clock, database.Policy);
-        var timer = Stopwatch.StartNew();
+        var timer = HealthQualificationTimer();
         await detector.CheckAsync(now, token);
-        output.WriteLine(
-            $"Routing loop check: {timer.Elapsed.TotalMilliseconds:F1} ms, {reads.Count} commands including backfill discovery"
-        );
+        LogHealthCheck(timer, "Routing loop check (including backfill discovery)", reads.Count);
         var reader = new ObserverReportReadManager(database, database.Policy);
         var loop = Assert.Single(await reader.ReadRoutingLoopsAsync(new(2, default), token));
         Assert.Equal(nodeId, loop.NodeId);
@@ -418,12 +549,7 @@ public partial class PathAssessmentIntegrationTests
         {
             await using var gateway = BuildLiveGateway(database, clock: clock);
             await StartLiveGatewayAsync(gateway, token);
-            await RunWebSmokeAsync(
-                gateway.Urls.Single(),
-                "routing-loop-live-smoke.mjs",
-                nodeId,
-                token
-            );
+            await browser.CheckAsync(gateway.Urls.Single(), "routing-loop", nodeId, token);
         }
         var other = loop.Examples.SelectMany(e => e.Hops).First(h => h.NodeId != nodeId).NodeId;
         var key = await db
@@ -450,7 +576,7 @@ public partial class PathAssessmentIntegrationTests
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(2));
         var token = timeout.Token;
-        await using var database = await TestDatabase.CreateAsync(token);
+        await using var database = await databases.CreateAsync(token);
         var now = Instant.FromUtc(2026, 12, 1, 12, 0);
         await SeedPropagationSmokeAsync(database, now, token);
         await NewPropagationDetector(database, new FixedAssessmentClock(now))
@@ -481,7 +607,7 @@ public partial class PathAssessmentIntegrationTests
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(2));
         var token = timeout.Token;
-        await using var database = await TestDatabase.CreateAsync(token);
+        await using var database = await databases.CreateAsync(token);
         var now = Instant.FromUtc(2026, 12, 1, 12, 0);
         await SeedPropagationSmokeAsync(database, now, token);
         await using var db = database.CreateDbContext();
@@ -509,11 +635,12 @@ public partial class PathAssessmentIntegrationTests
     }
 
     [PgmqFact]
+    [Trait("Category", "NetworkHealthBrowser")]
     public async Task Network_health_groups_visible_distant_links_without_changing_originals()
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(2));
         var token = timeout.Token;
-        await using var database = await TestDatabase.CreateAsync(token);
+        await using var database = await databases.CreateAsync(token);
         var now = Instant.FromUtc(2026, 12, 1, 12, 0);
         var clock = new FixedAssessmentClock(now);
         await SeedPropagationSmokeAsync(database, now, token);
@@ -525,11 +652,9 @@ public partial class PathAssessmentIntegrationTests
             clock,
             database.Policy
         );
-        var timer = Stopwatch.StartNew();
+        var timer = HealthQualificationTimer();
         await detector.CheckAsync(now, token);
-        output.WriteLine(
-            $"Propagation check: {timer.Elapsed.TotalMilliseconds:F1} ms, {reads.Count} commands"
-        );
+        LogHealthCheck(timer, "Propagation check", reads.Count);
         var group = Assert.Single(await reader.ReadPropagationAsync(new(2, default), token));
         await detector.CheckAsync(now, token);
         Assert.Equal(
@@ -561,12 +686,7 @@ public partial class PathAssessmentIntegrationTests
         Assert.Equal(group.Links.Length, node.GetProperty("links").GetArrayLength());
         if (Environment.GetEnvironmentVariable("PULSAS_HEALTH_WEB_SMOKE") == "1")
         {
-            await RunWebSmokeAsync(
-                gateway.Urls.Single(),
-                "propagation-live-smoke.mjs",
-                group.Id,
-                token
-            );
+            await browser.CheckAsync(gateway.Urls.Single(), "propagation", group.Id, token);
         }
         await using var db = database.CreateDbContext();
         var sources = group.Links.Select(l => l.FromNodeId).Distinct().ToArray();
@@ -596,11 +716,12 @@ public partial class PathAssessmentIntegrationTests
     }
 
     [PgmqFact]
+    [Trait("Category", "NetworkHealthBrowser")]
     public async Task Network_health_night_timeline_only_shows_supplied_device_metrics()
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(2));
         var token = timeout.Token;
-        await using var database = await TestDatabase.CreateAsync(token);
+        await using var database = await databases.CreateAsync(token);
         var now = Instant.FromUtc(2026, 12, 1, 12, 0);
         var clock = new FixedAssessmentClock(now);
         var id = await SeedNightGapSmokeAsync(database, now, token);
@@ -610,11 +731,9 @@ public partial class PathAssessmentIntegrationTests
             clock,
             database.Policy
         );
-        var timer = Stopwatch.StartNew();
+        var timer = HealthQualificationTimer();
         await detector.CheckAsync(now, token);
-        output.WriteLine(
-            $"Night gap check: {timer.Elapsed.TotalMilliseconds:F1} ms, {reads.Count} commands"
-        );
+        LogHealthCheck(timer, "Night gap check", reads.Count);
         var reader = new ObserverReportReadManager(database, database.Policy);
         var finding = Assert.Single(await reader.ReadNightGapsAsync(new(2, default), token));
         Assert.Equal(id, finding.NodeId);
@@ -673,7 +792,7 @@ public partial class PathAssessmentIntegrationTests
         );
         if (Environment.GetEnvironmentVariable("PULSAS_HEALTH_WEB_SMOKE") == "1")
         {
-            await RunWebSmokeAsync(gateway.Urls.Single(), "night-gap-live-smoke.mjs", id, token);
+            await browser.CheckAsync(gateway.Urls.Single(), "night-gap", id, token);
         }
         // A corrected sample invalidates the compacted hour until it is rebuilt.
         Sample(DeviceMetric.BatteryVoltage, 3.8m, returned + Duration.FromMinutes(1));
@@ -693,11 +812,12 @@ public partial class PathAssessmentIntegrationTests
     }
 
     [PgmqFact]
+    [Trait("Category", "NetworkHealthBrowser")]
     public async Task Network_health_shows_a_distant_link_as_an_observation()
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(2));
         var token = timeout.Token;
-        await using var database = await TestDatabase.CreateAsync(token);
+        await using var database = await databases.CreateAsync(token);
         var now = Instant.FromUtc(2026, 12, 1, 12, 0);
         var clock = new FixedAssessmentClock(now);
         var (source, target) = await SeedDistantLinkSmokeAsync(database, now, token);
@@ -708,11 +828,9 @@ public partial class PathAssessmentIntegrationTests
         });
         var factory = new ChannelReadTestFactory(() => database.CreateDbContext(reads));
         var manager = new DistantLinkManager(factory, clock, database.Policy);
-        var timer = Stopwatch.StartNew();
+        var timer = HealthQualificationTimer();
         await manager.CheckAsync(now, token);
-        output.WriteLine(
-            $"Distant link check: {timer.Elapsed.TotalMilliseconds:F1} ms, {reads.Count} commands"
-        );
+        LogHealthCheck(timer, "Distant link check", reads.Count);
         await using var gateway = BuildLiveGateway(database, clock: clock);
         await StartLiveGatewayAsync(gateway, token);
         using var client = LiveHttpClient(gateway);
@@ -742,12 +860,7 @@ public partial class PathAssessmentIntegrationTests
         Assert.NotEmpty(node.GetProperty("toLocationSource").GetString()!);
         if (Environment.GetEnvironmentVariable("PULSAS_HEALTH_WEB_SMOKE") == "1")
         {
-            await RunWebSmokeAsync(
-                gateway.Urls.Single(),
-                "distant-link-live-smoke.mjs",
-                source,
-                token
-            );
+            await browser.CheckAsync(gateway.Urls.Single(), "distant-link", source, token);
         }
         await using var db = database.CreateDbContext();
         var origin = await db.MeshNodes.SingleAsync(n => n.Id == source, token);
@@ -767,7 +880,7 @@ public partial class PathAssessmentIntegrationTests
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(2));
         var token = timeout.Token;
-        await using var database = await TestDatabase.CreateAsync(token);
+        await using var database = await databases.CreateAsync(token);
         var now = Instant.FromUtc(2026, 12, 1, 12, 0);
         var scene = await SeedDistantLinkSceneAsync(database, now, token);
         await using (var seed = database.CreateDbContext())
@@ -776,7 +889,7 @@ public partial class PathAssessmentIntegrationTests
             {
                 var id = Guid.CreateVersion7();
                 seed.MeshNodes.Add(DistantNode(id, 25, 55, PublicKey(0xab, (byte)i)));
-                AddDistantLinkHours(
+                AddLinkHours(
                     seed,
                     scene.RecentStarts,
                     LinkEvidenceKind.ConsecutiveHops,
@@ -786,18 +899,33 @@ public partial class PathAssessmentIntegrationTests
             }
             await seed.SaveChangesAsync(token);
         }
-        var reads = new TrafficReadInterceptor();
+        var sawPagedCandidates = false;
+        var reads = new TrafficReadInterceptor(inspect: command =>
+        {
+            // Candidate sources are keyed and paged, so an inspection never loads the
+            // whole link catalogue or pages it by hand.
+            if (
+                command.CommandText.Contains("link_traffic_hours", StringComparison.Ordinal)
+                && command.CommandText.Contains("UNION", StringComparison.Ordinal)
+            )
+            {
+                Assert.Contains("LIMIT", command.CommandText);
+                sawPagedCandidates = true;
+            }
+        });
         var factory = new ChannelReadTestFactory(() => database.CreateDbContext(reads));
         var manager = new DistantLinkManager(
             factory,
             new FixedAssessmentClock(now),
             database.Policy
         );
-        var timer = Stopwatch.StartNew();
+        var timer = HealthQualificationTimer();
         await manager.CheckAsync(now, token);
-        output.WriteLine(
-            $"Distant link batch: 260 sources, 6240 hours, {timer.Elapsed.TotalMilliseconds:F1} ms, {reads.Count} commands"
+        Assert.True(
+            sawPagedCandidates,
+            "The source catalogue should be read as a paged union of current and open sources."
         );
+        LogHealthCheck(timer, "Distant link batch (260 sources, 6240 hours)", reads.Count);
         await manager.CheckAsync(now, token);
         await using var db = database.CreateDbContext();
         Assert.Equal(260, await db.DistantLinkFindings.CountAsync(token));
@@ -810,11 +938,12 @@ public partial class PathAssessmentIntegrationTests
     }
 
     [PgmqFact]
+    [Trait("Category", "NetworkHealthBrowser")]
     public async Task Network_health_reads_directed_loss_from_hourly_summaries_only()
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(2));
         var token = timeout.Token;
-        await using var database = await TestDatabase.CreateAsync(token);
+        await using var database = await databases.CreateAsync(token);
         var now = Instant.FromUtc(2026, 12, 1, 12, 0);
         var clock = new FixedAssessmentClock(now);
         var (source, target) = await SeedLinkDeclineSmokeAsync(database, now, token);
@@ -830,11 +959,9 @@ public partial class PathAssessmentIntegrationTests
         });
         var factory = new ChannelReadTestFactory(() => database.CreateDbContext(reads));
         var manager = new LinkDeclineManager(factory, clock, database.Policy);
-        var timer = Stopwatch.StartNew();
+        var timer = HealthQualificationTimer();
         await manager.CheckAsync(now, token);
-        output.WriteLine(
-            $"Link decline check: {timer.Elapsed.TotalMilliseconds:F1} ms, {reads.Count} commands"
-        );
+        LogHealthCheck(timer, "Link decline check", reads.Count);
         Assert.True(summaries);
         await using var gateway = BuildLiveGateway(database, clock: clock);
         await StartLiveGatewayAsync(gateway, token);
@@ -864,12 +991,7 @@ public partial class PathAssessmentIntegrationTests
         );
         if (Environment.GetEnvironmentVariable("PULSAS_HEALTH_WEB_SMOKE") == "1")
         {
-            await RunWebSmokeAsync(
-                gateway.Urls.Single(),
-                "link-decline-live-smoke.mjs",
-                source,
-                token
-            );
+            await browser.CheckAsync(gateway.Urls.Single(), "link-decline", source, token);
         }
         // A restriction on the destination must hide the whole direction, not
         // merely its display name. Deleting either endpoint owns its history.
@@ -892,58 +1014,21 @@ public partial class PathAssessmentIntegrationTests
     }
 
     [PgmqFact]
+    [Trait("Category", "NetworkHealthBrowser")]
     public async Task Network_health_shows_forwarding_decline_for_an_advertising_repeater()
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(2));
         var token = timeout.Token;
-        await using var database = await TestDatabase.CreateAsync(token);
+        await using var database = await databases.CreateAsync(token);
         await SeedRegionAsync(database, token);
         using var observer = AdvertSigningKey.Generate();
         using var relay = GenerateExcludingPrefix(observer.PublicKey[0]);
         var now = Instant.FromUtc(2026, 12, 1, 12, 0);
         var clock = new FixedAssessmentClock(now);
-        for (var day = 3; day >= 0; day--)
-        {
-            var start = now - Duration.FromDays(day) - Duration.FromHours(2);
-            var at = start.ToDateTimeOffset();
-            await ReceiveAndProcessAsync(database, observer, SignedAdvert(relay, at), at, token);
-            foreach (var hour in new[] { 0, 1 })
-            {
-                var period = start + Duration.FromHours(hour);
-                for (var i = 0; i < 8; i++)
-                {
-                    var payload = new byte[] { (byte)day, (byte)hour, (byte)i };
-                    var packet =
-                        day == 0
-                            ? PacketCodec.Create(RouteType.Flood, PacketType.RawCustom, payload)
-                            : PacketCodec.Create(
-                                RouteType.Flood,
-                                PacketType.RawCustom,
-                                payload,
-                                relay.PublicKey.AsSpan(..2),
-                                2
-                            );
-                    await ReceiveAndProcessAsync(
-                        database,
-                        observer,
-                        PacketCodec.Encode(packet),
-                        (period + Duration.FromMinutes(i + 1)).ToDateTimeOffset(),
-                        token
-                    );
-                }
-                await CompactReceptionHourAsync(database, period, now, token);
-            }
-        }
-        await SeedReceptionStatusAsync(
-            database,
-            observer,
-            now + Duration.FromSeconds(45),
-            null,
-            token
-        );
-        var timer = Stopwatch.StartNew();
+        await SeedForwardingDeclineEvidenceAsync(database, observer, relay, now, token);
+        var timer = HealthQualificationTimer();
         await ForwardingDeclineDetector(database, clock).CheckAsync(now, token);
-        output.WriteLine($"Forwarding decline check: {timer.Elapsed.TotalMilliseconds:F1} ms");
+        LogHealthCheck(timer, "Forwarding decline check");
         await using var gateway = BuildLiveGateway(database, clock: clock);
         await StartLiveGatewayAsync(gateway, token);
         using var client = LiveHttpClient(gateway);
@@ -963,13 +1048,28 @@ public partial class PathAssessmentIntegrationTests
         Assert.Equal(16, node.GetProperty("expectedForwarded").GetInt64());
         if (Environment.GetEnvironmentVariable("PULSAS_HEALTH_WEB_SMOKE") == "1")
         {
-            await RunWebSmokeAsync(
+            await browser.CheckAsync(
                 gateway.Urls.Single(),
-                "forwarding-decline-live-smoke.mjs",
+                "forwarding-decline",
                 node.GetProperty("nodeId").GetGuid(),
                 token
             );
         }
+    }
+
+    [PgmqFact]
+    public async Task Network_health_forwarding_decline_keeps_concurrent_recompaction_consistent()
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(2));
+        var token = timeout.Token;
+        await using var database = await databases.CreateAsync(token);
+        await SeedRegionAsync(database, token);
+        using var observer = AdvertSigningKey.Generate();
+        using var relay = GenerateExcludingPrefix(observer.PublicKey[0]);
+        var now = Instant.FromUtc(2026, 12, 1, 12, 0);
+        var clock = new FixedAssessmentClock(now);
+        await SeedForwardingDeclineEvidenceAsync(database, observer, relay, now, token);
+        await ForwardingDeclineDetector(database, clock).CheckAsync(now, token);
         // A late packet is accepted while a detector is reading the compacted totals.
         // The raw regional count and the older forwarding total must not be combined.
         var readingTotals = false;
@@ -1023,12 +1123,70 @@ public partial class PathAssessmentIntegrationTests
         Assert.Null(snapshot.RecoveredAt);
     }
 
+    // Four real days of adverts, forwarding and clean floods, each compacted through
+    // the hourly path, then the reporter status the detector needs. Callers only run
+    // the detector and inspect the finding they are exercising.
+    private static async Task SeedForwardingDeclineEvidenceAsync(
+        TestDatabase database,
+        AdvertSigningKey observer,
+        AdvertSigningKey relay,
+        Instant now,
+        CancellationToken cancellationToken
+    )
+    {
+        for (var day = 3; day >= 0; day--)
+        {
+            var start = now - Duration.FromDays(day) - Duration.FromHours(2);
+            var at = start.ToDateTimeOffset();
+            await ReceiveAndProcessAsync(
+                database,
+                observer,
+                SignedAdvert(relay, at),
+                at,
+                cancellationToken
+            );
+            foreach (var hour in new[] { 0, 1 })
+            {
+                var period = start + Duration.FromHours(hour);
+                for (var i = 0; i < 8; i++)
+                {
+                    var payload = new byte[] { (byte)day, (byte)hour, (byte)i };
+                    var packet =
+                        day == 0
+                            ? PacketCodec.Create(RouteType.Flood, PacketType.RawCustom, payload)
+                            : PacketCodec.Create(
+                                RouteType.Flood,
+                                PacketType.RawCustom,
+                                payload,
+                                relay.PublicKey.AsSpan(..2),
+                                2
+                            );
+                    await ReceiveAndProcessAsync(
+                        database,
+                        observer,
+                        PacketCodec.Encode(packet),
+                        (period + Duration.FromMinutes(i + 1)).ToDateTimeOffset(),
+                        cancellationToken
+                    );
+                }
+                await CompactReceptionHourAsync(database, period, now, cancellationToken);
+            }
+        }
+        await SeedReceptionStatusAsync(
+            database,
+            observer,
+            now + Duration.FromSeconds(45),
+            null,
+            cancellationToken
+        );
+    }
+
     [PgmqFact]
     public async Task Network_health_checks_repeater_batches_without_skipping_nodes()
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(3));
         var token = timeout.Token;
-        await using var database = await TestDatabase.CreateAsync(token);
+        await using var database = await databases.CreateAsync(token);
         await SeedRegionAsync(database, token);
         using var observer = AdvertSigningKey.Generate();
         var now = Instant.FromUtc(2026, 12, 1, 12, 0);
@@ -1046,7 +1204,19 @@ public partial class PathAssessmentIntegrationTests
             null,
             token
         );
-        var reads = new TrafficReadInterceptor();
+        var sawPagedCatalogue = false;
+        var reads = new TrafficReadInterceptor(inspect: command =>
+        {
+            // The catalogue is paged by key, so one batch never reads every repeater.
+            if (
+                command.CommandText.Contains("FROM node_information", StringComparison.Ordinal)
+                && command.CommandText.Contains("AdvertMetadataTimestamp", StringComparison.Ordinal)
+            )
+            {
+                Assert.Contains("LIMIT", command.CommandText);
+                sawPagedCatalogue = true;
+            }
+        });
         var factory = new ChannelReadTestFactory(() => database.CreateDbContext(reads));
         var manager = new RepeaterActivityManager(
             factory,
@@ -1055,11 +1225,10 @@ public partial class PathAssessmentIntegrationTests
             database.Policy,
             new()
         );
-        var timer = Stopwatch.StartNew();
+        var timer = HealthQualificationTimer();
         await manager.CheckAsync(now, token);
-        output.WriteLine(
-            $"Repeater batch: {count} nodes, {timer.Elapsed.TotalMilliseconds:F1} ms, {reads.Count} commands"
-        );
+        Assert.True(sawPagedCatalogue, "The repeater catalogue should be read as a paged query.");
+        LogHealthCheck(timer, $"Repeater batch ({count} nodes)", reads.Count);
         await using var db = database.CreateDbContext();
         Assert.Equal(
             count,
@@ -1072,13 +1241,14 @@ public partial class PathAssessmentIntegrationTests
     }
 
     [PgmqFact]
+    [Trait("Category", "NetworkHealthBrowser")]
     public async Task Network_health_exposes_verified_repeater_activity_and_coverage()
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(2));
         var token = timeout.Token;
         var now = Instant.FromUtc(2026, 12, 1, 12, 0);
         var clock = new FixedAssessmentClock(now);
-        await using var database = await TestDatabase.CreateAsync(token);
+        await using var database = await databases.CreateAsync(token);
         await SeedRegionAsync(database, token);
         using var observer = AdvertSigningKey.Generate();
         using var repeater = GenerateExcludingPrefix(observer.PublicKey[0]);
@@ -1095,9 +1265,9 @@ public partial class PathAssessmentIntegrationTests
             token
         );
         var manager = RepeaterActivityDetector(database, clock);
-        var timer = Stopwatch.StartNew();
+        var timer = HealthQualificationTimer();
         await manager.CheckAsync(now, token);
-        output.WriteLine($"Repeater check: {timer.Elapsed.TotalMilliseconds:F1} ms");
+        LogHealthCheck(timer, "Repeater check");
         await using var gateway = BuildLiveGateway(database, clock: clock);
         await StartLiveGatewayAsync(gateway, token);
         using var client = LiveHttpClient(gateway);
@@ -1123,9 +1293,9 @@ public partial class PathAssessmentIntegrationTests
         );
         if (Environment.GetEnvironmentVariable("PULSAS_HEALTH_WEB_SMOKE") == "1")
         {
-            await RunWebSmokeAsync(
+            await browser.CheckAsync(
                 gateway.Urls.Single(),
-                "repeater-activity-live-smoke.mjs",
+                "repeater-activity",
                 node.GetProperty("nodeId").GetGuid(),
                 token
             );
@@ -1153,13 +1323,14 @@ public partial class PathAssessmentIntegrationTests
     }
 
     [PgmqFact]
+    [Trait("Category", "NetworkHealthBrowser")]
     public async Task Network_health_exposes_receiver_evidence_until_moderated()
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(2));
         var token = timeout.Token;
         var now = Instant.FromUtc(2026, 12, 1, 12, 0);
         var clock = new FixedAssessmentClock(now);
-        await using var database = await TestDatabase.CreateAsync(token);
+        await using var database = await databases.CreateAsync(token);
         await SeedRegionAsync(database, token);
         using var candidate = AdvertSigningKey.Generate();
         using var peer = AdvertSigningKey.Generate();
@@ -1182,17 +1353,22 @@ public partial class PathAssessmentIntegrationTests
             await CompactReceptionHourAsync(database, start, now, token);
         }
         var times = new List<TimeSpan>();
-        var reads = new TrafficReadInterceptor(measure: times.Add);
+        var reads = new TrafficReadInterceptor(
+            measure: HealthQualificationEnabled ? times.Add : null
+        );
         var factory = new ChannelReadTestFactory(() => database.CreateDbContext(reads));
         var manager = new ObserverReceptionManager(factory, clock, new());
         for (var pass = 0; pass < 2; pass++)
         {
             times.Clear();
-            var timer = Stopwatch.StartNew();
+            var timer = HealthQualificationTimer();
             await manager.CheckAsync(now, token);
-            output.WriteLine(
-                $"Receiver check {pass}: {timer.Elapsed.TotalMilliseconds:F1} ms, {times.Count} commands, {times.Sum(t => t.TotalMilliseconds):F1} ms provider execution"
-            );
+            if (timer is { } measured)
+            {
+                output.WriteLine(
+                    $"Receiver check {pass}: {measured.Elapsed.TotalMilliseconds:F1} ms, {times.Count} commands, {times.Sum(t => t.TotalMilliseconds):F1} ms provider execution"
+                );
+            }
         }
         await using var gateway = BuildLiveGateway(database, clock: clock);
         await StartLiveGatewayAsync(gateway, token);
@@ -1218,9 +1394,9 @@ public partial class PathAssessmentIntegrationTests
         Assert.Equal(JsonValueKind.Null, node.GetProperty("noiseFloor").ValueKind);
         if (Environment.GetEnvironmentVariable("PULSAS_HEALTH_WEB_SMOKE") == "1")
         {
-            await RunWebSmokeAsync(
+            await browser.CheckAsync(
                 gateway.Urls.Single(),
-                "observer-reception-live-smoke.mjs",
+                "observer-reception",
                 seed.CandidateId,
                 token
             );
@@ -1247,7 +1423,7 @@ public partial class PathAssessmentIntegrationTests
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
         var token = timeout.Token;
-        await using var database = await TestDatabase.CreateAsync(token);
+        await using var database = await databases.CreateAsync(token);
         await SeedRegionAsync(database, token);
         var start = Instant.FromUtc(2026, 12, 1, 12, 0);
         var clock = new FixedAssessmentClock(start);
@@ -1297,122 +1473,93 @@ public partial class PathAssessmentIntegrationTests
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(2));
         var token = timeout.Token;
-        await using var database = await TestDatabase.CreateAsync(token);
+        await using var database = await databases.CreateAsync(token);
         await SeedRegionAsync(database, token);
         var end = DateTimeOffset.UnixEpoch.AddYears(55).AddDays(QualificationDays);
         await SeedTrafficQualificationAsync(database, end.AddDays(-QualificationDays), token);
         var now = Instant.FromDateTimeOffset(end.AddHours(3));
         var clock = new FixedAssessmentClock(now);
         var times = new List<TimeSpan>();
+        var arrivalReads = 0;
         var reads = new TrafficReadInterceptor(
             inspect: command =>
             {
                 if (command.CommandText.Contains("packet_receptions"))
                 {
-                    // A partition over every retained reception scales with history even
-                    // when the outer query returns only a handful of recent arrivals.
-                    Assert.DoesNotContain("ROW_NUMBER()", command.CommandText);
-                    Assert.Contains("LIMIT", command.CommandText);
+                    // Bound each observer's history, not just the outer result.
+                    arrivalReads++;
+                    var sql = command.CommandText;
+                    Assert.DoesNotContain("ROW_NUMBER()", sql);
+                    var start = sql.IndexOf("JOIN LATERAL (", StringComparison.Ordinal);
+                    Assert.True(start >= 0);
+                    var joinEnd = sql.IndexOf("ON TRUE", start, StringComparison.Ordinal);
+                    Assert.True(joinEnd > start);
+                    var arrivals = sql[start..joinEnd];
+                    Assert.Contains("FROM packet_receptions", arrivals);
+                    Assert.Contains("LIMIT 64", arrivals);
                 }
             },
-            measure: times.Add
+            measure: HealthQualificationEnabled ? times.Add : null
         );
         var factory = new ChannelReadTestFactory(() => database.CreateDbContext(reads));
         for (var pass = 0; pass < 2; pass++)
         {
             times.Clear();
-            var watch = Stopwatch.StartNew();
+            var before = reads.Count;
+            var timer = HealthQualificationTimer();
             await new ObserverReportManager(factory, clock).CheckAsync(new(now, false), token);
-            var elapsed = watch.Elapsed;
-            output.WriteLine(
-                $"Observer check {pass}: {elapsed.TotalMilliseconds:F1} ms, {times.Count} commands, {times.Sum(t => t.TotalMilliseconds):F1} ms provider execution"
-            );
-            Assert.True(times.Count < 8, "The check should batch the eight observers.");
+            Assert.Equal(pass + 1, arrivalReads);
+            if (timer is { } measured)
+            {
+                output.WriteLine(
+                    $"Observer check {pass}: {measured.Elapsed.TotalMilliseconds:F1} ms, {times.Count} commands, {times.Sum(t => t.TotalMilliseconds):F1} ms provider execution"
+                );
+            }
+            Assert.True(reads.Count - before < 8, "The check should batch the eight observers.");
             times.Clear();
-            watch.Restart();
+            before = reads.Count;
+            timer = HealthQualificationTimer();
             var page = await new ObserverReportReadManager(factory, database.Policy).ReadAsync(
                 new(21, default),
                 token
             );
-            output.WriteLine(
-                $"Observer page: {watch.Elapsed.TotalMilliseconds:F1} ms, {times.Sum(t => t.TotalMilliseconds):F1} ms provider execution"
-            );
-            Assert.Single(times);
+            if (timer is not null)
+            {
+                output.WriteLine(
+                    $"Observer page: {timer.Elapsed.TotalMilliseconds:F1} ms, {times.Sum(t => t.TotalMilliseconds):F1} ms provider execution"
+                );
+            }
+            Assert.Equal(1, reads.Count - before);
             Assert.Equal(8, page.Length);
             Assert.All(page, f => Assert.Null(f.LastStatusArrival));
         }
     }
 
-    private static DummyMqttConsumer CreateMaintenanceConsumer(TestDatabase database) =>
-        new(
-            Options.Create(new DummyMqttOptions()),
-            NullLogger<DummyMqttConsumer>.Instance,
-            new ReportReceiver(database, Options.Create(database.Options))
-        );
-
     [PgmqFact]
-    public async Task Network_health_pages_shared_gaps_and_hides_excluded_subjects()
+    public async Task Network_health_concurrent_checks_and_restart_keep_observer_gaps_open()
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
         var token = timeout.Token;
-        await using var database = await TestDatabase.CreateAsync(token);
+        await using var database = await databases.CreateAsync(token);
         await SeedRegionAsync(database, token);
         var now = Instant.FromUtc(2026, 12, 1, 12, 0);
         var clock = new FixedAssessmentClock(now);
-        var observers = ObserverReports.CreateObservers(3, token);
+        await SeedObserverReportGapsAsync(database, clock, now, checks: 8, token);
         await using var db = database.CreateDbContext();
-        var status = new ObserverStatusManager(db, clock);
-        foreach (var observer in observers)
-        {
-            for (var n = 0; n < 12; n++)
-            {
-                var at = (now - Duration.FromMinutes(30 - n)).ToDateTimeOffset();
-                await status.RecordStatusAsync(
-                    new(
-                        [.. ObserverReports.Status(observer, "online", at)],
-                        new("mqtt", "TST", observer.PublicKey, at)
-                    ),
-                    token
-                );
-            }
-        }
-        // Two independent workers can see the same interruption before either commits.
-        await Task.WhenAll(
-            Enumerable
-                .Range(0, 8)
-                .Select(_ =>
-                    new ObserverReportManager(database, clock).CheckAsync(
-                        new(now, true, ["TST"], now - Duration.FromMinutes(18)),
-                        token
-                    )
-                )
-        );
-        Assert.Equal(3, await db.ObserverReportFindings.CountAsync(token));
+        var ids = await db.ObserverReportFindings.Select(f => f.Id).ToArrayAsync(token);
+        Assert.Equal(3, ids.Length);
         // A restart before MQTT subscribes is not a recovery or a new outage.
         var committed = new HourCommit();
         using var mqtt = CreateMaintenanceConsumer(database);
-        using var worker = new HourlyCompaction(
+        using var worker = CreateHourlyCompaction(
+            database,
             clock,
-            new TrafficCompactionManager(database, new(), database.Policy),
-            new PacketRetentionManager(database, new()),
-            Deletions(database, now),
-            new TelemetryCompactionManager(database, new()),
-            new ObserverReportManager(
+            mqtt,
+            now,
+            reports: new ObserverReportManager(
                 new ChannelReadTestFactory(() => database.CreateDbContext(committed)),
                 clock
-            ),
-            new ObserverReceptionManager(database, clock, new()),
-            RepeaterActivityDetector(database, clock),
-            ForwardingDeclineDetector(database, clock),
-            NewLinkDeclineDetector(database, clock),
-            NewDistantLinkDetector(database, clock),
-            NewNightGapDetector(database, clock),
-            NewPropagationDetector(database, clock),
-            new RoutingLoopManager(database, clock, database.Policy),
-            new ResolutionDeclineManager(database, clock, database.Policy),
-            new RouteChangeManager(database, clock, database.Policy),
-            mqtt,
-            NullLogger<HourlyCompaction>.Instance
+            )
         );
         await worker.StartAsync(token);
         try
@@ -1423,7 +1570,28 @@ public partial class PathAssessmentIntegrationTests
         {
             await worker.StopAsync(token);
         }
-        Assert.Equal(3, await db.ObserverReportFindings.CountAsync(token));
+        var after = await db.ObserverReportFindings.AsNoTracking().ToArrayAsync(token);
+        Assert.Equal(ids.Order(), after.Select(f => f.Id).Order());
+        Assert.All(after, finding =>
+        {
+            Assert.True(finding.Open);
+            Assert.Null(finding.RecoveredAt);
+        });
+    }
+
+    [PgmqFact]
+    [Trait("Category", "NetworkHealthBrowser")]
+    public async Task Network_health_pages_shared_gaps_and_hides_excluded_subjects()
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        var token = timeout.Token;
+        await using var database = await databases.CreateAsync(token);
+        await SeedRegionAsync(database, token);
+        var now = Instant.FromUtc(2026, 12, 1, 12, 0);
+        var clock = new FixedAssessmentClock(now);
+        var observers = await SeedObserverReportGapsAsync(database, clock, now, checks: 1, token);
+        await using var db = database.CreateDbContext();
+        var status = new ObserverStatusManager(db, clock);
         db.IdentityPolicies.Add(
             new IdentityPolicy
             {
@@ -1487,9 +1655,9 @@ public partial class PathAssessmentIntegrationTests
         );
         if (Environment.GetEnvironmentVariable("PULSAS_HEALTH_WEB_SMOKE") == "1")
         {
-            await RunWebSmokeAsync(
+            await browser.CheckAsync(
                 gateway.Urls.Single(),
-                "network-health-live-smoke.mjs",
+                "network-health",
                 first
                     .GetProperty("edges")[0]
                     .GetProperty("node")
@@ -1526,6 +1694,72 @@ public partial class PathAssessmentIntegrationTests
         Assert.Equal(2, await db.ObserverReportFindings.CountAsync(token));
         Assert.All(await db.ObserverReportFindings.ToArrayAsync(token), f =>
             Assert.Null(f.RecoveredAt)
+        );
+    }
+
+    // Real observer statuses long enough to miss the feed, then the requested number
+    // of independent report checks on the same interruption. One check seeds the
+    // pageable occurrences; eight let the checks race before either commits.
+    private static async Task<ImmutableArray<ObserverIdentity>> SeedObserverReportGapsAsync(
+        TestDatabase database,
+        IClock clock,
+        Instant now,
+        int checks,
+        CancellationToken cancellationToken
+    )
+    {
+        var observers = ObserverReports.CreateObservers(3, cancellationToken);
+        await using var db = database.CreateDbContext();
+        var status = new ObserverStatusManager(db, clock);
+        foreach (var observer in observers)
+        {
+            for (var n = 0; n < 12; n++)
+            {
+                var at = (now - Duration.FromMinutes(30 - n)).ToDateTimeOffset();
+                await status.RecordStatusAsync(
+                    new(
+                        [.. ObserverReports.Status(observer, "online", at)],
+                        new("mqtt", "TST", observer.PublicKey, at)
+                    ),
+                    cancellationToken
+                );
+            }
+        }
+        await Task.WhenAll(
+            Enumerable
+                .Range(0, checks)
+                .Select(_ =>
+                    new ObserverReportManager(database, clock).CheckAsync(
+                        new(now, true, ["TST"], now - Duration.FromMinutes(18)),
+                        cancellationToken
+                    )
+                )
+        );
+        return observers;
+    }
+
+    // Timing and allocation output, and the callbacks that collect it, describe an
+    // opt-in qualification run. Ordinary correctness runs keep every assertion
+    // without clocks, allocation counters or logging-only queries.
+    private static bool HealthQualificationEnabled =>
+        Environment.GetEnvironmentVariable("PULSAS_HEALTH_QUALIFY") == "1";
+
+    private static Stopwatch? HealthQualificationTimer() =>
+        HealthQualificationEnabled ? Stopwatch.StartNew() : null;
+
+    // One qualification-only line per detector: elapsed time, plus the reader commands
+    // it issued when the caller tracks them. Provider execution sums and allocation
+    // counters stay explicit at their own sites.
+    private void LogHealthCheck(Stopwatch? timer, string label, int? commands = null)
+    {
+        if (timer is not { } measured)
+        {
+            return;
+        }
+        output.WriteLine(
+            commands is { } issued
+                ? $"{label}: {measured.Elapsed.TotalMilliseconds:F1} ms, {issued} commands"
+                : $"{label}: {measured.Elapsed.TotalMilliseconds:F1} ms"
         );
     }
 }

@@ -18,7 +18,7 @@ public partial class PathAssessmentIntegrationTests
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(90));
         var token = timeout.Token;
-        await using var database = await TestDatabase.CreateAsync(token);
+        await using var database = await databases.CreateAsync(token);
         var now = Instant.FromUtc(2026, 12, 1, 12, 0);
         await SeedResolutionSmokeAsync(database, now, token);
         var end = HistoryRetention.Hour(now);
@@ -59,55 +59,11 @@ public partial class PathAssessmentIntegrationTests
     }
 
     [PgmqFact]
-    public async Task Resolution_decline_requires_the_drop_in_both_completed_hours()
-    {
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(90));
-        var token = timeout.Token;
-        await using var database = await TestDatabase.CreateAsync(token);
-        var now = Instant.FromUtc(2026, 12, 1, 12, 0);
-        // The first hour dropped, the second still resolves at its usual share.
-        await SeedResolutionSceneAsync(
-            database,
-            now,
-            new(CurrentSecondResolved: 32, CurrentSecondAmbiguous: 8),
-            token
-        );
-
-        await ResolutionDeclineDetector(database, new FixedAssessmentClock(now))
-            .CheckAsync(now, token);
-
-        await using var db = database.CreateDbContext();
-        Assert.Empty(await db.ResolutionDeclineFindings.ToArrayAsync(token));
-    }
-
-    [PgmqFact]
-    public async Task Resolution_decline_requires_thirty_eligible_hops_in_both_hours()
-    {
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(90));
-        var token = timeout.Token;
-        await using var database = await TestDatabase.CreateAsync(token);
-        var now = Instant.FromUtc(2026, 12, 1, 12, 0);
-        // Only twenty-five eligible hops in the first hour is not a measured drop.
-        await SeedResolutionSceneAsync(
-            database,
-            now,
-            new(CurrentFirstResolved: 15, CurrentFirstAmbiguous: 10),
-            token
-        );
-
-        await ResolutionDeclineDetector(database, new FixedAssessmentClock(now))
-            .CheckAsync(now, token);
-
-        await using var db = database.CreateDbContext();
-        Assert.Empty(await db.ResolutionDeclineFindings.ToArrayAsync(token));
-    }
-
-    [PgmqFact]
     public async Task Resolution_decline_leaves_unsupported_hops_outside_the_denominator()
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(90));
         var token = timeout.Token;
-        await using var database = await TestDatabase.CreateAsync(token);
+        await using var database = await databases.CreateAsync(token);
         var now = Instant.FromUtc(2026, 12, 1, 12, 0);
         // Forty eligible hops stay fully resolved even beside a thousand unsupported.
         await SeedResolutionSceneAsync(
@@ -135,7 +91,7 @@ public partial class PathAssessmentIntegrationTests
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(90));
         var token = timeout.Token;
-        await using var database = await TestDatabase.CreateAsync(token);
+        await using var database = await databases.CreateAsync(token);
         var now = Instant.FromUtc(2026, 12, 1, 12, 0);
         await SeedResolutionSmokeAsync(database, now, token);
         await ResolutionDeclineDetector(database, new FixedAssessmentClock(now))
@@ -180,7 +136,7 @@ public partial class PathAssessmentIntegrationTests
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(90));
         var token = timeout.Token;
-        await using var database = await TestDatabase.CreateAsync(token);
+        await using var database = await databases.CreateAsync(token);
         var now = Instant.FromUtc(2026, 12, 1, 12, 0);
         await SeedResolutionSmokeAsync(database, now, token);
         await ResolutionDeclineDetector(database, new FixedAssessmentClock(now))
@@ -213,7 +169,7 @@ public partial class PathAssessmentIntegrationTests
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(90));
         var token = timeout.Token;
-        await using var database = await TestDatabase.CreateAsync(token);
+        await using var database = await databases.CreateAsync(token);
         var now = Instant.FromUtc(2026, 12, 1, 12, 0);
         var other = new HopPrefixPolicy(database.Policy.MinimumBytes == 3 ? 2 : 3);
         await SeedResolutionSceneAsync(database, now, new(Minimum: other.MinimumBytes), token);
@@ -266,10 +222,11 @@ public partial class PathAssessmentIntegrationTests
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(90));
         var token = timeout.Token;
-        await using var database = await TestDatabase.CreateAsync(token);
+        await using var database = await databases.CreateAsync(token);
         var now = Instant.FromUtc(2026, 12, 1, 12, 0);
         await SeedRegionAsync(database, token);
         await AddResolutionRegionAsync(database, "TS2", token);
+        await AddResolutionRegionAsync(database, "TS3", token);
         var minimum = database.Policy.MinimumBytes;
         var observer = await SeedResolutionObserverAsync(database, token);
         var end = HistoryRetention.Hour(now);
@@ -286,35 +243,49 @@ public partial class PathAssessmentIntegrationTests
             ),
             new ResolutionRegion(
                 "TS2",
-                [new ResolutionWidth(2, 32, 8)],
+                [new ResolutionWidth(2, 32, 8), new ResolutionWidth(3, 32, 8)],
                 [new ResolutionPrefix("b5c6", 8, [Guid.NewGuid()])]
-            )
+            ),
+            new ResolutionRegion("TS3", [new ResolutionWidth(2, 32, 8)])
         );
         await SeedResolutionDaysAsync(database, from, observer, baseline, minimum, 3, token);
-        // TST width two and TS2 width two decline; TST width three stays healthy.
-        var current = ResolutionDetail(
-            minimum,
-            new ResolutionRegion(
-                "TST",
-                [new ResolutionWidth(2, 20, 20), new ResolutionWidth(3, 32, 8)],
-                [
-                    new ResolutionPrefix("a1b2", 20, [Guid.NewGuid(), Guid.NewGuid()]),
-                    new ResolutionPrefix("c1d2", 8, [Guid.NewGuid()]),
-                    new ResolutionPrefix("a1b2c3", 8, [Guid.NewGuid()]),
-                ]
-            ),
-            new ResolutionRegion(
-                "TS2",
-                [new ResolutionWidth(2, 20, 20)],
-                [new ResolutionPrefix("d4e5", 20, [Guid.NewGuid(), Guid.NewGuid()])]
-            )
+        var tst = new ResolutionRegion(
+            "TST",
+            [new ResolutionWidth(2, 20, 20), new ResolutionWidth(3, 32, 8)],
+            [
+                new ResolutionPrefix("a1b2", 20, [Guid.NewGuid(), Guid.NewGuid()]),
+                new ResolutionPrefix("c1d2", 8, [Guid.NewGuid()]),
+                new ResolutionPrefix("a1b2c3", 8, [Guid.NewGuid()]),
+            ]
         );
-        await SeedResolutionHourAsync(database, from, observer, current, minimum, token);
+        // TS2 drops at width three only in the first hour. TS3 has just 25 eligible
+        // hops in that hour. Neither pair warrants a finding.
+        var ts2 = new ResolutionRegion(
+            "TS2",
+            [new ResolutionWidth(2, 20, 20), new ResolutionWidth(3, 20, 20)],
+            [new ResolutionPrefix("d4e5", 20, [Guid.NewGuid(), Guid.NewGuid()])]
+        );
+        var currentFirst = ResolutionDetail(
+            minimum,
+            tst,
+            ts2,
+            new ResolutionRegion("TS3", [new ResolutionWidth(2, 15, 10)])
+        );
+        var currentSecond = ResolutionDetail(
+            minimum,
+            tst,
+            ts2 with
+            {
+                Widths = [new ResolutionWidth(2, 20, 20), new ResolutionWidth(3, 32, 8)],
+            },
+            new ResolutionRegion("TS3", [new ResolutionWidth(2, 20, 20)])
+        );
+        await SeedResolutionHourAsync(database, from, observer, currentFirst, minimum, token);
         await SeedResolutionHourAsync(
             database,
             from + Duration.FromHours(1),
             observer,
-            current,
+            currentSecond,
             minimum,
             token
         );
@@ -327,16 +298,11 @@ public partial class PathAssessmentIntegrationTests
             .ResolutionDeclineFindings.OrderBy(finding => finding.RegionCode)
             .ThenBy(finding => finding.PrefixBytes)
             .ToArrayAsync(token);
-        Assert.Equal(2, findings.Length);
-        Assert.Contains(findings, finding =>
-            finding is { RegionCode: "TST", PrefixBytes: 2, Open: true }
+        Assert.Equal(
+            [("TS2", 2), ("TST", 2)],
+            findings.Select(finding => (finding.RegionCode, finding.PrefixBytes)).Order().ToArray()
         );
-        Assert.Contains(findings, finding =>
-            finding is { RegionCode: "TS2", PrefixBytes: 2, Open: true }
-        );
-        Assert.DoesNotContain(findings, finding =>
-            finding is { RegionCode: "TST", PrefixBytes: 3 }
-        );
+        Assert.All(findings, finding => Assert.True(finding.Open));
         Assert.Equal(
             ["a1b2"],
             findings.Single(finding => finding.RegionCode == "TST").NewCollisions
@@ -352,7 +318,7 @@ public partial class PathAssessmentIntegrationTests
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(90));
         var token = timeout.Token;
-        await using var database = await TestDatabase.CreateAsync(token);
+        await using var database = await databases.CreateAsync(token);
         var now = Instant.FromUtc(2026, 12, 1, 12, 0);
         await SeedRegionAsync(database, token);
         var minimum = database.Policy.MinimumBytes;
@@ -396,7 +362,7 @@ public partial class PathAssessmentIntegrationTests
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(90));
         var token = timeout.Token;
-        await using var database = await TestDatabase.CreateAsync(token);
+        await using var database = await databases.CreateAsync(token);
         var now = Instant.FromUtc(2026, 12, 1, 12, 0);
         var observer = await SeedResolutionSceneAsync(database, now, new(), token);
         await ResolutionDeclineDetector(database, new FixedAssessmentClock(now))
@@ -483,7 +449,7 @@ public partial class PathAssessmentIntegrationTests
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(90));
         var token = timeout.Token;
-        await using var database = await TestDatabase.CreateAsync(token);
+        await using var database = await databases.CreateAsync(token);
         var now = Instant.FromUtc(2026, 12, 1, 12, 0);
         var observer = await SeedResolutionSceneAsync(database, now, new(), token);
         await ResolutionDeclineDetector(database, new FixedAssessmentClock(now))
@@ -566,7 +532,7 @@ public partial class PathAssessmentIntegrationTests
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(90));
         var token = timeout.Token;
-        await using var database = await TestDatabase.CreateAsync(token);
+        await using var database = await databases.CreateAsync(token);
         var now = Instant.FromUtc(2026, 12, 1, 12, 0);
         await SeedRegionAsync(database, token);
         var minimum = database.Policy.MinimumBytes;
@@ -615,7 +581,7 @@ public partial class PathAssessmentIntegrationTests
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(90));
         var token = timeout.Token;
-        await using var database = await TestDatabase.CreateAsync(token);
+        await using var database = await databases.CreateAsync(token);
         var now = Instant.FromUtc(2026, 12, 1, 12, 0);
         await SeedRegionAsync(database, token);
         var minimum = database.Policy.MinimumBytes;
@@ -894,17 +860,7 @@ public partial class PathAssessmentIntegrationTests
     )
     {
         await using var db = database.CreateDbContext();
-        db.TrafficHours.Add(
-            new TrafficHour
-            {
-                Start = start,
-                CompletedAt = start + Duration.FromHours(1),
-                LinksCompletedAt = start + Duration.FromHours(1),
-                LoopsCompletedAt = start + Duration.FromHours(1),
-                MinimumHopPrefixBytes = minimum,
-                Totals = "{}",
-            }
-        );
+        db.TrafficHours.Add(CompletedTrafficHour(start, minimum, loopsCompleted: true));
         db.ObserverTrafficHours.Add(
             new ObserverTrafficHour
             {

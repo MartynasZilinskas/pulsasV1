@@ -363,10 +363,7 @@ public class ResolutionDeclineManager(
         var second = hours[window.CurrentStarts[1]];
         var currentFirst = first.Width(key);
         var currentSecond = second.Width(key);
-        if (
-            currentFirst.Eligible < MinimumEligibleHops
-            || currentSecond.Eligible < MinimumEligibleHops
-        )
+        if (!MeetsEligibility(currentFirst.Eligible, currentSecond.Eligible))
         {
             return null;
         }
@@ -396,9 +393,12 @@ public class ResolutionDeclineManager(
         var baselineSecondFraction = Fraction(baselineSecond);
         var currentFirstFraction = Fraction(currentFirst);
         var currentSecondFraction = Fraction(currentSecond);
-        var low =
-            currentFirstFraction <= baselineFirstFraction - MaterialDrop
-            && currentSecondFraction <= baselineSecondFraction - MaterialDrop;
+        var low = MateriallyDropped(
+            currentFirstFraction,
+            currentSecondFraction,
+            baselineFirstFraction,
+            baselineSecondFraction
+        );
         var current = Counts.Combine(currentFirst, currentSecond);
         var baselineHours = matched.SelectMany(day =>
             new[] { hours[day.First], hours[day.Second] }
@@ -560,6 +560,20 @@ public class ResolutionDeclineManager(
 
     private static decimal Fraction(Counts counts) =>
         counts.Eligible == 0 ? 0m : (decimal)counts.Resolved / counts.Eligible;
+
+    internal static bool MeetsEligibility(long firstEligible, long secondEligible) =>
+        firstEligible >= MinimumEligibleHops && secondEligible >= MinimumEligibleHops;
+
+    // Resolution has materially dropped only when both compared hours fall at least
+    // twenty points below their matching clock hour in the baseline.
+    internal static bool MateriallyDropped(
+        decimal currentFirst,
+        decimal currentSecond,
+        decimal baselineFirst,
+        decimal baselineSecond
+    ) =>
+        currentFirst <= baselineFirst - MaterialDrop
+        && currentSecond <= baselineSecond - MaterialDrop;
 
     private static void MarkUnavailable(IEnumerable<ResolutionDeclineFinding> open, Instant now)
     {

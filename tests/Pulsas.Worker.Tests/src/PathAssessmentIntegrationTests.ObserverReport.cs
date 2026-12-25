@@ -53,7 +53,7 @@ public partial class PathAssessmentIntegrationTests
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(90));
         var token = timeout.Token;
         var now = Microseconds(DateTimeOffset.UtcNow.AddMinutes(-15));
-        await using var database = await TestDatabase.CreateAsync(token);
+        await using var database = await databases.CreateAsync(token);
         await SeedRegionAsync(database, token);
         using var observer = AdvertSigningKey.Generate();
         for (var minute = 9; minute >= 6; minute--)
@@ -88,7 +88,7 @@ public partial class PathAssessmentIntegrationTests
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(90));
         var token = timeout.Token;
         var now = Microseconds(DateTimeOffset.UtcNow.AddMinutes(-15));
-        await using var database = await TestDatabase.CreateAsync(token);
+        await using var database = await databases.CreateAsync(token);
         await SeedRegionAsync(database, token);
         using var observer = AdvertSigningKey.Generate();
         for (var minute = 9; minute >= 6; minute--)
@@ -117,7 +117,7 @@ public partial class PathAssessmentIntegrationTests
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(120));
         var token = timeout.Token;
         var now = Microseconds(DateTimeOffset.UtcNow.AddMinutes(-15));
-        await using var database = await TestDatabase.CreateAsync(token);
+        await using var database = await databases.CreateAsync(token);
         await SeedRegionAsync(database, token);
         using var first = AdvertSigningKey.Generate();
         using var second = AdvertSigningKey.Generate();
@@ -170,7 +170,7 @@ public partial class PathAssessmentIntegrationTests
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(120));
         var token = timeout.Token;
         var now = Microseconds(DateTimeOffset.UtcNow.AddMinutes(-15));
-        await using var database = await TestDatabase.CreateAsync(token);
+        await using var database = await databases.CreateAsync(token);
         await SeedRegionAsync(database, token);
         using var observer = AdvertSigningKey.Generate();
         for (var minute = 9; minute >= 6; minute--)
@@ -224,7 +224,7 @@ public partial class PathAssessmentIntegrationTests
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(90));
         var token = timeout.Token;
         var now = Microseconds(DateTimeOffset.UtcNow.AddMinutes(-15));
-        await using var database = await TestDatabase.CreateAsync(token);
+        await using var database = await databases.CreateAsync(token);
         await SeedRegionAsync(database, token);
         using var observer = AdvertSigningKey.Generate();
         for (var minute = 15; minute >= 12; minute--)
@@ -263,7 +263,7 @@ public partial class PathAssessmentIntegrationTests
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(90));
         var token = timeout.Token;
         var now = Microseconds(DateTimeOffset.UtcNow.AddMinutes(-15));
-        await using var database = await TestDatabase.CreateAsync(token);
+        await using var database = await databases.CreateAsync(token);
         await SeedRegionAsync(database, token);
         using var observer = AdvertSigningKey.Generate();
         for (var minute = 9; minute >= 6; minute--)
@@ -292,7 +292,7 @@ public partial class PathAssessmentIntegrationTests
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(90));
         var token = timeout.Token;
         var now = Microseconds(DateTimeOffset.UtcNow.AddMinutes(-15));
-        await using var database = await TestDatabase.CreateAsync(token);
+        await using var database = await databases.CreateAsync(token);
         await SeedRegionAsync(database, token);
         using var observer = AdvertSigningKey.Generate();
         // A migrated or new observer has one status report, so no cadence yet.
@@ -328,7 +328,7 @@ public partial class PathAssessmentIntegrationTests
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(180));
         var token = timeout.Token;
         var now = Microseconds(DateTimeOffset.UtcNow.AddMinutes(-45));
-        await using var database = await TestDatabase.CreateAsync(token);
+        await using var database = await databases.CreateAsync(token);
         await SeedRegionAsync(database, token);
         using var continued = AdvertSigningKey.Generate();
         using var unrelated = AdvertSigningKey.Generate();
@@ -398,7 +398,7 @@ public partial class PathAssessmentIntegrationTests
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(120));
         var token = timeout.Token;
         var now = Microseconds(DateTimeOffset.UtcNow.AddMinutes(-15));
-        await using var database = await TestDatabase.CreateAsync(token);
+        await using var database = await databases.CreateAsync(token);
         await SeedRegionAsync(database, token);
         using var observer = AdvertSigningKey.Generate();
         for (var minute = 9; minute >= 6; minute--)
@@ -442,7 +442,7 @@ public partial class PathAssessmentIntegrationTests
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(120));
         var token = timeout.Token;
         var now = Microseconds(DateTimeOffset.UtcNow.AddMinutes(-15));
-        await using var database = await TestDatabase.CreateAsync(token);
+        await using var database = await databases.CreateAsync(token);
         await SeedRegionAsync(database, token);
         using var observer = AdvertSigningKey.Generate();
         for (var minute = 9; minute >= 6; minute--)
@@ -494,7 +494,7 @@ public partial class PathAssessmentIntegrationTests
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(120));
         var token = timeout.Token;
         var now = Microseconds(DateTimeOffset.UtcNow.AddMinutes(-75));
-        await using var database = await TestDatabase.CreateAsync(token);
+        await using var database = await databases.CreateAsync(token);
         await SeedRegionAsync(database, token);
         using var observer = AdvertSigningKey.Generate();
         for (var minute = 9; minute >= 6; minute--)
@@ -536,7 +536,7 @@ public partial class PathAssessmentIntegrationTests
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(120));
         var token = timeout.Token;
         var now = Microseconds(DateTimeOffset.UtcNow.AddMinutes(-30));
-        await using var database = await TestDatabase.CreateAsync(token);
+        await using var database = await databases.CreateAsync(token);
         await SeedRegionAsync(database, token);
         using var observer = AdvertSigningKey.Generate();
         for (var minute = 9; minute >= 6; minute--)
@@ -579,7 +579,7 @@ public partial class PathAssessmentIntegrationTests
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(120));
         var token = timeout.Token;
         var now = Microseconds(DateTimeOffset.UtcNow.AddMinutes(-15));
-        await using var database = await TestDatabase.CreateAsync(token);
+        await using var database = await databases.CreateAsync(token);
         await SeedRegionAsync(database, token);
         using var observer = AdvertSigningKey.Generate();
         for (var minute = 9; minute >= 6; minute--)

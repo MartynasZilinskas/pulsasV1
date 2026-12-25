@@ -1,13 +1,11 @@
 using Microsoft.EntityFrameworkCore;
 using NodaTime;
 using Pulsas.MeshCore.Nodes;
-using Pulsas.PacketProcessing.Contracts.Analytics;
 using Pulsas.PacketProcessing.Core.Analytics;
 using Pulsas.PacketProcessing.Core.Paths;
 using Pulsas.Persistence;
 using Pulsas.Persistence.Analytics;
 using Pulsas.Persistence.Nodes;
-using Pulsas.Persistence.Observers;
 using Xunit;
 
 namespace Pulsas.Worker.Tests;
@@ -19,7 +17,7 @@ public partial class PathAssessmentIntegrationTests
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(90));
         var token = timeout.Token;
-        await using var database = await TestDatabase.CreateAsync(token);
+        await using var database = await databases.CreateAsync(token);
         var now = Instant.FromUtc(2026, 12, 1, 12, 0);
         var scene = await SeedLinkDeclineSceneAsync(database, now, token);
         var baseline = PersistentLinkStarts(scene);
@@ -63,32 +61,17 @@ public partial class PathAssessmentIntegrationTests
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(90));
         var token = timeout.Token;
-        await using var database = await TestDatabase.CreateAsync(token);
+        await using var database = await databases.CreateAsync(token);
         var now = Instant.FromUtc(2026, 12, 1, 12, 0);
         var scene = await SeedLinkDeclineSceneAsync(database, now, token);
         var baseline = PersistentLinkStarts(scene);
         await using (var db = database.CreateDbContext())
         {
-            AddLinkDeclineHours(
-                db,
-                scene,
-                baseline,
-                LinkEvidenceKind.ConsecutiveHops,
-                scene.FromId,
-                scene.ToId
-            );
-            AddLinkDeclineHours(
-                db,
-                scene,
-                baseline,
-                LinkEvidenceKind.ConsecutiveHops,
-                scene.ToId,
-                scene.FromId
-            );
+            AddLinkHours(db, baseline, LinkEvidenceKind.ConsecutiveHops, scene.FromId, scene.ToId);
+            AddLinkHours(db, baseline, LinkEvidenceKind.ConsecutiveHops, scene.ToId, scene.FromId);
             // The reverse direction keeps running for the whole recent day.
-            AddLinkDeclineHours(
+            AddLinkHours(
                 db,
-                scene,
                 scene.RecentStarts,
                 LinkEvidenceKind.ConsecutiveHops,
                 scene.ToId,
@@ -111,25 +94,17 @@ public partial class PathAssessmentIntegrationTests
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(90));
         var token = timeout.Token;
-        await using var database = await TestDatabase.CreateAsync(token);
+        await using var database = await databases.CreateAsync(token);
         var now = Instant.FromUtc(2026, 12, 1, 12, 0);
         var scene = await SeedLinkDeclineSceneAsync(database, now, token);
         var baseline = PersistentLinkStarts(scene);
         await using (var db = database.CreateDbContext())
         {
-            AddLinkDeclineHours(
-                db,
-                scene,
-                baseline,
-                LinkEvidenceKind.ConsecutiveHops,
-                scene.FromId,
-                scene.ToId
-            );
+            AddLinkHours(db, baseline, LinkEvidenceKind.ConsecutiveHops, scene.FromId, scene.ToId);
             // The same direction is still heard through a first hop, but the
             // consecutive-hop evidence itself disappears.
-            AddLinkDeclineHours(
+            AddLinkHours(
                 db,
-                scene,
                 scene.RecentStarts,
                 LinkEvidenceKind.AdvertFirstHop,
                 scene.FromId,
@@ -154,7 +129,7 @@ public partial class PathAssessmentIntegrationTests
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(90));
         var token = timeout.Token;
-        await using var database = await TestDatabase.CreateAsync(token);
+        await using var database = await databases.CreateAsync(token);
         var now = Instant.FromUtc(2026, 12, 1, 12, 0);
         var scene = await SeedLinkDeclineSceneAsync(database, now, token);
         var baseline = Enumerable
@@ -168,22 +143,8 @@ public partial class PathAssessmentIntegrationTests
         var recent = new[] { scene.RecentFrom + Duration.FromHours(1) };
         await using (var db = database.CreateDbContext())
         {
-            AddLinkDeclineHours(
-                db,
-                scene,
-                baseline,
-                LinkEvidenceKind.ConsecutiveHops,
-                scene.FromId,
-                scene.ToId
-            );
-            AddLinkDeclineHours(
-                db,
-                scene,
-                recent,
-                LinkEvidenceKind.ConsecutiveHops,
-                scene.FromId,
-                scene.ToId
-            );
+            AddLinkHours(db, baseline, LinkEvidenceKind.ConsecutiveHops, scene.FromId, scene.ToId);
+            AddLinkHours(db, recent, LinkEvidenceKind.ConsecutiveHops, scene.FromId, scene.ToId);
             await db.SaveChangesAsync(token);
         }
 
@@ -204,7 +165,7 @@ public partial class PathAssessmentIntegrationTests
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(90));
         var token = timeout.Token;
-        await using var database = await TestDatabase.CreateAsync(token);
+        await using var database = await databases.CreateAsync(token);
         var now = Instant.FromUtc(2026, 12, 1, 12, 0);
         var scene = await SeedLinkDeclineSceneAsync(database, now, token);
         var temporary = Enumerable
@@ -233,7 +194,7 @@ public partial class PathAssessmentIntegrationTests
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(90));
         var token = timeout.Token;
-        await using var database = await TestDatabase.CreateAsync(token);
+        await using var database = await databases.CreateAsync(token);
         var now = Instant.FromUtc(2026, 12, 1, 12, 0);
         var scene = await SeedLinkDeclineSceneAsync(database, now, token);
         await AddLinkDeclineHoursAsync(
@@ -279,7 +240,7 @@ public partial class PathAssessmentIntegrationTests
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(90));
         var token = timeout.Token;
-        await using var database = await TestDatabase.CreateAsync(token);
+        await using var database = await databases.CreateAsync(token);
         var now = Instant.FromUtc(2026, 12, 1, 12, 0);
         var scene = await SeedLinkDeclineSceneAsync(database, now, token);
         await AddLinkDeclineHoursAsync(
@@ -343,7 +304,7 @@ public partial class PathAssessmentIntegrationTests
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(90));
         var token = timeout.Token;
-        await using var database = await TestDatabase.CreateAsync(token);
+        await using var database = await databases.CreateAsync(token);
         var now = Instant.FromUtc(2026, 12, 1, 12, 0);
         var scene = await SeedLinkDeclineSceneAsync(database, now, token);
         await AddLinkDeclineHoursAsync(
@@ -385,7 +346,7 @@ public partial class PathAssessmentIntegrationTests
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(90));
         var token = timeout.Token;
-        await using var database = await TestDatabase.CreateAsync(token);
+        await using var database = await databases.CreateAsync(token);
         var now = Instant.FromUtc(2026, 12, 1, 12, 0);
         var scene = await SeedLinkDeclineSceneAsync(
             database,
@@ -425,7 +386,7 @@ public partial class PathAssessmentIntegrationTests
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(90));
         var token = timeout.Token;
-        await using var database = await TestDatabase.CreateAsync(token);
+        await using var database = await databases.CreateAsync(token);
         var now = Instant.FromUtc(2026, 12, 1, 12, 0);
         var scene = await SeedLinkDeclineSceneAsync(database, now, token);
         await AddLinkDeclineHoursAsync(
@@ -457,7 +418,7 @@ public partial class PathAssessmentIntegrationTests
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(90));
         var token = timeout.Token;
-        await using var database = await TestDatabase.CreateAsync(token);
+        await using var database = await databases.CreateAsync(token);
         var now = Instant.FromUtc(2026, 12, 1, 12, 0);
         var scene = await SeedLinkDeclineSceneAsync(
             database,
@@ -490,7 +451,7 @@ public partial class PathAssessmentIntegrationTests
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(90));
         var token = timeout.Token;
-        await using var database = await TestDatabase.CreateAsync(token);
+        await using var database = await databases.CreateAsync(token);
         var now = Instant.FromUtc(2026, 12, 1, 12, 0);
         var scene = await SeedLinkDeclineSceneAsync(
             database,
@@ -520,7 +481,7 @@ public partial class PathAssessmentIntegrationTests
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(90));
         var token = timeout.Token;
-        await using var database = await TestDatabase.CreateAsync(token);
+        await using var database = await databases.CreateAsync(token);
         var now = Instant.FromUtc(2026, 12, 1, 12, 0);
         var scene = await SeedLinkDeclineSceneAsync(database, now, token);
         await AddLinkDeclineHoursAsync(
@@ -559,7 +520,7 @@ public partial class PathAssessmentIntegrationTests
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(120));
         var token = timeout.Token;
-        await using var database = await TestDatabase.CreateAsync(token);
+        await using var database = await databases.CreateAsync(token);
         var start = Instant.FromUtc(2026, 12, 1, 12, 0);
         var scene = await SeedLinkDeclineSceneAsync(database, start, token);
         await AddLinkDeclineHoursAsync(
@@ -625,7 +586,7 @@ public partial class PathAssessmentIntegrationTests
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(120));
         var token = timeout.Token;
-        await using var database = await TestDatabase.CreateAsync(token);
+        await using var database = await databases.CreateAsync(token);
         var now = Instant.FromUtc(2026, 12, 1, 12, 0);
         var scene = await SeedLinkDeclineSceneAsync(database, now, token);
         // UUIDs generated in the same millisecond do not preserve creation order.
@@ -661,9 +622,8 @@ public partial class PathAssessmentIntegrationTests
                         AdvertMetadataTimestamp = (now - Duration.FromHours(1)).ToUnixTimeSeconds(),
                     }
                 );
-                AddLinkDeclineHours(
+                AddLinkHours(
                     db,
-                    scene,
                     [scene.BaselineFrom],
                     LinkEvidenceKind.ConsecutiveHops,
                     filler,
@@ -698,9 +658,8 @@ public partial class PathAssessmentIntegrationTests
                 db.ObserverTrafficHours.Add(ObserverHour(start, destinationObserverId));
             }
             db.RelayTrafficHours.Add(RelayHour(scene.RecentFrom, sourceId));
-            AddLinkDeclineHours(
+            AddLinkHours(
                 db,
-                scene,
                 PersistentLinkStarts(scene),
                 LinkEvidenceKind.ConsecutiveHops,
                 sourceId,
@@ -732,9 +691,8 @@ public partial class PathAssessmentIntegrationTests
                 db.ObserverTrafficHours.Add(ObserverHour(start, listener));
             }
             AddDirectAdvertHours(db, otherId, listener, [scene.BaselineFrom, scene.RecentFrom]);
-            AddLinkDeclineHours(
+            AddLinkHours(
                 db,
-                scene,
                 PersistentLinkStarts(scene),
                 LinkEvidenceKind.ConsecutiveHops,
                 sourceId,
@@ -762,7 +720,7 @@ public partial class PathAssessmentIntegrationTests
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(90));
         var token = timeout.Token;
-        await using var database = await TestDatabase.CreateAsync(token);
+        await using var database = await databases.CreateAsync(token);
         var now = Instant.FromUtc(2026, 12, 1, 12, 0);
         var scene = await SeedLinkDeclineSceneAsync(database, now, token);
         await AddLinkDeclineHoursAsync(
@@ -806,7 +764,7 @@ public partial class PathAssessmentIntegrationTests
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(90));
         var token = timeout.Token;
-        await using var database = await TestDatabase.CreateAsync(token);
+        await using var database = await databases.CreateAsync(token);
         var now = Instant.FromUtc(2026, 12, 1, 12, 0);
         var scene = await SeedLinkDeclineSceneAsync(database, now, token);
         await AddLinkDeclineHoursAsync(
@@ -880,8 +838,6 @@ public partial class PathAssessmentIntegrationTests
         Instant[] RecentStarts
     );
 
-    private const string ObserverTotals = "{\"Receptions\":5,\"NonAdvertPayloads\":1}";
-
     private static async Task<LinkDeclineScene> SeedLinkDeclineSceneAsync(
         TestDatabase database,
         Instant now,
@@ -891,13 +847,7 @@ public partial class PathAssessmentIntegrationTests
         int toAdvertAgeHours = 1
     )
     {
-        var end = HistoryRetention.Hour(now);
-        var recentFrom = end - Duration.FromHours(24);
-        var baselineFrom = recentFrom - Duration.FromHours(168);
-        var recentStarts = Enumerable
-            .Range(0, 24)
-            .Select(hour => recentFrom + Duration.FromHours(hour))
-            .ToArray();
+        var window = HourlyWindow(now);
         var fromKey = PublicKey(0x11, 0x21);
         var toKey = PublicKey(0x22, 0x32);
         var listenerKey = PublicKey(0x66, 0x76);
@@ -909,18 +859,9 @@ public partial class PathAssessmentIntegrationTests
         await using var db = database.CreateDbContext();
         db.Observers.Add(Observer(networkObserverId, PublicKey(0x44, 0x54), now));
         db.Observers.Add(Observer(listenerObserverId, listenerKey, now));
-        for (var start = baselineFrom; start < end; start += Duration.FromHours(1))
+        for (var start = window.BaselineFrom; start < window.End; start += Duration.FromHours(1))
         {
-            db.TrafficHours.Add(
-                new TrafficHour
-                {
-                    Start = start,
-                    CompletedAt = start + Duration.FromHours(1),
-                    LinksCompletedAt = start + Duration.FromHours(1),
-                    MinimumHopPrefixBytes = database.Policy.MinimumBytes,
-                    Totals = "{}",
-                }
-            );
+            db.TrafficHours.Add(CompletedTrafficHour(start, database.Policy.MinimumBytes));
             db.ObserverTrafficHours.Add(ObserverHour(start, networkObserverId));
             db.ObserverTrafficHours.Add(ObserverHour(start, listenerObserverId));
         }
@@ -958,17 +899,27 @@ public partial class PathAssessmentIntegrationTests
         );
         if (activeFrom)
         {
-            db.RelayTrafficHours.Add(RelayHour(recentFrom, fromId));
+            db.RelayTrafficHours.Add(RelayHour(window.RecentFrom, fromId));
         }
         if (activeTo)
         {
-            db.RelayTrafficHours.Add(RelayHour(recentFrom, toId));
+            db.RelayTrafficHours.Add(RelayHour(window.RecentFrom, toId));
         }
         await db.SaveChangesAsync(token);
         // Each endpoint is associated with a listener that has summary rows in both
         // windows. These one-off direct rows never become a persistent direction.
-        AddDirectAdvertHours(db, fromId, listenerObserverId, [baselineFrom, recentFrom]);
-        AddDirectAdvertHours(db, toId, listenerObserverId, [baselineFrom, recentFrom]);
+        AddDirectAdvertHours(
+            db,
+            fromId,
+            listenerObserverId,
+            [window.BaselineFrom, window.RecentFrom]
+        );
+        AddDirectAdvertHours(
+            db,
+            toId,
+            listenerObserverId,
+            [window.BaselineFrom, window.RecentFrom]
+        );
         await db.SaveChangesAsync(token);
         return new(
             fromId,
@@ -976,23 +927,12 @@ public partial class PathAssessmentIntegrationTests
             networkObserverId,
             fromKey,
             toKey,
-            end,
-            recentFrom,
-            baselineFrom,
-            recentStarts
+            window.End,
+            window.RecentFrom,
+            window.BaselineFrom,
+            window.RecentStarts
         );
     }
-
-    private static StoredObserver Observer(Guid id, byte[] publicKey, Instant now) =>
-        new()
-        {
-            Id = id,
-            PublicKey = publicKey,
-            StatusIntervalSeconds = 60,
-            LastStatusArrival = now - Duration.FromSeconds(30),
-            LastStatusAt = now - Duration.FromSeconds(30),
-            OnlineSince = now - Duration.FromHours(1),
-        };
 
     private static Instant[] AllLinkStarts(LinkDeclineScene scene) =>
         [.. Enumerable.Range(0, 192).Select(hour => scene.BaselineFrom + Duration.FromHours(hour))];
@@ -1030,50 +970,15 @@ public partial class PathAssessmentIntegrationTests
         await using var db = database.CreateDbContext();
         if (!await db.TrafficHours.AnyAsync(row => row.Start == start, token))
         {
-            db.TrafficHours.Add(
-                new TrafficHour
-                {
-                    Start = start,
-                    CompletedAt = start + Duration.FromHours(1),
-                    LinksCompletedAt = start + Duration.FromHours(1),
-                    MinimumHopPrefixBytes = database.Policy.MinimumBytes,
-                    Totals = "{}",
-                }
-            );
+            db.TrafficHours.Add(CompletedTrafficHour(start, database.Policy.MinimumBytes));
             db.ObserverTrafficHours.Add(ObserverHour(start, scene.NetworkObserverId));
         }
         if (link)
         {
-            AddLinkDeclineHours(
-                db,
-                scene,
-                [start],
-                LinkEvidenceKind.ConsecutiveHops,
-                scene.FromId,
-                scene.ToId
-            );
+            AddLinkHours(db, [start], LinkEvidenceKind.ConsecutiveHops, scene.FromId, scene.ToId);
         }
         await db.SaveChangesAsync(token);
     }
-
-    private static ObserverTrafficHour ObserverHour(Instant start, Guid observerId) =>
-        new()
-        {
-            Start = start,
-            ObserverId = observerId,
-            Totals = ObserverTotals,
-        };
-
-    private static RelayTrafficHour RelayHour(Instant start, Guid nodeId) =>
-        new()
-        {
-            Start = start,
-            NodeId = nodeId,
-            NonAdvertPayloads = 5,
-        };
-
-    private static byte[] PublicKey(byte first, byte second) =>
-        [first, second, .. Guid.NewGuid().ToByteArray(), .. Guid.NewGuid().ToByteArray()[..14]];
 
     private static Instant[] PersistentLinkStarts(LinkDeclineScene scene) =>
         [
@@ -1097,9 +1002,8 @@ public partial class PathAssessmentIntegrationTests
     )
     {
         await using var db = database.CreateDbContext();
-        AddLinkDeclineHours(
+        AddLinkHours(
             db,
-            scene,
             starts,
             evidence,
             from,
@@ -1107,59 +1011,5 @@ public partial class PathAssessmentIntegrationTests
             evidence == LinkEvidenceKind.AdvertFirstHop ? scene.ToKey : null
         );
         await db.SaveChangesAsync(token);
-    }
-
-    private static void AddDirectAdvertHours(
-        TrackingDbContext db,
-        Guid from,
-        Guid listenerId,
-        Instant[] starts
-    )
-    {
-        foreach (var start in starts)
-        {
-            db.LinkTrafficHours.Add(
-                new LinkTrafficHour
-                {
-                    Id = Guid.CreateVersion7(),
-                    Start = start,
-                    FromNodeId = from,
-                    Evidence = LinkEvidenceKind.DirectAdvert,
-                    ListenerId = listenerId,
-                    FirstAt = start + Duration.FromMinutes(5),
-                    LastAt = start + Duration.FromMinutes(6),
-                    Receptions = 2,
-                }
-            );
-        }
-    }
-
-    private static void AddLinkDeclineHours(
-        TrackingDbContext db,
-        LinkDeclineScene scene,
-        Instant[] starts,
-        LinkEvidenceKind evidence,
-        Guid from,
-        Guid to,
-        byte[]? firstHop = null
-    )
-    {
-        foreach (var start in starts)
-        {
-            db.LinkTrafficHours.Add(
-                new LinkTrafficHour
-                {
-                    Id = Guid.CreateVersion7(),
-                    Start = start,
-                    FromNodeId = from,
-                    ToNodeId = evidence == LinkEvidenceKind.ConsecutiveHops ? to : null,
-                    Evidence = evidence,
-                    FirstHopPrefix = evidence == LinkEvidenceKind.AdvertFirstHop ? firstHop : null,
-                    FirstAt = start + Duration.FromMinutes(10),
-                    LastAt = start + Duration.FromMinutes(20),
-                    Receptions = 5,
-                }
-            );
-        }
     }
 }

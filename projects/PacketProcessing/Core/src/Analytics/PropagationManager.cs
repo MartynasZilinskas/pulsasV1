@@ -69,7 +69,12 @@ public class PropagationManager(
             IsolationLevel.RepeatableRead,
             cancellationToken
         );
-        var covered = await CoveredHoursAsync(evidence, baselineFrom, end, cancellationToken);
+        // Only hours summarised with the active prefix policy can be compared. A pruned
+        // hour can never be rebuilt, and an hour with late detail is incomplete, so
+        // neither may turn missing detail into a new observation or an ended event.
+        var covered = await TrafficCoverage
+            .LinkHours(evidence, baselineFrom, end, hops.MinimumBytes)
+            .ToArrayAsync(cancellationToken);
         var recentCovered = covered.Count(start => start >= recentFrom);
         var baselineCovered = covered.Length - recentCovered;
         // An event stays in the catalogue while it is open, even when its hours have
@@ -246,28 +251,6 @@ public class PropagationManager(
         await snapshot.CommitAsync(cancellationToken);
         await transaction.CommitAsync(cancellationToken);
     }
-
-    // Only hours summarised with the active prefix policy can be compared. A pruned
-    // hour can never be rebuilt, and an hour with late detail is incomplete, so
-    // neither may turn missing detail into a new observation or an ended event.
-    private async Task<Instant[]> CoveredHoursAsync(
-        TrackingDbContext database,
-        Instant from,
-        Instant to,
-        CancellationToken cancellationToken
-    ) =>
-        await TrafficCoverage
-            .Complete(database)
-            .Where(hour =>
-                hour.Start >= from
-                && hour.Start < to
-                && hour.MinimumHopPrefixBytes == hops.MinimumBytes
-                && hour.LinksCompletedAt != null
-                && !database.TrafficPruningHours.Any(pruned => pruned.Start == hour.Start)
-            )
-            .Select(hour => hour.Start)
-            .OrderBy(start => start)
-            .ToArrayAsync(cancellationToken);
 
     // A member keeps the observation's first time for this appearance. A recurrence
     // may reuse a link that stayed open, so only a new observation after the ended
@@ -616,15 +599,20 @@ public class PropagationManager(
                 high++;
             }
             var matches = new List<Candidate>(high - low + 1);
+            var seedMatch = -1;
             for (var index = low; index <= high; index++)
             {
                 var candidate = ordered[index];
                 if (!used.Contains(candidate) && ReferenceMatches(reference, LinkOf(candidate)))
                 {
+                    if (index == seedIndex)
+                    {
+                        seedMatch = matches.Count;
+                    }
                     matches.Add(candidate);
                 }
             }
-            var group = LargestWindow(matches, seed);
+            var group = LargestWindow(matches, seedMatch);
             if (group.Count < MinimumLinks)
             {
                 continue;
@@ -639,10 +627,12 @@ public class PropagationManager(
     }
 
     // The matches are already ordered by start. A sliding three-hour window keeps the
-    // group short and still contains the reference link.
-    private static List<Candidate> LargestWindow(List<Candidate> matches, Candidate seed)
+    // group short and still contains the reference link at the seed's position. Only
+    // the winning bounds are tracked, so the window is copied once.
+    private static List<Candidate> LargestWindow(List<Candidate> matches, int seedIndex)
     {
-        var best = new List<Candidate>();
+        var bestStart = 0;
+        var bestCount = 0;
         var left = 0;
         for (var right = 0; right < matches.Count; right++)
         {
@@ -650,14 +640,16 @@ public class PropagationManager(
             {
                 left++;
             }
-            var window = matches.GetRange(left, right - left + 1);
-            if (!window.Contains(seed) || window.Count <= best.Count)
+            var count = right - left + 1;
+            if (seedIndex < left || seedIndex > right || count <= bestCount)
             {
                 continue;
             }
-            best = window;
+            // The first window of a size wins, so ties keep the earliest range.
+            bestStart = left;
+            bestCount = count;
         }
-        return best;
+        return matches.GetRange(bestStart, bestCount);
     }
 
     // Coverage changes are per endpoint. A listener that heard an endpoint in the
@@ -961,8 +953,14 @@ public class PropagationManager(
         double ToLongitude
     );
 
+    // Prior history is indexed by physical pair, so a check reads only that pair's
+    // earlier members while each member keeps its stored direction.
     private class PriorPositions(PriorMember[] members)
     {
+        private readonly ILookup<LinkPair, PriorMember> positions = members.ToLookup(member =>
+            LinkPair.Of(member.FromNodeId, member.ToNodeId)
+        );
+
         public bool Changed(
             DistantLinkFinding finding,
             double fromLatitude,
@@ -971,7 +969,7 @@ public class PropagationManager(
             double toLongitude
         )
         {
-            foreach (var member in members)
+            foreach (var member in positions[LinkPair.Of(finding)])
             {
                 var same =
                     member.FromNodeId == finding.FromNodeId && member.ToNodeId == finding.ToNodeId;

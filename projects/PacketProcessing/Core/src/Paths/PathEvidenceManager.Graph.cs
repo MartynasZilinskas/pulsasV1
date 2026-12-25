@@ -4,6 +4,7 @@ using NodaTime;
 using Pulsas.MeshCore.Nodes;
 using Pulsas.PacketProcessing.Contracts.Nodes;
 using Pulsas.Persistence;
+using Pulsas.Persistence.Analytics;
 using Pulsas.Persistence.Receptions;
 
 namespace Pulsas.PacketProcessing.Core.Paths;
@@ -42,7 +43,9 @@ public partial class PathEvidenceManager
         var upper = ReceptionPredicates.StoredBoundary(to);
         var minimum = policy.MinimumBytes;
         var (restricted, unique) = await PrefixesAsync(db, minimum, cancellationToken);
-        var covered = await CoveredLinkHoursAsync(db, lower, upper, minimum, cancellationToken);
+        var covered = await TrafficCoverage
+            .LinkHours(db, lower, upper, minimum)
+            .ToListAsync(cancellationToken);
         var forwarding = new HashSet<Guid>();
         var edges = new HashSet<(Guid From, Guid To)>();
         if (covered.Count > 0)

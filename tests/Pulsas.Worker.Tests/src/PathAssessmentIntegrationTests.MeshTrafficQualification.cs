@@ -9,7 +9,11 @@ using Xunit.Abstractions;
 
 namespace Pulsas.Worker.Tests;
 
-public partial class PathAssessmentIntegrationTests(ITestOutputHelper output)
+public partial class PathAssessmentIntegrationTests(
+    ITestOutputHelper output,
+    HealthBrowser browser,
+    PathAssessmentIntegrationTests.DatabaseTemplate databases
+) : IClassFixture<HealthBrowser>, IClassFixture<PathAssessmentIntegrationTests.DatabaseTemplate>
 {
     private const int ReceptionsPerDay = 2_000;
     private const int QualificationDays = 30;
@@ -19,7 +23,7 @@ public partial class PathAssessmentIntegrationTests(ITestOutputHelper output)
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(2));
         var token = timeout.Token;
-        await using var database = await TestDatabase.CreateAsync(token);
+        await using var database = await databases.CreateAsync(token);
         await SeedRegionAsync(database, token);
         var end = DateTimeOffset.UnixEpoch.AddYears(55).AddDays(30);
         var observerId = await SeedTrafficQualificationAsync(

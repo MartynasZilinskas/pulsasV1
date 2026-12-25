@@ -6,6 +6,32 @@ namespace Pulsas.Persistence.Analytics;
 
 public static class TrafficCoverage
 {
+    // Gateway contexts carry a retained-detail cutoff; maintenance contexts do not.
+    // Neither a partial hour nor a late reception can establish link coverage.
+    public static IQueryable<Instant> LinkHours(
+        TrackingDbContext db,
+        Instant from,
+        Instant to,
+        int minimum
+    )
+    {
+        var width = Duration.FromHours(1);
+        if (db.HistoryStart is { } cutoff && cutoff > from)
+        {
+            from = cutoff;
+        }
+        return Complete(db)
+            .Where(hour =>
+                hour.Start >= from
+                && hour.Start + width <= to
+                && hour.MinimumHopPrefixBytes == minimum
+                && hour.LinksCompletedAt != null
+                && !db.TrafficPruningHours.Any(pruned => pruned.Start == hour.Start)
+            )
+            .Select(hour => hour.Start)
+            .OrderBy(start => start);
+    }
+
     public static Task<int> InvalidateAsync(
         IQueryable<MeshPacketReception> affected,
         CancellationToken cancellationToken

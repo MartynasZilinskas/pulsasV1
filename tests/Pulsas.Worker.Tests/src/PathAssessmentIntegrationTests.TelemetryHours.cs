@@ -2,7 +2,6 @@ using System.Text.Json;
 using Funcky.Monads;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
-using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using NodaTime;
 using Pulsas.MeshCore.Cryptography;
@@ -10,7 +9,6 @@ using Pulsas.MeshCore.Packets;
 using Pulsas.MeshCore.Payloads.Adverts;
 using Pulsas.PacketProcessing.Contracts.Analytics;
 using Pulsas.PacketProcessing.Contracts.Telemetry;
-using Pulsas.PacketProcessing.Core.Analytics;
 using Pulsas.PacketProcessing.Core.Ingestion;
 using Pulsas.PacketProcessing.Core.Telemetry;
 using Pulsas.Worker.ApiService.Delivery;
@@ -26,7 +24,7 @@ public partial class PathAssessmentIntegrationTests
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(90));
         var token = timeout.Token;
-        await using var database = await TestDatabase.CreateAsync(token);
+        await using var database = await databases.CreateAsync(token);
         database.Options = new();
         await SeedRegionAsync(database, token);
         using var sensor = AdvertSigningKey.Generate();
@@ -162,7 +160,7 @@ public partial class PathAssessmentIntegrationTests
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(50));
         var token = timeout.Token;
-        await using var database = await TestDatabase.CreateAsync(token);
+        await using var database = await databases.CreateAsync(token);
         await SeedRegionAsync(database, token);
         using var device = AdvertSigningKey.Generate();
         using var other = AdvertSigningKey.Generate();
@@ -216,28 +214,15 @@ public partial class PathAssessmentIntegrationTests
         );
         var committed = new HourCommit(requireTelemetry: true);
         using var mqtt = CreateMaintenanceConsumer(database);
-        using var job = new HourlyCompaction(
+        using var job = CreateHourlyCompaction(
+            database,
             new FixedAssessmentClock(now),
-            new TrafficCompactionManager(database, new(), database.Policy),
-            new PacketRetentionManager(database, new()),
-            Deletions(database, now),
-            new TelemetryCompactionManager(
+            mqtt,
+            now,
+            telemetry: new TelemetryCompactionManager(
                 new ChannelReadTestFactory(() => database.CreateDbContext(committed)),
                 new("01:00:00")
-            ),
-            new ObserverReportManager(database, new FixedAssessmentClock(now)),
-            new ObserverReceptionManager(database, new FixedAssessmentClock(now), new()),
-            RepeaterActivityDetector(database, new FixedAssessmentClock(now)),
-            ForwardingDeclineDetector(database, new FixedAssessmentClock(now)),
-            NewLinkDeclineDetector(database, new FixedAssessmentClock(now)),
-            NewDistantLinkDetector(database, new FixedAssessmentClock(now)),
-            NewNightGapDetector(database, new FixedAssessmentClock(now)),
-            NewPropagationDetector(database, new FixedAssessmentClock(now)),
-            new RoutingLoopManager(database, new FixedAssessmentClock(now), database.Policy),
-            new ResolutionDeclineManager(database, new FixedAssessmentClock(now), database.Policy),
-            new RouteChangeManager(database, new FixedAssessmentClock(now), database.Policy),
-            mqtt,
-            NullLogger<HourlyCompaction>.Instance
+            )
         );
         await job.StartAsync(token);
         await committed.Completed.Task.WaitAsync(token);
@@ -251,7 +236,7 @@ public partial class PathAssessmentIntegrationTests
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(75));
         var token = timeout.Token;
-        await using var database = await TestDatabase.CreateAsync(token);
+        await using var database = await databases.CreateAsync(token);
         await SeedRegionAsync(database, token);
         using var device = AdvertSigningKey.Generate();
         var key = Convert.ToHexStringLower(device.PublicKey.AsSpan());
