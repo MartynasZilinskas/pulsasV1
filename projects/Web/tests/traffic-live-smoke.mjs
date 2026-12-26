@@ -64,6 +64,17 @@ await checkLiveWeb(gateway, async (page, origin) => {
             routing.pathCounts.reduce((sum, p) => sum + p.count, 0),
             count,
         );
+        const cards = traffic.locator(".mesh-summary strong");
+        await traffic.and(page.locator('[aria-busy="true"]')).waitFor({ state: "hidden" });
+        await cards.first().waitFor();
+        assert.deepEqual(await cards.allTextContents(), [
+            String(count),
+            String(packets),
+            "1",
+            String(summary.activeObserverCount),
+        ]);
+        const details = traffic.getByRole("button", { name: "Traffic, signal and path details" });
+        if ((await details.getAttribute("aria-expanded")) !== "true") await details.click();
         const totalsPanel = traffic.getByRole("region", { name: "Traffic and signal trends" });
         await totalsPanel.getByText("Receptions", { exact: true }).waitFor();
         const values = totalsPanel.locator(".traffic-trends dd strong");
@@ -77,25 +88,23 @@ await checkLiveWeb(gateway, async (page, origin) => {
         return variables;
     }
 
-    await page.goto(`${origin}/analytics`);
-    const traffic = page.getByRole("tabpanel", { name: "Mesh traffic" });
-    await checkSelection(() => page.getByRole("tab", { name: "Mesh traffic" }).click(), 1, 3, 2);
+    const traffic = page.getByRole("tabpanel", { name: "Mesh" });
+    const period = (name) => page.getByRole("radio", { name, exact: true }).click();
+    await checkSelection(() => page.goto(`${origin}/analytics`), 7, 4, 2);
+    await checkSelection(() => period("24h"), 1, 3, 2);
     await traffic.getByText("0.13 / hour", { exact: true }).waitFor();
-    const mix = traffic.getByRole("region", { name: "Reception mix" });
-    for (const label of ["Raw custom", "Flood", "Unscoped"]) {
-        await mix.getByText(label, { exact: true }).waitFor();
+    for (const label of ["Custom", "Flood", "Unscoped"]) {
+        await traffic.getByText(label, { exact: true }).first().waitFor();
     }
     const lengths = traffic.getByRole("button", { name: "Path lengths by kind and prefix width" });
     await lengths.click();
     await traffic.getByRole("row", { name: "Flood history 1 1 byte 2" }).waitFor();
     await traffic.getByRole("row", { name: "Flood history 1 2 bytes 1" }).waitFor();
     await lengths.click();
-    const period = (name) => traffic.getByRole("radio", { name, exact: true }).click();
-    await checkSelection(() => period("7d"), 7, 4, 2);
     await checkSelection(() => period("30d"), 30, 5, 2);
     await checkSelection(() => period("24h"), 1, 3, 2);
     async function select(label, value) {
-        await traffic.getByRole("combobox", { name: label }).click();
+        await page.getByRole("combobox", { name: label }).click();
         await page.getByRole("option", { name: value, exact: true }).click();
     }
     await checkSelection(() => select(/Region/i, "TST"), 1, 2, 1);
@@ -104,6 +113,7 @@ await checkLiveWeb(gateway, async (page, origin) => {
     await buckets.waitFor();
     assert.equal(await buckets.getByText("8.5 dB · n = 1", { exact: true }).count(), 2);
     await traffic.getByRole("button", { name: "Bucket details" }).click();
+    await page.getByRole("button", { name: "More filters" }).click();
     await checkSelection(() => select(/Observer/i, "Station A"), 1, 1, 1);
     const filter = { regionCodes: ["TST"], observerIds: [observerId], packetTypes: ["RAW_CUSTOM"] };
     const range = await checkSelection(() => select(/Packet type/i, "Raw custom"), 1, 1, 1, filter);

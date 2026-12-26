@@ -296,13 +296,30 @@ const simulator = createRoute({
 const analytics = createRoute({
     getParentRoute: () => appRoute,
     path: "/analytics",
-    component: () => (
-        <Suspense fallback={<LoadingState label="Loading analytics" />}>
-            <AnalyticsPage />
-        </Suspense>
-    ),
+    validateSearch: (search: Record<string, unknown>): { view?: "quality" | "observers" } =>
+        search.view === "quality" || search.view === "observers" ? { view: search.view } : {},
+    component: AnalyticsRoute,
     errorComponent: RouteFailure,
 });
+
+function AnalyticsRoute() {
+    const { view } = useSearch({ from: "/app/analytics" });
+    const navigate = useNavigate({ from: "/analytics" });
+    return (
+        <Suspense fallback={<LoadingState label="Loading analytics" />}>
+            <AnalyticsPage
+                view={view ?? "traffic"}
+                onViewChange={(next) => {
+                    void navigate({
+                        search: { view: next === "traffic" ? undefined : next },
+                        resetScroll: false,
+                    });
+                }}
+            />
+        </Suspense>
+    );
+}
+
 const networkHealth = createRoute({
     getParentRoute: () => appRoute,
     path: "/network-health",

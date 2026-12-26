@@ -47,6 +47,10 @@ export function rate(total: number, hours: number) {
     return hourly > 0 && hourly < 0.01 ? "<0.01" : decimal.format(hourly);
 }
 
+export function trafficInterval(seconds: number) {
+    return seconds < 3600 ? `${seconds / 60} min` : `${seconds / 3600} h`;
+}
+
 export function TrafficTrends({ summary, trend }: Pick<Traffic, "summary" | "trend">) {
     return (
         <section aria-labelledby="trend-heading">
@@ -76,8 +80,7 @@ export function TrendSeries({
 }) {
     const { intervalSeconds, buckets, from, to } = trend;
     const hours = (Date.parse(to) - Date.parse(from)) / 3_600_000;
-    const interval =
-        intervalSeconds < 3600 ? `${intervalSeconds / 60} min` : `${intervalSeconds / 3600} h`;
+    const interval = trafficInterval(intervalSeconds);
     const peak = Math.max(0, ...buckets.map((bucket) => Number(bucket.receptionCount)));
     return (
         <>

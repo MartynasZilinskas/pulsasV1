@@ -1,19 +1,21 @@
-import { useQuery } from "@tanstack/react-query";
+import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { useStore } from "zustand";
-import {
-    TrafficDistributionsDocument,
-    TrafficOverviewDocument,
-    type MeshTrafficFilterInput,
-} from "../../generated/graphql";
+import { TrafficDistributionsDocument, TrafficOverviewDocument } from "../../generated/graphql";
 import { liveActivityStore } from "../../live-activity";
+import type { InvestigationSearch } from "../../receptions/investigation-search";
 import { packetGraphQL } from "../../receptions/packet-data";
 import { observationRange, type Period } from "../observation-period";
 
-export function useMeshTraffic(period: Period, filter: MeshTrafficFilterInput, active = true) {
+export function useMeshTraffic(
+    period: Period,
+    filter: Pick<InvestigationSearch, "regionCodes" | "observerIds" | "packetTypes">,
+    active = true,
+) {
     const paused = useStore(liveActivityStore, (state) => state.activityPaused);
     return useQuery({
         queryKey: ["mesh-traffic", period, filter],
         enabled: active,
+        placeholderData: keepPreviousData,
         queryFn: async ({ signal }) => {
             const range = observationRange(period);
             const variables = { ...range, filter };
@@ -28,7 +30,7 @@ export function useMeshTraffic(period: Period, filter: MeshTrafficFilterInput, a
             ]);
             if (!summary || !trend || !distributions)
                 throw new Error("Incomplete mesh traffic response.");
-            return { ...range, summary, trend, distributions };
+            return { ...range, filter, summary, trend, distributions };
         },
         gcTime: 0,
         refetchInterval: paused ? false : 30_000,

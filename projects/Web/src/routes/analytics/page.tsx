@@ -3,7 +3,9 @@
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { Tabs, TabsList, TabsPanel, TabsTab } from "@ui-sdk/react/tabs";
 import { useState } from "react";
+import { NodeModifierIcon } from "../../components/nodes/node-role";
 import { LoadingState, SectionError } from "../../components/ui/generic-states";
+import { LucideGlyph } from "../../components/ui/lucide-glyph";
 import { PathQualityDocument, type PathQualityQuery } from "../../generated/graphql";
 import { packetGraphQL } from "../../receptions/packet-data";
 import { useObserverLabels } from "../../receptions/use-packet-filter-options";
@@ -30,22 +32,45 @@ const outcomes = [
     ["unsupported", "Unsupported"],
 ] as const;
 
-export default function AnalyticsPage() {
-    const [view, setView] = useState<string | null>("quality");
+type AnalyticsView = "traffic" | "quality" | "observers";
+
+export default function AnalyticsPage({
+    view,
+    onViewChange,
+}: {
+    view: AnalyticsView;
+    onViewChange: (view: AnalyticsView) => void;
+}) {
     return (
         <section className="app-section analytics" aria-labelledby="section-heading">
-            <h1 id="section-heading">Analytics</h1>
-            <Tabs value={view} activation="manual" onValueChange={setView}>
-                <TabsList aria-label="Analytics view">
-                    <TabsTab value="quality">Path quality</TabsTab>
-                    <TabsTab value="traffic">Mesh traffic</TabsTab>
-                    <TabsTab value="observers">Observers</TabsTab>
-                </TabsList>
+            <h1 id="section-heading" className="ks-visually-hidden">
+                Analytics
+            </h1>
+            <Tabs<AnalyticsView>
+                value={view}
+                activation="manual"
+                onValueChange={(next) => {
+                    if (next) onViewChange(next);
+                }}
+            >
+                <MeshTraffic active={view === "traffic"}>
+                    <TabsList aria-label="Analytics view">
+                        <TabsTab value="traffic">
+                            <LucideGlyph name="waypoints" />
+                            Mesh
+                        </TabsTab>
+                        <TabsTab value="quality">
+                            <LucideGlyph name="route" />
+                            Path quality
+                        </TabsTab>
+                        <TabsTab value="observers">
+                            <NodeModifierIcon modifier="observer" />
+                            Observers
+                        </TabsTab>
+                    </TabsList>
+                </MeshTraffic>
                 <TabsPanel value="quality" className="path-quality" keepMounted>
                     <PathQuality active={view === "quality"} />
-                </TabsPanel>
-                <TabsPanel value="traffic" className="mesh-traffic" keepMounted>
-                    <MeshTraffic active={view === "traffic"} />
                 </TabsPanel>
                 <TabsPanel value="observers" className="observer-activity" keepMounted>
                     <ObserverActivity active={view === "observers"} />

@@ -30,7 +30,7 @@ await checkLiveWeb(gateway, async (page, origin) => {
             .getByText("Direct advert to listener")
             .waitFor();
     }
-    await page.goto(`${origin}/analytics`);
+    await page.goto(`${origin}/analytics?view=quality`);
     const table = page.getByRole("table", { name: "Hops by prefix width" });
     for (const period of ["24h", "7d", "30d"]) {
         await page

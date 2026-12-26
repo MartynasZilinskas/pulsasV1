@@ -43,7 +43,7 @@ export function ResolutionReport({ finding }: { finding: ResolutionFinding }) {
                 </p>
                 <Button
                     aria-label={`Path Quality for ${label} at ${finding.detectedAt}`}
-                    render={<Link to="/analytics" />}
+                    render={<Link to="/analytics" search={{ view: "quality" }} />}
                 >
                     Path Quality
                 </Button>

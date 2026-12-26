@@ -213,7 +213,7 @@ async function resolution(page, findings, id) {
         .waitFor();
     await page.setViewportSize({ width: 320, height: 640 });
     await report.getByRole("link", { name: /Path Quality/ }).click();
-    await page.waitForURL(new URL("/analytics", page.url()).href);
+    await page.waitForURL(new URL("/analytics?view=quality", page.url()).href);
     await page.getByRole("tab", { name: "Path quality", selected: true }).waitFor();
     await page.getByRole("heading", { name: "Flood hop quality" }).waitFor();
 }

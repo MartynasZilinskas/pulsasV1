@@ -18,6 +18,37 @@ after(async () => {
     await browser?.close();
 });
 
+function emptyTraffic(operationName, { from, to }) {
+    const range = { from, to, historyCoverage: "UNKNOWN" };
+    const absent = { sampleCount: 0, average: null };
+    const histogram = { sampleCount: 0, buckets: [] };
+    if (operationName === "TrafficOverview") {
+        return {
+            meshTrafficSummary: {
+                ...range,
+                receptionCount: 0,
+                wirePacketCount: 0,
+                sharedPayloadCount: 0,
+                activeObserverCount: 0,
+                activeRegionCount: 0,
+                packetTypeCounts: [],
+                snr: absent,
+                rssi: absent,
+            },
+            meshTrafficTrend: { ...range, intervalSeconds: 900, buckets: [] },
+        };
+    }
+    return {
+        meshTrafficDistributions: {
+            ...range,
+            frameSizeBytes: histogram,
+            rssi: histogram,
+            snr: histogram,
+            routing: { routeCounts: [], scopeCounts: [], pathCounts: [] },
+        },
+    };
+}
+
 async function withShell(options, verify, useAgent = false, quality) {
     const page = await browser.newPage({ ...options, reducedMotion: "reduce" });
     const errors = [];
@@ -54,6 +85,8 @@ async function withShell(options, verify, useAgent = false, quality) {
                 return route.fulfill({ json: { data: { resolutionDeclineFindings: empty } } });
             if (operationName === "RouteChangeHealth")
                 return route.fulfill({ json: { data: { routeChangeFindings: empty } } });
+            if (["TrafficOverview", "TrafficDistributions"].includes(operationName))
+                return route.fulfill({ json: { data: emptyTraffic(operationName, variables) } });
             if (operationName === "PathQuality") {
                 const meshPathQuality = quality?.(variables) ?? {
                     minimumHopPrefixBytes: 2,
@@ -148,9 +181,8 @@ async function assertSection(page, name) {
         await page.getByRole("main").getByRole("searchbox").waitFor();
         return;
     }
-    await page.getByRole("heading", { name: "Flood hop quality" }).waitFor();
-    await page.getByText("No flood hops observed for this selection.").waitFor();
-    await page.getByText("No current catalogue collisions.").waitFor();
+    await page.getByRole("tab", { name: "Mesh", selected: true }).waitFor();
+    await page.getByRole("link", { name: "View receptions" }).waitFor();
 }
 
 async function assertNoOverflow(page) {
@@ -1407,7 +1439,7 @@ test("Network Health compares resolved shares without counting ineligible traffi
         await recovered.getByText("72 of 80 (90%)").waitFor();
         assert.equal(await warning.count(), 0);
         await recovered.getByRole("link", { name: /Path Quality/ }).press("Enter");
-        await page.waitForURL(`${origin}/analytics`);
+        await page.waitForURL(`${origin}/analytics?view=quality`);
         await page.getByRole("tab", { name: "Path quality", selected: true }).waitFor();
         await page.getByRole("heading", { name: "Flood hop quality" }).waitFor();
     });
@@ -1551,7 +1583,7 @@ test("Analytics keeps excluded floods visible and separates filtered ambiguity f
     await withShell(
         { viewport: { width: 320, height: 600 } },
         async (page) => {
-            await page.goto(`${origin}/analytics`);
+            await page.goto(`${origin}/analytics?view=quality`);
             const table = page.getByRole("table", { name: "Hops by prefix width" });
             await table.getByRole("columnheader", { name: /1 byte Disabled/ }).waitFor();
             const counts = (name) =>
@@ -1623,6 +1655,214 @@ test("Analytics keeps excluded floods visible and separates filtered ambiguity f
     );
 });
 
+test("Mesh keeps the report visible while a region change is loading", async () => {
+    await withShell({}, async (page) => {
+        const release = Promise.withResolvers();
+        await page.route("**/graphql", async (route) => {
+            const { operationName, variables } = route.request().postDataJSON();
+            if (operationName === "PacketFilterOptions") {
+                const pageInfo = { hasNextPage: false };
+                const regions = { edges: [{ node: { code: "KUN" } }], pageInfo };
+                const observers = { edges: [], pageInfo };
+                return route.fulfill({ json: { data: { regions, observers } } });
+            }
+            if (operationName !== "TrafficOverview") return route.fallback();
+            const data = emptyTraffic(operationName, variables);
+            const filtered = variables.filter.regionCodes?.includes("KUN");
+            data.meshTrafficSummary.receptionCount = filtered ? 13 : 42;
+            if (filtered) await release.promise;
+            await route.fulfill({ json: { data } });
+        });
+        await page.goto(`${origin}/analytics`);
+        const total = page.locator(".mesh-summary strong").first();
+        await total.waitFor();
+        assert.equal(await total.innerText(), "42");
+        const link = page.getByRole("link", { name: "View receptions" });
+        const previous = await link.getAttribute("href");
+        const panel = page.getByRole("tabpanel", { name: "Mesh" });
+        const details = panel.getByRole("button", { name: "Traffic, signal and path details" });
+        await details.click();
+        await page.getByRole("combobox", { name: /Receiving region/ }).click();
+        await page.getByRole("option", { name: "KUN" }).click();
+        try {
+            await panel.and(page.locator('[aria-busy="true"]')).waitFor();
+            assert.ok(
+                await total.isVisible(),
+                "Mesh totals vanished before the new region arrived",
+            );
+            assert.equal(await link.getAttribute("href"), previous);
+        } finally {
+            release.resolve();
+        }
+        await total.filter({ hasText: /^13$/ }).waitFor();
+        assert.match(await link.getAttribute("href"), /KUN/);
+        assert.equal(await details.getAttribute("aria-expanded"), "true");
+    });
+});
+
+test("Mesh lists all flood hops vertically and places Packet size under Scope", async () => {
+    await withShell({ viewport: { width: 320, height: 640 } }, async (page) => {
+        const counts = [
+            1465, 2248, 1943, 2406, 2480, 2228, 1745, 1207, 944, 525, 306, 67, 23, 9, 3,
+        ];
+        await page.route("**/graphql", async (route) => {
+            const { operationName, variables } = route.request().postDataJSON();
+            if (!["TrafficOverview", "TrafficDistributions"].includes(operationName))
+                return route.fallback();
+            const data = emptyTraffic(operationName, variables);
+            if (data.meshTrafficSummary) {
+                data.meshTrafficSummary.receptionCount = counts.reduce((sum, n) => sum + n, 0);
+            } else {
+                data.meshTrafficDistributions.routing.pathCounts = counts.map((count, i) => ({
+                    kind: "FLOOD_HISTORY",
+                    length: i + 1,
+                    widthBytes: 2,
+                    count,
+                }));
+            }
+            return route.fulfill({ json: { data } });
+        });
+        await page.goto(`${origin}/analytics`);
+        const list = page.getByRole("toolbar", { name: "Receptions by flood hop count" });
+        await list.waitFor();
+        const rows = list.getByRole("button");
+        assert.equal(await rows.count(), counts.length);
+        const scope = page.getByRole("region", { name: "Scope", exact: true });
+        const size = page.getByRole("region", { name: "Packet size in bytes" });
+        for (const width of [320, 1440]) {
+            await page.setViewportSize({ width, height: 800 });
+            const upper = await scope.boundingBox();
+            const lower = await size.boundingBox();
+            assert.equal(lower.x, upper.x);
+            assert.ok(lower.y >= upper.y + upper.height);
+            assert.ok(
+                await list.evaluate(
+                    (node) =>
+                        node.scrollWidth <= node.clientWidth &&
+                        node.scrollHeight <= node.clientHeight,
+                ),
+                `Flood hops requires scrolling at ${width}px`,
+            );
+            const bounds = await rows.evaluateAll((items) =>
+                items.map((item) => item.getBoundingClientRect().toJSON()),
+            );
+            assert.ok(
+                bounds.every((box, i) => box.height > 0 && (!i || box.top >= bounds[i - 1].bottom)),
+            );
+        }
+        await rows.first().press("ArrowDown");
+        assert.ok(await rows.nth(1).evaluate((row) => row === document.activeElement));
+    });
+});
+
+test("Mesh compares both series at the same interval and keeps its period through tab history", async () => {
+    await withShell(
+        { viewport: { width: 390, height: 844 }, hasTouch: true },
+        async (page) => {
+            await page.route("**/graphql", async (route) => {
+                const { operationName, variables } = route.request().postDataJSON();
+                if (operationName === "TrafficDistributions") {
+                    const data = emptyTraffic(operationName, variables);
+                    data.meshTrafficDistributions.routing.pathCounts = [
+                        { kind: "FLOOD_HISTORY", length: 1, widthBytes: 1, count: 3 },
+                        { kind: "FLOOD_HISTORY", length: 1, widthBytes: 2, count: 5 },
+                        { kind: "FLOOD_HISTORY", length: 2, widthBytes: 2, count: 9 },
+                    ];
+                    data.meshTrafficDistributions.frameSizeBytes = {
+                        sampleCount: 9,
+                        buckets: [
+                            { lowerInclusive: null, upperExclusive: 32, count: 0 },
+                            { lowerInclusive: 32, upperExclusive: 64, count: 7 },
+                            { lowerInclusive: 64, upperExclusive: null, count: 2 },
+                        ],
+                    };
+                    return route.fulfill({ json: { data } });
+                }
+                if (operationName !== "TrafficOverview") return route.fallback();
+                const data = emptyTraffic(operationName, variables);
+                const { meshTrafficSummary: summary, meshTrafficTrend: trend } = data;
+                Object.assign(summary, {
+                    receptionCount: 17,
+                    wirePacketCount: 9,
+                    sharedPayloadCount: 6,
+                    activeObserverCount: 4,
+                    activeRegionCount: 1,
+                    packetTypeCounts: [{ packetType: "ADVERT", count: 17 }],
+                });
+                const week = Date.parse(trend.to) - Date.parse(trend.from) === 7 * 86400000;
+                trend.intervalSeconds = week ? 7200 : 900;
+                const at = (index) =>
+                    new Date(
+                        Date.parse(trend.from) + index * trend.intervalSeconds * 1000,
+                    ).toISOString();
+                trend.buckets = Array.from({ length: week ? 84 : 96 }, (_, i) => ({
+                    from: at(i),
+                    to: at(i + 1),
+                    receptionCount: [12, 3][i] ?? (i === 48 ? 2 : 0),
+                    wirePacketCount: [8, 3][i] ?? (i === 48 ? 1 : 0),
+                    sharedPayloadCount: [6, 2][i] ?? (i === 48 ? 1 : 0),
+                    rssi: summary.rssi,
+                    snr: summary.snr,
+                }));
+                await route.fulfill({ json: { data } });
+            });
+            await page.goto(`${origin}/analytics`);
+            await assertSection(page, "Analytics");
+            await page.getByRole("radio", { name: "7d", checked: true }).waitFor();
+            assert.deepEqual(await page.locator(".mesh-summary strong").allTextContents(), [
+                "17",
+                "9",
+                "6",
+                "4",
+            ]);
+            const size = page.getByRole("region", { name: "Packet size in bytes" });
+            const hops = page.getByRole("region", { name: "Flood hops" });
+            assert.deepEqual(await hops.locator(".mesh-count").allTextContents(), ["8", "9"]);
+            assert.deepEqual(await size.locator(".mesh-bar > span").allTextContents(), [
+                "0",
+                "7",
+                "2",
+            ]);
+            assert.equal(await size.getByText("Bin counts").count(), 0);
+            for (const [region, detail] of [
+                [hops, "2 hops · 9"],
+                [size, "32 to < 64 bytes · 7"],
+            ]) {
+                const bar = region.getByRole("button", { name: detail });
+                await bar.hover();
+                await page.getByRole("tooltip").filter({ hasText: detail }).waitFor();
+                await page.mouse.move(1, 1);
+                await page.getByRole("tooltip").waitFor({ state: "hidden" });
+            }
+            const result = await page.evaluate(async () => {
+                const { agent } = await import("/tests/app-agent.mjs");
+                return agent.act({
+                    steps: [{ ref: "Traffic period", action: "setValue", args: ["24h"] }],
+                });
+            });
+            assert.equal(result.ok, true, result.error?.message);
+            await page.getByRole("radio", { name: "24h", checked: true }).waitFor();
+            await page.getByText("/ 15 min", { exact: true }).waitFor();
+            const chart = page.getByRole("slider", { name: /receptions and payloads/i });
+            const plot = page.locator('.mesh-chart [data-slot="slider-control"]');
+            const box = await plot.boundingBox();
+            await plot.tap({ position: { x: (box.width * 48.5) / 96, y: box.height / 2 } });
+            assert.match(await chart.getAttribute("aria-valuetext"), /Receptions: 2, Payloads: 1/);
+            await chart.press("Home");
+            assert.match(await chart.getAttribute("aria-valuetext"), /Receptions: 12, Payloads: 6/);
+            await chart.press("ArrowRight");
+            assert.match(await chart.getAttribute("aria-valuetext"), /Receptions: 3, Payloads: 2/);
+            await assertNoOverflow(page);
+            await page.getByRole("tab", { name: "Path quality" }).click();
+            await page.waitForURL(`${origin}/analytics?view=quality`);
+            await page.goBack();
+            await assertSection(page, "Analytics");
+            await page.getByRole("radio", { name: "24h", checked: true }).waitFor();
+        },
+        true,
+    );
+});
+
 test("Mesh traffic separates empty history from failure and carries its exact selection to Packets", async () => {
     const observer = "706d69b6-fba0-4d4a-8d55-f92bac784777";
     await withShell({ viewport: { width: 320, height: 600 } }, async (page) => {
@@ -1639,45 +1879,19 @@ test("Mesh traffic separates empty history from failure and carries its exact se
             if (!["TrafficOverview", "TrafficDistributions"].includes(operationName))
                 return route.fallback();
             reads.push(variables);
-            const { from, to } = variables;
-            const range = { from, to, historyCoverage: "UNKNOWN" };
-            const absent = { sampleCount: 0, average: null };
-            const histogram = { sampleCount: 0, buckets: [] };
-            const data =
-                operationName === "TrafficOverview"
-                    ? {
-                          meshTrafficSummary: {
-                              ...range,
-                              receptionCount: 0,
-                              wirePacketCount: 0,
-                              sharedPayloadCount: 0,
-                              activeObserverCount: 0,
-                              activeRegionCount: 0,
-                              packetTypeCounts: [],
-                              snr: absent,
-                              rssi: absent,
-                          },
-                          meshTrafficTrend: { ...range, intervalSeconds: 900, buckets: [] },
-                      }
-                    : {
-                          meshTrafficDistributions: fail
-                              ? null
-                              : {
-                                    ...range,
-                                    frameSizeBytes: histogram,
-                                    rssi: histogram,
-                                    snr: histogram,
-                                    routing: { routeCounts: [], scopeCounts: [], pathCounts: [] },
-                                },
-                      };
+            const data = emptyTraffic(operationName, variables);
+            if (fail && operationName === "TrafficDistributions")
+                data.meshTrafficDistributions = null;
             return route.fulfill({ json: { data } });
         });
-        await page.goto(`${origin}/analytics`);
-        await assertSection(page, "Analytics");
+        await page.goto(`${origin}/analytics?view=quality`);
+        await page.getByRole("heading", { name: "Flood hop quality" }).waitFor();
+        await page.getByText("No flood hops observed for this selection.").waitFor();
+        await page.getByText("No current catalogue collisions.").waitFor();
         assert.deepEqual(reads, []);
         const quality = page.getByRole("tab", { name: "Path quality" });
-        const traffic = page.getByRole("tab", { name: "Mesh traffic" });
-        await quality.press("ArrowRight");
+        const traffic = page.getByRole("tab", { name: "Mesh" });
+        await quality.press("Home");
         await page.keyboard.press("Enter");
         await page.getByRole("alert").getByText("Couldn’t load mesh traffic").waitFor();
         const empty = page.getByText("No stored receptions match this selection.");
@@ -1687,6 +1901,7 @@ test("Mesh traffic separates empty history from failure and carries its exact se
         await empty.waitFor();
         await page.getByText(/History coverage is unknown/).waitFor();
         await page.getByRole("radio", { name: "30d" }).click();
+        await page.getByRole("button", { name: "More filters" }).click();
         for (const [label, value] of [
             [/Receiving region/, "KUN"],
             [/Observer/, "Hilltop"],
@@ -1694,6 +1909,7 @@ test("Mesh traffic separates empty history from failure and carries its exact se
         ]) {
             await page.getByRole("combobox", { name: label }).press("Enter");
             await page.getByRole("option", { name: value, exact: true }).click();
+            await page.locator('.mesh-traffic[aria-busy="true"]').waitFor({ state: "hidden" });
             await empty.waitFor();
         }
         await assertNoOverflow(page);
@@ -1874,7 +2090,7 @@ test("Observer activity pins both observers and flood overlap to one selection a
             );
         await assertNoOverflow(page);
         await page.getByRole("tab", { name: "Path quality" }).click();
-        await assertSection(page, "Analytics");
+        await page.getByRole("heading", { name: "Flood hop quality" }).waitFor();
         await view.click();
         await page.getByRole("radio", { name: "30d", checked: true }).waitFor();
         await empty.waitFor();
@@ -2077,7 +2293,7 @@ test("skip link and keyboard More navigation preserve focus and dismissal", asyn
         assert.ok(await skip.evaluate((node) => node === document.activeElement));
         await page.keyboard.press("Enter");
         assert.ok(await page.getByRole("main").evaluate((node) => node === document.activeElement));
-        const more = page.getByRole("button", { name: /^More/ });
+        const more = page.getByRole("button", { name: "More", exact: true });
         await more.focus();
         await page.keyboard.press("Enter");
         const menu = page.getByRole("menu");
@@ -2104,7 +2320,7 @@ test("skip link and keyboard More navigation preserve focus and dismissal", asyn
         assert.ok(await more.evaluate((node) => node === document.activeElement));
         await more.press("Enter");
         await menu.waitFor();
-        await page.getByRole("heading", { name: "Analytics", exact: true }).click();
+        await page.getByRole("tab", { name: "Mesh" }).click();
         await menu.waitFor({ state: "hidden" });
     });
 });
@@ -2115,6 +2331,8 @@ test("small and enlarged-text layouts scroll content clear of the bottom navigat
             await assertNoOverflow(page);
             await page.goto(`${origin}/analytics`);
             await assertSection(page, "Analytics");
+            await page.getByRole("tab", { name: "Path quality" }).click();
+            await page.getByText("No current catalogue collisions.").waitFor();
             await page.evaluate(() => {
                 document.documentElement.style.fontSize = "20px";
                 const content = document.querySelector(".path-quality");
